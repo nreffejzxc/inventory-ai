@@ -16,9 +16,18 @@ const router = Router();
 // test/phase22-authorization-contract.test.mjs.
 router.get('/', requireAuth, requirePermission(PERMISSIONS.PRODUCTS_VIEW), productsController.list);
 router.post('/', requireAuth, requirePermission(PERMISSIONS.PRODUCTS_MANAGE), idempotent(), productsController.create);
-// Static path must be registered before the parameterized /:id routes below.
+// Static paths must be registered before the parameterized /:id routes below.
 router.get('/reorder', requireAuth, requirePermission(PERMISSIONS.PRODUCTS_VIEW), productsController.reorder);
 router.get('/barcode', requireAuth, requirePermission(PERMISSIONS.PRODUCTS_VIEW), productsController.byBarcode);
+// FW-01 is deliberately OWNER/ADMIN, narrower than products.manage (which also
+// includes MANAGER): a whole-file catalogue write is an onboarding operation.
+router.post(
+  '/import',
+  requireAuth,
+  requirePermission(PERMISSIONS.PRODUCTS_IMPORT),
+  idempotent(),
+  productsController.importProducts
+);
 router.get('/:id', requireAuth, requirePermission(PERMISSIONS.PRODUCTS_VIEW), productsController.get);
 router.patch('/:id', requireAuth, requirePermission(PERMISSIONS.PRODUCTS_MANAGE), productsController.update);
 router.post(
