@@ -4,27 +4,41 @@ The paperwork around the artifact. [Guide 7](7-over-the-air-updates.md) covers b
 It separates what the bundle **is** (measured), what the console **should say**, and what **blocks**
 submission. **Nothing has been uploaded**; there is no Play Console access in this repository.
 
-**The current blocker is the artifact.** Both existing AABs were built before 2026-10-24 20:56, when
-the in-app account-deletion screen landed, so their JavaScript contains none of its copy. Uploading
-either would answer Play's deletion requirement with a build where the feature does not exist. §1
-is the proof and must run on every future artifact. The tree has since moved to **`1.0.2`**, so the next
-artifact is a fresh production build rather than an upload of either old AAB; the Android build quota
-is available again.
+**Current release gate (measured 2026-11-21).** This is planning only: nothing has been uploaded and
+no Play Console app is recorded in this repository. The tree declares **`versionName 1.0.2`**, and
+EAS remote `versionCode` is **10**, so the next `production` build auto-increments to **11**.
+
+There are four blockers:
+
+1. **No store artifact.** No AAB exists for 1.0.2. Both earlier AABs were built before the
+   account-deletion screen and their EAS records were deleted; they are not uploadable. The latest
+   Android EAS build (`820251b4…`, 2026-11-09) is a **`production-apk`**, not an AAB.
+2. **Play account and testing.** Play Console access is not recorded here. If the owner's developer
+   account is a **personal** account created after 2023-11-13, Play requires a closed test with
+   **12 testers opted in continuously for 14 days** before production access. An organization
+   account is outside that rule. Confirm the account type before promising a launch date.
+3. **Store assets.** The feature graphic is missing and clean screenshots have not been captured; the
+   existing icon needs a 512×512 Play export.
+4. **Local lint is red.** Mobile `npm run lint` reports six `react-hooks/set-state-in-effect` errors;
+   CI does not run that script, so the merge gate alone does not prove a releasable tree. See §8.1.
+
+The `production` profile passes the live build-environment guard; `production-apk` currently reports
+missing Firebase/native configuration and must not be treated as a store candidate.
 
 ## 1. The artifact
 
 | | |
 |---|---|
-| File | AAB, profile `production`, EAS `4b133d62…` (supersedes the `09d77d3d…` rehearsal, `versionCode 2`) |
+| Store artifact for 1.0.2 | **None.** No AAB has been built or uploaded for this version. |
+| Latest Android EAS build | `820251b4-dc8a-46a3-9b25-0faa0a9c1529`, `production-apk`, **versionCode 10**, commit `67e8dbc7`, created 2026-11-09, internal APK; artifact expires 2026-11-23. **Not an AAB.** |
+| Next store build | `production` profile, `versionName 1.0.2`, auto-increment **versionCode 11** (remote is 10). |
 | Package | `com.inventoryai.app` |
-| Version | `versionName 1.0.0`, `versionCode 3` |
-| SDK levels | `minSdk 24`, `targetSdk 36`, `compileSdk 37` |
-| Signature | production keystore (EAS credentials) |
-| Permissions | 11 declared — §5 |
+| SDK levels | new build must be `minSdk 24`, `targetSdk ≥ 36`; the gate enforces both. |
+| Signature | EAS-managed production keystore; the AAB must carry a JAR signature. No keystore is in the repo. |
+| Permissions | 11 expected; the gate requires `CAMERA` and `INTERNET` and refuses `SYSTEM_ALERT_WINDOW`. |
 | Ads / analytics / billing | none in `package.json` |
-| Update channel | `production`, runtime `1.0.0` |
-| Embedded JavaScript | **predates account deletion — not uploadable** |
-| Next build | `versionName 1.0.2`, `versionCode` **9** — remote is 8; `production-apk` builds the installable APK for the phone, `production` the Play AAB. Both share the `production` channel |
+| Update channel | `production`, runtime **1.0.2** |
+| Embedded JavaScript | the gate must find `Delete my account`, `Type DELETE to confirm`, `Continue with Google` and `Create your workspace`. |
 
 `targetSdk 36` meets Play's rule that new apps and updates target Android 16 (API 36) from
 31 August 2026.
@@ -66,6 +80,23 @@ Evidence: [`2026-10-24-release-aab`](../evidence/device-runs/2026-10-24-release-
 > now dead pointers and their artifacts answer `400`. The table above is the *evidence that the gate
 > works*, not a pair of files anyone can download. The authoritative store artifact is the **next**
 > build — run §1.1 on it, and record its id only after `eas build:view <id>` resolves.
+
+### 1.2 EAS, signing and account access (measured 2026-11-21)
+
+| Fact | Measurement |
+|---|---|
+| EAS project | `@jeffernqwes-team/inventory-ai` (`607eca05-1175-43ed-86a0-1829e91c9531`) |
+| EAS CLI identity | `jeffernqwe`, owner of the personal account and `jeffernqwes-team`; the project is owned by the team |
+| Android signing | EAS-managed production keystore used by the current builds; no keystore or password is in the repository. The AAB gate verifies that a JAR signature is present, not its cryptographic validity |
+| Play App Signing | **Not enrolled / never exercised.** The first Play upload will enrol the EAS key as the upload key and let Google generate the app-signing key |
+| Remote version | `versionCode 10`; the next `production` build auto-increments to **11** |
+| Latest Android build | `820251b4…`, `production-apk`, 1.0.2, versionCode 10, commit `67e8dbc7`, 2026-11-09; internal APK, not an AAB, artifact expires 2026-11-23 |
+| Build quota | 7 of 15 Android builds used in the 2026-11-01 → 2026-12-01 cycle; 0 overage |
+| Build-environment guard | `production` **passes** `check:build-env -- --live`; `production-apk` reports missing Firebase values and the two native config files, so it must not be promoted to a store candidate |
+| Play Console | **No access, credentials or service account is recorded in this repository.** Account type and console access are unverified |
+
+`check:build-env` was run on 2026-11-21 and its self-test passed 17 controls. It reads variable
+**names** only; no secret value is printed.
 
 ## 2. Store listing
 
@@ -202,6 +233,24 @@ account, including the Google Sign-In branch (provider identity answered `auth/u
 same Google account could not get back in). The Google chooser fix and this screen reached the phone
 by **OTA**, not a build — neither AAB contains them.
 
+### 6.4 Developer account, target API and testing gate
+
+- **Target API 36** is required for new apps and updates since 2026-08-31. The existing AAB measured
+  `targetSdk 36`; the artifact gate enforces at least 36 on the new build.
+  [Play target API requirements](https://support.google.com/googleplay/android-developer/answer/11926878)
+- **AAB only.** New apps must use an Android App Bundle; Play App Signing is automatic for new apps.
+  [Play App Signing](https://support.google.com/googleplay/android-developer/answer/9842756)
+- **Confirm the developer account type before promising a date.** A **personal** account created
+  after **2023-11-13** must run a closed test with at least **12 testers opted in continuously for
+  14 days** before applying for production access. Internal testers do **not** count toward closed
+  testing; the clock is per tester, and opting out and back in restarts it. Organization accounts
+  are outside this rule. [Play testing requirements](https://support.google.com/googleplay/android-developer/answer/14151465)
+- **Access.** The owner signs into Play Console with the Google account that owns the developer
+  account; two-factor authentication and developer-identity verification must be current. For this
+  manual first upload, do not create a service account or share credentials.
+- **Production-access review** follows the closed test for eligible personal accounts (Google says
+  usually seven days or less, sometimes longer). Plan roughly three weeks end to end, not two.
+
 ## 7. The review account
 
 Give Play reviewers, in "App access", the `OWNER` login on the **fixed demo tenant**:
@@ -269,24 +318,45 @@ NODE_ENV=production MONGODB_DB_NAME=inventoryai_prod_db \
 Remove `--dry-run` to delete. `cleanup:demo-tenant` keeps the Firebase identity, so the address can be
 reused by a later seed; never delete that identity while its MongoDB user row still exists.
 
-## 8. Upload checklist
+## 8. Pre-build validation and upload checklist
 
-0. **Build from a commit containing what you submit** (`eas build --profile production`; needs quota,
-   resetting 2026-11-01).
+### 8.1 Local pre-build validation (measured 2026-11-21)
+
+| Check | Result |
+|---|---|
+| Mobile TypeScript | `npm run typecheck` — **PASS** |
+| Store-artifact gate controls | `npm run check:aab -- --self-test` — **15/15 controls PASS** |
+| Build-environment contract | `check:build-env -- --live` — **production PASS**; `production-apk` reports 2 findings |
+| Legal pages | `/privacy`, `/account-deletion`, `/terms` — **200** |
+| Mobile ESLint | **FAIL — 6 errors** in `history.tsx`, `inventory.tsx`, `products/index.tsx` (2), `restock.tsx` and `AiChat.tsx` (`react-hooks/set-state-in-effect`) |
+
+The lint failure is a real release blocker, not a warning: CI does not run the mobile lint script, so a
+release candidate can pass the current merge gate while `npm run lint` fails locally. Do not upload
+until the six findings are fixed or the owner records an explicit, reviewed waiver. The new AAB still
+needs the full artifact gate in §1.1; its packaging and embedded JavaScript cannot be verified without
+the file.
+
+### 8.2 Upload checklist
+
+0. **Freeze the release commit.** Start from clean `main`; run `check:build-env -- --live`,
+   `typecheck`, and resolve or waive the lint failure in §8.1. Build with `eas build --profile
+   production` from that commit. The next auto-increment is `versionCode` **11**.
 1. **Run the parity gate on the file you upload** (§1.1). Exit 1 means it predates a required feature.
-2. **Back up the production keystore and passwords.** Lost before Play App Signing, the package name
-   is unrecoverable.
-3. Create the app with package `com.inventoryai.app` and enroll in **Play App Signing**; the current
-   keystore becomes the upload key.
-4. Complete §2–§5, including both URLs.
-5. Upload to **Internal testing** first (download and upload by hand is simplest).
-6. Add yourself as an internal tester, install **from Play**, and run the journeys: sign-in, dashboard,
-   scanner, assistant, offline launch, password reset.
-7. Promote to closed/production. Every later upload needs a higher `versionCode`; `autoIncrement` is
-   on, so each build produces one.
+2. **Back up the upload key and password** through approved secret storage. Play App Signing makes an
+   upload key recoverable, but the EAS-managed key still signs future builds; never commit it.
+3. Create the app with package `com.inventoryai.app` and enrol in **Play App Signing**; the current
+   upload key signs the first bundle and Google manages the app-signing key.
+4. Complete §2–§5, including both URLs and §6.4's account/testing decision.
+5. Upload to **Internal testing** first and install **from Play** on a clean device; run sign-in,
+   dashboard, scanner, assistant, offline launch and password reset.
+6. If the account is a personal account created after 2023-11-13, start the **closed test** with at
+   least **12 testers opted in for 14 continuous days** before applying for production access;
+   internal testers do not count. Otherwise confirm the organization-account exemption.
+7. Promote to production only after the testing gate and review complete. Every later upload needs a
+   higher `versionCode`; `autoIncrement` produces one per build.
 
-**Unproven:** nothing has been uploaded, so Play App Signing, the pre-launch report and a
-store-installed build have never been exercised. The AAB validates with `bundletool` but has never
-been installed from Play.
+**Unproven:** no AAB for 1.0.2 has been built or uploaded, so Play App Signing, the pre-launch report,
+a store-installed build and the closed-testing gate have never been exercised. The latest Android
+artifact is an internal `production-apk`, and the two older AABs are deleted.
 
 ← [Guides index](README.md) · Related: [7. Updating the app](7-over-the-air-updates.md)
