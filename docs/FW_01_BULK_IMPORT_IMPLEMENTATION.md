@@ -90,8 +90,10 @@ Idempotency-Key required
   The mobile screen refreshes the list rather than submitting old numbers.
 - Exactly one purchase order is created, always in `DRAFT`. There is no issue, send, mail, PDF or
   supplier-facing action in this path.
-- A same-key retry replays the stored `DRAFT` order; a different key cannot create a duplicate for the
-  same selection because the source rows and supplier are rechecked.
+- A same-key retry replays the stored `DRAFT` order. A different key is a new request: because
+  creating a draft does not move stock, the same rows can still be below their minimum and a second
+  draft can be created. The server does not claim uniqueness on a restock selection; the client's
+  operation key is the duplicate guard.
 
 ### Mobile
 

@@ -259,6 +259,24 @@ dbSuite('FW-01 draft PO from restock over real HTTP', dbOk, () => {
     assert.equal(foreignProductResult.status, 404, JSON.stringify(foreignProductResult.json));
     assert.equal(foreignProductResult.json.code, 'PRODUCT_NOT_FOUND');
 
+    // A bad row after a valid row must name its ORIGINAL index, not the index
+    // inside the filtered missing-product list.
+    const foreignAfterValid = await post(
+      '/api/purchase-orders/from-restock',
+      owner,
+      {
+        supplierId: supplier.id,
+        locationId: location.id,
+        items: [
+          ...selection(rows, [productC]),
+          { productId: foreignProduct.id, availableQuantity: 0, minimumStock: 0 },
+        ],
+      },
+      uniqueName('foreign-after-valid-key'),
+    );
+    assert.equal(foreignAfterValid.status, 404, JSON.stringify(foreignAfterValid.json));
+    assert.equal(foreignAfterValid.json.fields[0].field, 'items[1].productId');
+
     const staff = await api('POST', '/api/purchase-orders/from-restock', {
       token: staffToken,
       body: { supplierId: supplier.id, locationId: location.id, items },

@@ -554,19 +554,26 @@ async function createFromRestock(
     .lean();
   const productById = new Map(products.map((product) => [String(product._id), product]));
 
-  const missing = payload.items.filter((line) => !productById.has(line.productId));
+  // Keep the ORIGINAL row index in the field path. Filtering first and mapping
+  // the filtered array would report `items[0]` for a bad second row whenever an
+  // earlier row is valid, sending the operator to the wrong line.
+  const missing = payload.items
+    .map((line, index) => ({ line, index }))
+    .filter(({ line }) => !productById.has(line.productId));
   if (missing.length) {
     const err = new ApiError(404, 'A selected product no longer exists', 'PRODUCT_NOT_FOUND');
-    err.fields = missing.map((line, index) => ({
+    err.fields = missing.map(({ index }) => ({
       field: `items[${index}].productId`,
       message: 'This product no longer exists in your business.',
     }));
     throw err;
   }
-  const archived = payload.items.filter((line) => productById.get(line.productId)?.status !== 'ACTIVE');
+  const archived = payload.items
+    .map((line, index) => ({ line, index }))
+    .filter(({ line }) => productById.get(line.productId)?.status !== 'ACTIVE');
   if (archived.length) {
     const err = new ApiError(409, 'An archived product cannot be ordered', 'PRODUCT_ARCHIVED');
-    err.fields = archived.map((line, index) => ({
+    err.fields = archived.map(({ index }) => ({
       field: `items[${index}].productId`,
       message: 'This product is archived and cannot be ordered.',
     }));
