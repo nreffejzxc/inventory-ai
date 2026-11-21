@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 
 import PurchaseOrder from '../models/purchaseOrder.model.ts';
+import Product from '../models/product.model.ts';
 import Supplier from '../models/supplier.model.ts';
 import Inventory from '../models/inventory.model.ts';
 import InventoryTransaction from '../models/inventoryTransaction.model.ts';
@@ -177,6 +178,22 @@ type PoCreatePayload = {
   expectedAt?: Date;
   notes?: string;
   items: PoLineInput[];
+};
+
+/** One displayed restock row, as the client saw it. */
+type RestockSelection = {
+  productId: string;
+  availableQuantity: number;
+  minimumStock: number;
+};
+
+/** The validated create-from-restock payload (`validateDraftFromRestock`). */
+type DraftFromRestockPayload = {
+  supplierId: string;
+  locationId: string;
+  expectedAt?: Date;
+  notes?: string;
+  items: RestockSelection[];
 };
 
 /** The validated update payload (`validatePurchaseOrder` with `{ partial: true }`). */
@@ -445,11 +462,30 @@ async function resolveOperational(
   return { supplier, location, items };
 }
 
-/** Create a PO in DRAFT. Allocates a business-scoped number under the unique
- * index and retries on a duplicate-key race (bounded). Never writes stock. */
-async function create(businessId: IdLike, userId: IdLike, payload: PoCreatePayload) {
-  const refs = await resolveOperational(businessId, payload.supplierId, payload.locationId, payload.items);
-
+/**
+ * Create a PO in DRAFT. Allocates a business-scoped number under the unique
+ * index and retries on a duplicate-key race (bounded). Never writes stock and
+ * never issues or sends the order.
+ */
+async function createDraft(
+  businessId: IdLike,
+  userId: IdLike,
+  {
+    supplierId,
+    locationId,
+    expectedAt,
+    notes,
+    items,
+    source,
+  }: {
+    supplierId: IdLike;
+    locationId: IdLike;
+    expectedAt?: Date;
+    notes?: string;
+    items: PoItemWrite[];
+    source?: 'RESTOCK';
+  },
+) {
   for (let attempt = 0; attempt < PO_NUMBER_MAX_ATTEMPTS; attempt += 1) {
     const number = await nextPurchaseOrderNumber(businessId);
     let po;
@@ -457,12 +493,12 @@ async function create(businessId: IdLike, userId: IdLike, payload: PoCreatePaylo
       po = await PurchaseOrder.create({
         businessId: oid(businessId),
         number,
-        supplierId: oid(payload.supplierId),
-        locationId: oid(payload.locationId),
-        expectedAt: payload.expectedAt,
-        notes: payload.notes,
+        supplierId: oid(supplierId),
+        locationId: oid(locationId),
+        expectedAt,
+        notes,
         status: 'DRAFT',
-        items: refs.items,
+        items,
       });
     } catch (err) {
       if (isDuplicateKey(err)) continue; // a concurrent create took this number
@@ -470,13 +506,172 @@ async function create(businessId: IdLike, userId: IdLike, payload: PoCreatePaylo
     }
     await recordPoAudit(businessId, userId, AUDIT_ACTIONS.PURCHASE_ORDER_CREATED, po._id, {
       number: po.number,
-      supplierId: String(refs.supplier._id),
-      locationId: String(refs.location._id),
+      supplierId: String(supplierId),
+      locationId: String(locationId),
+      ...(source ? { source } : {}),
     });
     return detailPublic(await fetchPo(businessId, String(po._id)));
   }
 
   throw new ApiError(409, 'Could not allocate a unique purchase order number; retry the request', 'PO_NUMBER_CONFLICT');
+}
+
+async function create(businessId: IdLike, userId: IdLike, payload: PoCreatePayload) {
+  const refs = await resolveOperational(businessId, payload.supplierId, payload.locationId, payload.items);
+  return createDraft(businessId, userId, {
+    supplierId: refs.supplier._id as IdLike,
+    locationId: refs.location._id as IdLike,
+    expectedAt: payload.expectedAt,
+    notes: payload.notes,
+    items: refs.items,
+  });
+}
+
+/**
+ * Create exactly one DRAFT PO from selected restock rows (FW-01 follow-on).
+ *
+ * The client's displayed rows are a snapshot, not an instruction: availability
+ * and the product's minimum can move between rendering and submit. The service
+ * re-reads both inside the caller's business and selected location; any row
+ * whose values no longer match is refused as `RESTOCK_ROWS_STALE` before a PO
+ * is allocated. Recomputing the order quantity on the server also means a
+ * client cannot order an arbitrary amount through this path. This method calls
+ * only `createDraft` — it never calls `issue` or any transmission path.
+ */
+async function createFromRestock(
+  businessId: IdLike,
+  userId: IdLike,
+  payload: DraftFromRestockPayload,
+) {
+  const supplier = await assertOperationalSupplier(businessId, payload.supplierId);
+  const location = await inventoryService.assertOperationalLocation(businessId, payload.locationId);
+  const productIds = payload.items.map((line) => line.productId);
+  const products = await Product.find({
+    businessId: oid(businessId),
+    _id: { $in: productIds.map((id) => oid(id)) },
+  })
+    .select('name sku costPrice minimumStock status')
+    .lean();
+  const productById = new Map(products.map((product) => [String(product._id), product]));
+
+  const missing = payload.items.filter((line) => !productById.has(line.productId));
+  if (missing.length) {
+    const err = new ApiError(404, 'A selected product no longer exists', 'PRODUCT_NOT_FOUND');
+    err.fields = missing.map((line, index) => ({
+      field: `items[${index}].productId`,
+      message: 'This product no longer exists in your business.',
+    }));
+    throw err;
+  }
+  const archived = payload.items.filter((line) => productById.get(line.productId)?.status !== 'ACTIVE');
+  if (archived.length) {
+    const err = new ApiError(409, 'An archived product cannot be ordered', 'PRODUCT_ARCHIVED');
+    err.fields = archived.map((line, index) => ({
+      field: `items[${index}].productId`,
+      message: 'This product is archived and cannot be ordered.',
+    }));
+    throw err;
+  }
+
+  const stockRows = await Inventory.aggregate<{
+    _id: unknown;
+    quantity: number;
+    reservedQuantity: number;
+  }>([
+    {
+      $match: {
+        businessId: oid(businessId),
+        locationId: oid(payload.locationId),
+        productId: { $in: productIds.map((id) => oid(id)) },
+      },
+    },
+    {
+      $group: {
+        _id: '$productId',
+        quantity: { $sum: '$quantity' },
+        reservedQuantity: { $sum: '$reservedQuantity' },
+      },
+    },
+  ]);
+  const stockById = new Map(stockRows.map((row) => [String(row._id), row]));
+
+  const stale: Array<{
+    index: number;
+    productId: string;
+    expectedAvailableQuantity: number;
+    currentAvailableQuantity: number;
+    expectedMinimumStock: number;
+    currentMinimumStock: number;
+    reason: 'CHANGED' | 'NO_LONGER_BELOW_MINIMUM';
+  }> = [];
+  const items: PoItemWrite[] = [];
+  payload.items.forEach((line, index) => {
+    const product = productById.get(line.productId)!;
+    const row = stockById.get(line.productId);
+    const currentAvailableQuantity = (row?.quantity ?? 0) - (row?.reservedQuantity ?? 0);
+    const currentMinimumStock = product.minimumStock ?? 0;
+    if (
+      currentAvailableQuantity !== line.availableQuantity ||
+      currentMinimumStock !== line.minimumStock
+    ) {
+      stale.push({
+        index,
+        productId: line.productId,
+        expectedAvailableQuantity: line.availableQuantity,
+        currentAvailableQuantity,
+        expectedMinimumStock: line.minimumStock,
+        currentMinimumStock,
+        reason: 'CHANGED',
+      });
+      return;
+    }
+    if (currentAvailableQuantity > currentMinimumStock) {
+      stale.push({
+        index,
+        productId: line.productId,
+        expectedAvailableQuantity: line.availableQuantity,
+        currentAvailableQuantity,
+        expectedMinimumStock: line.minimumStock,
+        currentMinimumStock,
+        reason: 'NO_LONGER_BELOW_MINIMUM',
+      });
+      return;
+    }
+    items.push({
+      productId: product._id,
+      productName: product.name,
+      sku: product.sku || undefined,
+      quantityOrdered: Math.max(currentMinimumStock - currentAvailableQuantity, 1),
+      quantityReceived: 0,
+      quantityCommitted: 0,
+      unitCost: product.costPrice || undefined,
+    });
+  });
+
+  if (stale.length) {
+    const err = new ApiError(
+      409,
+      'Restock values changed while you were selecting; refresh the list and try again',
+      'RESTOCK_ROWS_STALE',
+    );
+    err.fields = stale.map((row) => ({
+      field: `items[${row.index}].productId`,
+      message:
+        row.reason === 'NO_LONGER_BELOW_MINIMUM'
+          ? 'This product is no longer at or below its minimum; refresh the restock list.'
+          : `This row changed (now ${row.currentAvailableQuantity} available, minimum ${row.currentMinimumStock}); refresh the restock list.`,
+    }));
+    throw err;
+  }
+
+  return createDraft(businessId, userId, {
+    supplierId: supplier._id as IdLike,
+    locationId: location._id as IdLike,
+    expectedAt: payload.expectedAt,
+    notes: payload.notes,
+    items,
+    source: 'RESTOCK',
+  });
 }
 
 /**
@@ -1227,6 +1422,7 @@ async function receive(
 
 export const purchaseOrderService = {
   create,
+  createFromRestock,
   list,
   get,
   update,

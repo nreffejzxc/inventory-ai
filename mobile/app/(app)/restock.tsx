@@ -4,6 +4,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import type { ListRenderItem } from 'react-native';
 
 import Badge from '../../components/Badge';
+import Button from '../../components/Button';
 import { Icon } from '../../components/icons';
 import ListRow from '../../components/ListRow';
 import ListScreen from '../../components/ListScreen';
@@ -14,6 +15,7 @@ import { categoriesApi, productsApi } from '../../lib/api';
 import type { ApiResponse } from '../../lib/api';
 import { useSession } from '../../lib/auth';
 import type { QueryParams } from '../../lib/client';
+import { canManagePurchaseOrders } from '../../lib/permissions';
 import { formatNumber } from '../../lib/format';
 import { spacing, type } from '../../lib/theme';
 import type { Palette } from '../../lib/theme';
@@ -54,7 +56,7 @@ function str(v: string | string[] | undefined): string {
 export default function RestockScreen() {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
-  const { token, signOut } = useSession();
+  const { token, user, signOut } = useSession();
   const params = useLocalSearchParams();
   const categories = useActiveRef(token, categoriesApi);
 
@@ -101,6 +103,16 @@ export default function RestockScreen() {
         <Text testID="restock-count" style={styles.count}>
           {formatNumber(list.total)} {list.total === 1 ? 'product' : 'products'} at or below minimum stock, most urgent first
         </Text>
+      ) : null}
+      {canManagePurchaseOrders(user) ? (
+        <Button
+          title="Create draft PO"
+          icon="receipt"
+          variant="secondary"
+          full
+          onPress={() => router.push('/purchase-orders/from-restock')}
+          style={styles.draftBtn}
+        />
       ) : null}
       <SearchField
         value={q}
@@ -186,6 +198,7 @@ export default function RestockScreen() {
 const createStyles = (colors: Palette) =>
   StyleSheet.create({
     count: { ...type.caption, color: colors.textSecondary, marginBottom: spacing.md },
+    draftBtn: { marginBottom: spacing.lg },
     search: { marginBottom: spacing.lg },
     footer: { ...type.caption, color: colors.textSecondary, textAlign: 'center', marginTop: spacing.lg },
   });
