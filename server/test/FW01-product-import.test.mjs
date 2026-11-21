@@ -243,6 +243,20 @@ dbSuite('FW-01 product import over real HTTP', dbOk, () => {
     assert.ok(!list.json.items.some((p) => p.id === String(otherWidget._id)));
   });
 
+  it('accepts a CSV above the default JSON body cap but under its own bound', async () => {
+    const bigCsv = [
+      'name,currency,description',
+      ...Array.from({ length: 300 }, (_, i) => `Bulk ${i},PHP,${'x'.repeat(1000)}`),
+    ].join('\n');
+    assert.ok(Buffer.byteLength(bigCsv, 'utf8') > 100 * 1024, 'fixture must exceed the default 100 KiB body cap');
+    assert.ok(Buffer.byteLength(bigCsv, 'utf8') < 512 * 1024, 'fixture must remain a valid CSV size');
+
+    const res = await postImport(owner, { fileName: 'bulk.csv', csv: bigCsv, dryRun: true });
+    assert.equal(res.status, 200, JSON.stringify(res.json));
+    assert.equal(res.json.valid, true);
+    assert.equal(res.json.summary.productCount, 300);
+  });
+
   it('enforces OWNER/ADMIN, a required key, and bounded request shape', async () => {
     const managerAttempt = await api('POST', '/api/products/import', {
       token: memberToken,
