@@ -1,7 +1,8 @@
 # Future improvements beyond DEV-09
 
-**Status:** recommendations only, except **FW-07**, which shipped after this review. Nothing here
-authorizes code, a schema change, a deployment, a dependency, a notification or a paid service.
+**Status:** recommendations only, except **FW-07**, which shipped after this review, and **FW-01**,
+which is implemented locally on its feature branch. Nothing else here authorizes code, a schema
+change, a deployment, a dependency, a notification or a paid service.
 
 **Reviewed:** 2026-11-19; completion note added 2026-11-21.
 **Basis:** the tree at `3587e71`, the last 200 GitHub Actions runs, the open Dependabot alert set at
@@ -62,7 +63,7 @@ prerequisite for another.
 
 | Rank | ID | Recommendation | Domain | Value | Urgency | Effort | Maintenance risk |
 | ---: | --- | --- | --- | ---: | --- | --- | --- |
-| 1 | **FW-01** | Bulk catalogue and opening-stock import (CSV) | Onboarding | 5 | High | M | Low–medium |
+| 1 | **FW-01** | Bulk catalogue and opening-stock import (CSV) — **implemented locally 2026-11-21** | Onboarding | 5 | High | M | Low–medium |
 | 2 | **FW-02** | Tenant-scope query guard at the model boundary | Security | 5 | Medium | L | High |
 | 3 | **FW-03** | Stocktake / cycle-count sessions | Inventory accuracy | 5 | Medium | L | High |
 | 4 | **FW-04** | Purchase-order transmission to the supplier | Procurement | 3 | Medium | M | Low |
@@ -70,7 +71,13 @@ prerequisite for another.
 | 6 | **FW-06** | Digest-pinned MongoDB image | Supply chain | 2 | Low | S | Medium |
 | 7 | **FW-07** | Request reference in mobile error details — **implemented 2026-11-19, §27KD** | Support | 2 | Low | S | Low |
 
-### FW-01 — Bulk catalogue and opening-stock import
+### FW-01 — Bulk catalogue and opening-stock import (implemented locally)
+
+**Status.** Implemented on `feat/fw-01-bulk-csv-import`; the API, dry run, row errors, opening stock,
+durable idempotency receipt, audit record and mobile import screen are written. It is not merged or
+deployed, and the mobile file picker requires a new native build. See
+[`FW_01_BULK_IMPORT_IMPLEMENTATION.md`](FW_01_BULK_IMPORT_IMPLEMENTATION.md) for the contract and the
+checks actually run. The original proposal follows.
 
 **What.** An OWNER or ADMIN uploads a CSV of products and, optionally, opening quantities per
 location. The server validates the whole file first (dry run), reports every bad row with its line

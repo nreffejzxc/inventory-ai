@@ -2690,7 +2690,7 @@ change flows straight through to the cells. The matrix resolves to three invoked
 
 | Tier | Holders | Representative capabilities |
 |---|---|---|
-| A | OWNER, ADMIN | `users.manage`, `audit.view`, `ai.metrics.view`, `categories.manage`, `locations.manage` |
+| A | OWNER, ADMIN | `users.manage`, `audit.view`, `ai.metrics.view`, `categories.manage`, `locations.manage`, `products.import` |
 | B | OWNER, ADMIN, MANAGER | `products.manage`, `suppliers.manage`, `purchase-orders.manage`, `inventory.manage`, `dashboard.view` |
 | C | every role | every `*.view`, `inventory.stock-in`/`stock-out`, `inventory.history.view`, `purchase-orders.receive`, `ai.use` |
 

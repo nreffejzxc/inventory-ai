@@ -44,6 +44,14 @@ at the end of every development session, newest entry first.
 **Goal:** finish and harden Inventory AI **V1** through production testing. No Play Store or App
 Store release is being prepared.
 
+**FW-01 bulk CSV import (2026-11-21):** local feature branch only; no push, deploy, OTA/APK
+publication or production data change. The OWNER/ADMIN endpoint adds a bounded CSV dry run and apply
+path with row errors, opening stock, a durable tenant/key receipt and one audit event; the mobile
+product list exposes a picker/preview screen. Server typecheck, focused ESLint, the parser suite and
+the FW-01 DB suite pass, along with the focused route and documentation guards. The native picker
+cannot run on the installed binary until a development client is built. The draft purchase order and
+FW-03 plan are separate follow-on branches, not part of this increment.
+
 **Release delivered and production-tested (2026-11-21):** the release is merged to `main` as
 `ae6ec297d8f39f425f17dc95d4b04590635c2f4c` (PR #359). All seven required checks passed. The direct
 push was refused by branch protection, so delivery used the required PR path; no protection rule was
