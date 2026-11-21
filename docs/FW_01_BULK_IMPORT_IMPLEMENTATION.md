@@ -1,8 +1,7 @@
-# FW-01 — Bulk CSV catalogue import: implementation record
+# FW-01 — Bulk CSV import and restock-to-draft-order: implementation record
 
-**Status:** implemented locally on `feat/fw-01-bulk-csv-import`; not merged, deployed,
-OTA-published or exercised on a native build. The draft purchase order from Restock is a separate
-follow-on branch and is not part of this increment. Planning and acceptance criteria remain in
+**Status:** implemented locally on the feature branch; not merged, deployed, OTA-published or exercised
+on a native build. Planning and acceptance criteria remain in
 [`PLATFORM_NEXT_IMPROVEMENTS_BEYOND_DEV09.md`](PLATFORM_NEXT_IMPROVEMENTS_BEYOND_DEV09.md) §FW-01.
 **Date:** 2026-11-21.
 
@@ -68,7 +67,50 @@ opening-stock count and operator. It does **not** contain row contents, credenti
 
 ---
 
-## 2. Mobile file import
+## 2. Draft purchase order from the restock list
+
+### API
+
+```text
+POST /api/purchase-orders/from-restock     purchase-orders.manage
+Body: {
+  supplierId,
+  locationId,
+  items: [{ productId, availableQuantity, minimumStock }],
+  notes?
+}
+Idempotency-Key required
+```
+
+- The server re-reads the location-scoped restock list before creating anything.
+- It computes the replenishment quantity from the current availability and the product's minimum; the
+  client's quantities are **expected values**, not the source of the order quantity.
+- If a row has moved, is no longer at/below its minimum, or its availability/minimum changed from the
+  submitted snapshot, the request is refused with `409 RESTOCK_ROWS_STALE` and per-row `fields`.
+  The mobile screen refreshes the list rather than submitting old numbers.
+- Exactly one purchase order is created, always in `DRAFT`. There is no issue, send, mail, PDF or
+  supplier-facing action in this path.
+- A same-key retry replays the stored `DRAFT` order; a different key cannot create a duplicate for the
+  same selection because the source rows and supplier are rechecked.
+
+### Mobile
+
+- `restock.tsx` shows **Create draft PO** to `purchase-orders.manage` users.
+- `purchase-orders/from-restock.tsx` selects one supplier and one receiving location, loads that
+  location's restock rows, allows per-row selection, and submits the selection. It shows a maximum of
+  100 rows and states when more rows were omitted; narrowing the list is the supported path for a
+  larger restock set.
+- The screen never offers issue/send. Its footer says the order is created as a draft only.
+- A stale-row answer clears the screen's operation key and refreshes the rows; resetting a changed
+  selection is intentional.
+- The draft attempt key lives for the screen session. A restart followed by selecting the same rows
+  can create a second DRAFT; durable cross-restart resume needs a status endpoint for this operation
+  kind, which is not part of this increment. The server still protects an in-flight retry with the
+  same key.
+
+---
+
+## 3. Mobile file import
 
 - `mobile/app/(app)/products/import.tsx` uses `expo-document-picker` and `expo-file-system/legacy` to
   read a bounded CSV, requests a dry run first, shows the summary or the row errors, and only then
@@ -83,27 +125,30 @@ opening-stock count and operator. It does **not** contain row contents, credenti
 
 ---
 
-## 3. Verification actually run
+## 4. Verification actually run
 
 | Check | Result |
 | --- | --- |
 | `cd server && npm run typecheck` | pass |
 | Focused ESLint on changed server files | pass |
-| `TEST_MODE=db node --test test/FW01-product-import.test.mjs` | pass (re-run on this branch) |
+| `TEST_MODE=db node --test test/FW01-product-import.test.mjs` | 6 database tests pass; parser suite skipped in db mode; includes a >100 KiB CSV proving the route transport cap |
+| `TEST_MODE=db node --test test/FW01-draft-po-from-restock.test.mjs` | 5/5 pass |
 | `cd mobile && npm run typecheck` | pass |
-| Focused route and documentation guards | pass |
 | Mobile screen/flow | **not run on a device or native build**; `expo-document-picker` is absent from the installed binary |
 
-The parser suite is registered for the full (non-db) run. The focused DB suite covers tenant scope,
-dry-run no-write, duplicate/row errors, one-key replay, opening stock and the route transport cap.
-No production data, deployment or OTA/APK publish occurred.
+The parser suite is registered for the full (non-db) run. The focused DB suites cover tenant scope,
+dry-run no-write, duplicate/row errors, one-key replay, opening stock, stale restock rejection, one
+DRAFT order and no issue/send side effect. No production data, deployment or OTA/APK publish occurred.
 
 ---
 
-## 4. Remaining work
+## 5. Remaining work
 
-1. Build and install a native development client containing `expo-document-picker`, then exercise the
-   picker, preview, apply, partial-retry and permission paths on a device.
-2. Merge the server work and run the complete suite once.
-3. Consider persisting import operation keys in the existing account-scoped Pending Operations store
-   only after the server can answer a status endpoint for this operation kind.
+1. Build and install a native development/production client containing `expo-document-picker`, then
+   exercise the picker, preview, apply, partial-retry and permission paths on a device.
+2. Merge the server work and run the complete suite (the full 3,000+ tests) once, not per iteration.
+3. Consider persisting import/draft-attempt keys in the existing account-scoped Pending Operations
+   store only after the server can answer its status endpoint for those kinds; until then the server
+   receipt is the durable guard and a restart is treated as a new attempt.
+4. No action needed for the mobile draft order's 100-row cap until a real tenant's restock list exceeds
+   one page; then add pagination/selection across pages.

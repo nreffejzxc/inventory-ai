@@ -174,7 +174,7 @@ set.
 
 ## 2.6 Route inventory
 
-Phase 23 classifies **128 routes**: **71 permission-gated**, **24 authenticated**, **33 public**, **0 role-gated**. The `PUBLIC` and `AUTHENTICATED` buckets are explicit lists that each carry a
+Phase 23 classifies **129 routes**: **72 permission-gated**, **24 authenticated**, **33 public**, **0 role-gated**. The `PUBLIC` and `AUTHENTICATED` buckets are explicit lists that each carry a
 written reason; a route in no bucket fails the guard, and a declared exemption that has stopped being
 true also fails. The guard deliberately asserts **no route count** — a route is *declared* or it is not,
 and the number is derived from the declarations — so the figure above is pinned separately, by
@@ -325,11 +325,6 @@ fails if the two disagree.
 
 > **Currency correction (2026-11-20) added one permission-gated route —
 > 126 + 1 gated = **127** (70 permission-gated, 24 authenticated, 33 public, 0 role-gated).**
-
-> **FW-01 bulk import (2026-11-21) added one permission-gated route —
-> 127 + 1 gated = **128** (71 permission-gated, 24 authenticated, 33 public, 0 role-gated).**
-> `POST /api/products/import` requires `products.import` (OWNER/ADMIN) and keeps the tenant boundary
-> in the service; the transport cap is route-specific and does not change the global body limit.
 > `POST /api/products/:id/currency-correction` requires `products.manage` and is the only product
 > path that may replace a recorded ISO 4217 code. It records the previous and new code, a reason
 > and explicit price reconfirmation; ordinary `PATCH` remains currency-neutral. The route is

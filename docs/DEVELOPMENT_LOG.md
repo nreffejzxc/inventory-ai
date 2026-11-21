@@ -41,16 +41,18 @@ at the end of every development session, newest entry first.
 ## Current position
 
 **Updated:** 2026-11-21
-**Goal:** finish and harden Inventory AI **V1** through production testing. No Play Store or App
-Store release is being prepared.
+**Goal:** finish and harden Inventory AI **V1** through production testing. Play Store release
+planning is documented in Guide 8; no upload or submission is authorized.
 
-**FW-01 bulk CSV import (2026-11-21):** local feature branch only; no push, deploy, OTA/APK
-publication or production data change. The OWNER/ADMIN endpoint adds a bounded CSV dry run and apply
-path with row errors, opening stock, a durable tenant/key receipt and one audit event; the mobile
-product list exposes a picker/preview screen. Server typecheck, focused ESLint, the parser suite and
-the FW-01 DB suite pass, along with the focused route and documentation guards. The native picker
-cannot run on the installed binary until a development client is built. The draft purchase order and
-FW-03 plan are separate follow-on branches, not part of this increment.
+**Bulk import, draft-from-restock and FW-03 plan (2026-11-21):** local feature work only; no push,
+deploy, OTA/APK publication or production data change. FW-01 adds an OWNER/ADMIN CSV dry run and
+apply path with row errors, opening stock, a durable tenant/key receipt and one audit event, plus a
+mobile picker/preview screen. The restock list can create exactly one `DRAFT` purchase order through
+`POST /api/purchase-orders/from-restock`, with stale-row refusal and no issue/send path. A detailed,
+planning-only stocktake design is in `docs/FW_03_STOCKTAKE_IMPLEMENTATION_PLAN.md`. Server typecheck,
+the parser and two focused DB suites (2/2, 6/6, 5/5), the Phase 22/23 and docs/index guards, Phase 13
+purchase orders, Phase 24 runtime authorization, focused lint and mobile typecheck passed; the mobile
+file picker cannot run on the installed binary because it is a native module.
 
 **Release delivered and production-tested (2026-11-21):** the release is merged to `main` as
 `ae6ec297d8f39f425f17dc95d4b04590635c2f4c` (PR #359). All seven required checks passed. The direct
@@ -66,6 +68,16 @@ intentional test write was made in the demo test tenant (the demo product's curr
 tenant data changed. The only test-log warning investigated was the transient MongoDB fixture
 disconnect notice; a focused unit run produced no Mongoose deprecation output and no source change
 was warranted. Remaining work is ordinary follow-up, not a release blocker.
+
+**Play Store release plan prepared (2026-11-21):** documentation-only; no upload, submission,
+Play Console access or production change. Guide 8 now records the 1.0.2 artifact gate: **no AAB
+exists**, EAS remote `versionCode` is **10** (next **11**), `production` passes the live
+build-environment guard while `production-apk` reports missing Firebase/native configuration, and
+Play App Signing has not been exercised. The plan adds the current **target API 36** and
+**personal-account 12-tester / 14-day closed-test** gates, plus the owner-supplied Play Console
+account-type check. Local validation: mobile typecheck **PASS**, AAB gate self-test **15/15**, legal
+URLs **200**, but mobile lint **FAILS with 6 `react-hooks/set-state-in-effect` errors** across five
+files; no code fix or waiver was made. No new feature was implemented.
 
 **Repository and branch audit; DEV-10 completed (2026-11-21):** reviewed every remote branch and
 open GitHub surface. The only open pull request was #355, a conflicting DEV-10 branch; its approved
@@ -1045,6 +1057,41 @@ Known limits, checked before spending one of them:
   bulk; a delivery failure is not a code regression until the provider log says so.
 
 ---
+
+## 2026-11-21 — FW-01 bulk import, draft-from-restock and the FW-03 plan
+
+**Purpose.** Implement the two feature requests on separate branches and write the stocktake plan,
+without deploying or touching production data.
+
+**Completed and observed.**
+
+- `POST /api/products/import` (OWNER/ADMIN): bounded RFC 4180 CSV parser, dry run, row-level errors,
+  duplicate SKU/barcode checks, opening stock through the existing stock-in path, one
+  `PRODUCTS_IMPORTED` audit, and a unique `(businessId, key)` `product_imports` receipt. Validation
+  failures write nothing; a runtime stop is `IMPORT_PARTIAL` and resumes under the same key.
+- `POST /api/purchase-orders/from-restock` (`purchase-orders.manage`): location-scoped re-read,
+  `RESTOCK_ROWS_STALE` refusal, server-computed quantities, exactly one `DRAFT` order and no
+  issue/send action.
+- Mobile: API methods and types, an OWNER/ADMIN import screen using `expo-document-picker`, and a
+  supplier/location selection screen reachable from Restock. `expo-document-picker` and
+  `expo-file-system` were added.
+- Planning: `docs/FW_03_STOCKTAKE_IMPLEMENTATION_PLAN.md` covers the snapshot, movement conflicts,
+  approval/posting state machine, one adjustment per variance, durable keys, audit and the
+  abandoned-stocktake tests. No FW-03 code was written.
+- Docs: `docs/FW_01_BULK_IMPORT_IMPLEMENTATION.md` records the contract and limits; the platform
+  improvement record now marks FW-01 implemented and FW-03 planned; `docs/README.md` links both.
+
+**Verified.** Server `npm run typecheck` and focused ESLint; FW-01 parser 2/2, import DB 6/6 and
+draft-order DB 5/5; Phase 22/23 authorization/docs 50/50; docs guards 27/27; index integrity 13/13;
+Phase 24 runtime authorization 33/33 and Phase 13 purchase orders passed. Mobile `npm run typecheck`
+and focused lint on the new screens pass.
+
+**Not verified / blocked.** No native build contains `expo-document-picker`, so the mobile import
+screen was not run on a device and no OTA/APK was published. The full server suite and the mobile
+flow were not run in this session. No commit, push, deployment or production data change was made.
+
+**Next.** Build an installable development/production binary for the picker, run the focused route
+contracts and the full suite once, then merge the separate feature branches.
 
 ## 2026-11-21 — server dependency patch and production verification
 

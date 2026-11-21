@@ -1,8 +1,9 @@
 # Future improvements beyond DEV-09
 
 **Status:** recommendations only, except **FW-07**, which shipped after this review, and **FW-01**,
-which is implemented locally on its feature branch. Nothing else here authorizes code, a schema
-change, a deployment, a dependency, a notification or a paid service.
+which is implemented locally on its feature branch; **FW-03** now has a detailed implementation plan in
+[`FW_03_STOCKTAKE_IMPLEMENTATION_PLAN.md`](FW_03_STOCKTAKE_IMPLEMENTATION_PLAN.md). Nothing else here
+authorizes code, a schema change, a deployment, a dependency, a notification or a paid service.
 
 **Reviewed:** 2026-11-19; completion note added 2026-11-21.
 **Basis:** the tree at `3587e71`, the last 200 GitHub Actions runs, the open Dependabot alert set at
@@ -74,8 +75,8 @@ prerequisite for another.
 ### FW-01 — Bulk catalogue and opening-stock import (implemented locally)
 
 **Status.** Implemented on `feat/fw-01-bulk-csv-import`; the API, dry run, row errors, opening stock,
-durable idempotency receipt, audit record and mobile import screen are written. It is not merged or
-deployed, and the mobile file picker requires a new native build. See
+durable idempotency receipt, audit record, draft-order endpoint and mobile screens are written. It is
+not merged or deployed, and the mobile file picker requires a new native build. See
 [`FW_01_BULK_IMPORT_IMPLEMENTATION.md`](FW_01_BULK_IMPORT_IMPLEMENTATION.md) for the contract and the
 checks actually run. The original proposal follows.
 
@@ -147,7 +148,9 @@ handled by a documented rule; no negative stock; tenant scope is enforced.
 
 **Risk.** High. Stock can move during a count, a snapshot can go stale, and a large session can create
 many adjustments. The freeze/allow-movement policy and the approval boundary must be specified before
-code.
+code. **Planning is complete:** [`FW_03_STOCKTAKE_IMPLEMENTATION_PLAN.md`](FW_03_STOCKTAKE_IMPLEMENTATION_PLAN.md)
+defines the snapshot, allow-movements-with-conflict policy, approval/posting state machine, durable
+per-line adjustment keys and the abandon tests. No code has been written.
 
 **Free approach.** Existing inventory, transaction and audit models; no new service.
 
