@@ -7,7 +7,6 @@
 
 import 'dotenv/config';
 
-import mongoose from 'mongoose';
 import { after, before, it } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -24,8 +23,6 @@ import { dbSuite } from './testEnv.mjs';
 import PurchaseOrder from '../src/models/purchaseOrder.model.ts';
 import InventoryTransaction from '../src/models/inventoryTransaction.model.ts';
 import { ROLES } from '../src/constants/roles.ts';
-
-const { ObjectId } = mongoose.Types;
 
 const { dbOk, baseUrl, server } = await startServer();
 const api = makeApi(baseUrl);
