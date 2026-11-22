@@ -40,9 +40,26 @@ at the end of every development session, newest entry first.
 
 ## Current position
 
-**Updated:** 2026-11-21
+**Updated:** 2026-11-22
 **Goal:** finish and harden Inventory AI **V1** through production testing. Play Store release
 planning is documented in Guide 8; no upload or submission is authorized.
+
+**Branch consolidation, suite proof and FW-01 device run (2026-11-22):** the four feature branches
+were rebuilt as a clean stack — `main` → FW-01 → Draft PO → dashboard fix — and each branch passed
+its own guards (**59 pass / 0 fail / 1 mode-skip**; the docs branch **27/0/1**). The code review
+found and fixed the Draft PO error rows reporting shifted indices, with a regression test. One
+complete server run took **854,894.8573 ms**: **3,348 tests / 541 suites, 3,345 pass, 3 fail, 0
+skipped**. Two failures were real FW-01 gaps (the new `PRODUCTS_IMPORTED` action and `PRODUCT_IMPORT`
+entity had no human labels); both labels were added and the parity suite now passes **8/8**. The
+third failure, the AI-stress Q68 assertion, is unchanged from `main` and remains pre-existing. The
+EAS development build `888d0228-0a9b-42cc-b32c-a0b91cb3c0f4` (1.0.2, versionCode 10) finished and
+was installed. On the physical phone the invalid CSV returned a **422 preview with a request
+reference and no write**; the valid file previewed **3 products / 3 movements / 10 units** and
+applied **201**; a 300-row import with a deliberately injected SKU conflict produced a **`PARTIAL`
+receipt (299 created, then resumed to 300 created / 300 stock)** and the replayed response showed
+**300/300**. The 300-row apply outlived the client timeout — the screen kept the key and the retry
+finished it, which is recorded as the first follow-up. The demo tenant was re-seeded afterwards
+(**17/17 fixture checks**). No merge, push, deploy, OTA/APK publication or production data change.
 
 **Overview stock-count parity (2026-11-21):** the four Overview cards now use one product-level,
 mutually exclusive classification: IN = available > minimum, LOW = 0 < available <= minimum, OUT =
@@ -1077,6 +1094,73 @@ Known limits, checked before spending one of them:
   bulk; a delivery failure is not a code regression until the provider log says so.
 
 ---
+
+## 2026-11-22 — Branch consolidation, complete suite and the FW-01 device run
+
+**Purpose.** Finish the five ordered follow-ups: branch/document consistency, the FW-01 and Draft PO
+review, one complete server suite, a CSV test on a development client on the physical phone, and a
+ranked follow-up proposal. No deployment, OTA/APK publication, production data or production
+configuration change.
+
+**Completed and observed.**
+
+| Item | Evidence |
+| --- | --- |
+| Clean branch stack | `main` `33f9d53` → FW-01 `1e42912` → Draft PO `4b615cf` → dashboard `43cd1cf` → test lint `0899c87`. `docs/fw-03-stocktake-plan` `7f583a3` carries the Draft docs content but not the final test-lint commit; it is not merged. |
+| Branch guards | FW-01, Draft and final each **59 pass / 0 fail / 1 mode-skip**; docs branch **27 / 0 / 1**. FW-01 DB **6 pass / 0 fail / 1 skip**; Draft DB **5/5**. Server and mobile typecheck pass; focused ESLint passes on the new screens. |
+| Review fixes | Draft PO row errors now report the original submitted row indices (`purchase-orders.service.ts`), covered by the new regression; the FW-01 record no longer claims a different idempotency key cannot create a second draft. |
+| Complete server suite | `cd server && npm test`: **3,348 tests / 541 suites — 3,345 pass, 3 fail, 0 skipped, exit 1, 854,894.8573 ms**. |
+| Audit-label gaps | The failures were `PRODUCTS_IMPORTED` and `PRODUCT_IMPORT` having no human labels. Added to `mobile/lib/auditLabels.json`; `audit-label-parity` **8/8**, mobile typecheck pass. |
+| Inherited failure | The third failure is `ai-stress-assertions` Q68. Its script and test are byte-identical to `main` (`git diff main...HEAD` empty), so it is pre-existing; it was not hidden or weakened. |
+| Development build | EAS `888d0228-0a9b-42cc-b32c-a0b91cb3c0f4`, profile `development`, finished 04:40, version/runtime **1.0.2**, versionCode **10**, commit `0899c87`. The 262 MB APK was downloaded and installed with `adb install -r` over the preserved app data. |
+| Phone session | CPH1969 / Android 11 at `192.168.1.4:5555` (the address changed after the earlier network drop; USB `adb tcpip 5555` restored wireless adb). Both reverse tunnels `8081`/`4000`, Metro and the development backend were up. Signed in as the demo tenant OWNER; dashboard matched the fixture (9 in stock / 4 low / 1 out / 14 active / 136 units). |
+| Invalid CSV on device | Picker read the file; the server returned **422**, the screen showed "The file has errors. Nothing was written", the row error and a copyable request reference, and no product was written. |
+| Valid CSV on device | Preview **3 products / 3 opening-stock movements / 10 units**; apply returned **201**; alert **3 products / 3 movements**. |
+| Partial retry on device | A 300-row file was previewed, then a conflicting SKU was inserted immediately after the apply started. The receipt became **`PARTIAL` — 299 created, 0 stock, line 301 duplicate SKU**. After the SKU was freed, the same file and key resumed to **`COMPLETED` — 300 created, 300 stock**, and the replayed response showed **300 products / 300 movements**. Two receipts exist in total, one per file; no duplicate receipt or duplicate product was created. |
+| Timeout finding | The 300-row apply took about 3.5 minutes server-side and outlived the mobile request timeout. The screen showed its timeout message, kept the operation key (ambiguous outcome), and the retry completed the import. This is the first ranked follow-up. |
+| Picker automation finding | The OPPO Files grid tiles ignored synthetic taps; switching to list view and selecting with D-pad/Enter worked. The app's picker screen itself behaved correctly. |
+| Cleanup | The demo tenant was re-seeded after testing: **17/17 fixture checks**, 14 active products and 136 units restored. The three pushed CSVs were removed from `Download`. |
+| Evidence | `docs/evidence/fw01-device-2026-11-22/` — dashboard, picker, import-complete, partial-retry-complete, validation-preview and products screenshots, with its README. |
+
+**Resource use.** One EAS Android development build (`888d0228`); no OTA publication; one complete
+local server suite; no CI run, deploy or production change.
+
+**Not completed.** The branches are not pushed, merged or deployed. The complete suite was not rerun
+after the two label additions (the focused parity suite passed 8/8 instead). Q68 still fails, and no
+attempt was made to change it. No production or release action was taken.
+
+**Bugs and findings.**
+
+- **A long import outlives the mobile request timeout.** The server kept applying and completed the
+  receipt; a retry with the same key finished it. A bare "request timed out" message does not tell a
+  member that the work may still be running.
+- **Two audit labels were missing.** The new action and entity rendered as raw enums; the parity
+  guard caught both, and the fix is presentation-only.
+- **The picker grid is not automation-friendly on this phone.** The functional path is the list view
+  with keyboard selection; the device guide does not say so yet.
+- **The Wi-Fi address is not fixed.** `192.168.1.3` became `192.168.1.4`; reading `wlan0` and the
+  mDNS record is more reliable than reusing the old address.
+
+**Ranked follow-ups (planning only; none implemented).**
+
+1. **Import progress/status for large files** — the observed 3.5-minute apply against the mobile
+   timeout. Add a server-side status endpoint or job id and show progress/resume instead of a
+   timeout; highest user impact of this session's findings.
+2. **Persist import/draft operation keys across app restarts** — extend the existing Pending
+   Operations status kinds so a cold start can resume the durable receipt.
+3. **Close the post-create receipt append window** — a product create that commits before the
+   `$push` fails can leave a same-key retry without its product id; reconcile by the deterministic
+   import key before creating, then append.
+4. **Investigate the inherited Q68 stress assertion** — reproduce on `main`, decide whether the
+   parser or the expectation is wrong, and restore a fully green suite.
+5. **Draft PO scale** — paginate/select beyond the current 100 restock rows and resume a draft
+   attempt across a restart.
+6. **Branch hygiene** — review and merge the FW-01/Draft/dashboard stack; either retire
+   `docs/fw-03-stocktake-plan` or align it with `0899c87`.
+7. **Picker automation note** — record the list-view plus D-pad/Enter fallback in the device guide
+   or session helper.
+8. **Suite duration** — the complete run is 14.2 minutes; split or parallelize the DB-heavy files
+   when feedback latency becomes a problem.
 
 ## 2026-11-21 — FW-01 bulk import, draft-from-restock and the FW-03 plan
 

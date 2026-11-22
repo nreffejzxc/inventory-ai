@@ -1,7 +1,8 @@
 # FW-01 — Bulk CSV import and restock-to-draft-order: implementation record
 
-**Status:** implemented locally on the feature branch; not merged, deployed, OTA-published or exercised
-on a native build. Planning and acceptance criteria remain in
+**Status:** implemented locally on the feature branch; not merged, deployed or OTA-published. It was
+exercised on a physical Android development build on 2026-11-22 (section 4). Planning and acceptance
+criteria remain in
 [`PLATFORM_NEXT_IMPROVEMENTS_BEYOND_DEV09.md`](PLATFORM_NEXT_IMPROVEMENTS_BEYOND_DEV09.md) §FW-01.
 **Date:** 2026-11-21.
 
@@ -121,9 +122,8 @@ Idempotency-Key required
 - The operation key is reused while the same selected file is retried. It is not persisted in the
   device's Pending Operations store: the server receipt is the durable replay guard, and a fresh app
   launch cannot resume an import that has no stored request. This is a deliberate scope limit.
-- `expo-document-picker` is a native module. **The existing installed binary does not contain it.**
-  Testing this screen requires a new development or production native build; no OTA/APK was published
-  as part of this work.
+- `expo-document-picker` is a native module. A development build containing it was installed on the
+  physical phone for the 2026-11-22 device run (section 4); no OTA or APK was published.
 
 ---
 
@@ -136,7 +136,10 @@ Idempotency-Key required
 | `TEST_MODE=db node --test test/FW01-product-import.test.mjs` | 6 database tests pass; parser suite skipped in db mode; includes a >100 KiB CSV proving the route transport cap |
 | `TEST_MODE=db node --test test/FW01-draft-po-from-restock.test.mjs` | 5/5 pass |
 | `cd mobile && npm run typecheck` | pass |
-| Mobile screen/flow | **not run on a device or native build**; `expo-document-picker` is absent from the installed binary |
+| Mobile screen/flow, 2026-11-22 | Development APK `888d0228-0a9b-42cc-b32c-a0b91cb3c0f4` (1.0.2, versionCode 10) installed with `adb install -r`; picker, both previews, apply and the partial retry were exercised |
+| Invalid CSV on the phone | 422 `IMPORT_VALIDATION_FAILED`, "Nothing was written", the row error and a request reference shown; server log 422 |
+| Valid CSV on the phone | Preview 3 products / 3 opening-stock movements / 10 units; apply returned 201; alert "3 product(s) created; 3 opening-stock movement(s) recorded." |
+| Partial retry on the phone | A 300-row import with a SKU conflict injected after validation produced a `PARTIAL` receipt (299 created, 0 stock, line 301); after the SKU was freed, the same file and key resumed to `COMPLETED` 300 created / 300 stock, and the replayed response showed "300 product(s) created; 300 opening-stock movement(s) recorded." The apply outlived the client timeout; the screen kept the key and the retry resumed. |
 
 The parser suite is registered for the full (non-db) run. The focused DB suites cover tenant scope,
 dry-run no-write, duplicate/row errors, one-key replay, opening stock, stale restock rejection, one
@@ -146,9 +149,11 @@ DRAFT order and no issue/send side effect. No production data, deployment or OTA
 
 ## 5. Remaining work
 
-1. Build and install a native development/production client containing `expo-document-picker`, then
-   exercise the picker, preview, apply, partial-retry and permission paths on a device.
-2. Merge the server work and run the complete suite (the full 3,000+ tests) once, not per iteration.
+1. ~~Build and install a native client and exercise the picker, preview, apply and partial retry~~ done
+   on 2026-11-22. Still open: a long import outlives the mobile request timeout, so it needs a status
+   endpoint or a progress/resume UX instead of a bare timeout message.
+2. Merge the server work. The complete suite was run once on 2026-11-22: 3,348 tests, 3,345 pass,
+   3 fail — two audit-label gaps (fixed; parity 8/8) and the pre-existing Q68 stress assertion.
 3. Consider persisting import/draft-attempt keys in the existing account-scoped Pending Operations
    store only after the server can answer its status endpoint for those kinds; until then the server
    receipt is the durable guard and a restart is treated as a new attempt.
