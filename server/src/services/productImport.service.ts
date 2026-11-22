@@ -93,6 +93,19 @@ type ReceiptLike = {
   result?: unknown;
 };
 
+/** The progress projection returned by `GET /api/products/import/:key`. */
+type ImportStatusRow = {
+  key: string;
+  status: string;
+  fileName: string;
+  totalRows?: number;
+  createdProducts?: Array<{ line: number }>;
+  stockOperations?: Array<{ line: number; quantity: number }>;
+  failures?: Array<{ line: number; field?: string | null; code: string; message: string }>;
+  result?: unknown;
+  finishedAt?: Date | null;
+};
+
 const FIELD_LIMITS = {
   name: 120,
   sku: 100,
@@ -415,6 +428,22 @@ function importStockKey(importId: unknown, line: number): string {
   return `import:${String(importId)}:${line}`;
 }
 
+/**
+ * The product id reserved for one CSV line. It is derived from the durable import
+ * receipt, so the SAME line always gets the SAME id on a retry. The receipt gets
+ * this id before the product create; if the process dies in between, the retry
+ * sees the reservation and can create the missing product without a duplicate
+ * SKU refusal. The id is a normal 24-hex ObjectId and is never exposed as a key.
+ */
+function importProductId(importId: unknown, line: number): mongoose.Types.ObjectId {
+  const hex = crypto
+    .createHash('sha256')
+    .update(`product-import:${String(importId)}:${line}`)
+    .digest('hex')
+    .slice(0, 24);
+  return new ObjectId(hex);
+}
+
 async function receiptFor(businessId: string, key: string) {
   return ProductImport.findOne({ businessId: new ObjectId(businessId), key });
 }
@@ -469,6 +498,40 @@ export const productImportService = {
       fileName: normaliseFileName(fileName),
       csv: data.csv as string,
       dryRun: data.dryRun === true,
+    };
+  },
+
+  /**
+   * Progress for one import key, scoped to the caller's business. This is how a
+   * client that lost the HTTP answer learns whether the server is still working,
+   * finished, or needs the same-key retry. It never returns the CSV, a row's
+   * contents or another tenant's receipt: a missing key and a key from another
+   * business are the same 404.
+   */
+  async status(businessId: string, key: string) {
+    const receipt = await ProductImport.findOne({
+      businessId: new ObjectId(businessId),
+      key,
+    }).lean<ImportStatusRow>();
+    if (!receipt) {
+      throw new ApiError(404, 'No import was found for this key', 'IMPORT_NOT_FOUND');
+    }
+
+    const createdProducts = receipt.createdProducts ?? [];
+    const stockOperations = receipt.stockOperations ?? [];
+    return {
+      key: receipt.key,
+      status: receipt.status,
+      fileName: receipt.fileName,
+      totalRows: receipt.totalRows ?? 0,
+      createdCount: createdProducts.length,
+      openingStockCount: stockOperations.length,
+      openingStockUnits: stockOperations.reduce((sum, operation) => sum + operation.quantity, 0),
+      failures: receipt.failures ?? [],
+      finishedAt: receipt.finishedAt ?? null,
+      // The full result is useful only once the receipt is terminal; an in-progress
+      // client gets counts from the arrays above instead.
+      result: receipt.status === 'COMPLETED' ? receipt.result : null,
     };
   },
 
@@ -572,9 +635,30 @@ export const productImportService = {
     for (const op of receipt.stockOperations ?? []) stockDone.set(op.line, op.quantity);
 
     for (const row of validation.rows) {
-      if (created.has(row.line)) continue;
+      const reserved = created.has(row.line);
+      const intendedId = reserved ? created.get(row.line)! : String(importProductId(receipt._id, row.line));
+
+      if (!reserved) {
+        // Reserve before creating. If the create commits but this process dies,
+        // the next same-key attempt sees the reservation and recreates the same
+        // id instead of treating the committed row as an unexplained duplicate.
+        await ProductImport.updateOne(
+          { _id: receipt._id },
+          { $push: { createdProducts: { line: row.line, productId: intendedId } } },
+        );
+        created.set(row.line, intendedId);
+      } else {
+        const exists = await Product.exists({
+          _id: new ObjectId(intendedId),
+          businessId: new ObjectId(businessId),
+        });
+        if (exists) continue;
+        // The reservation outlived its product: a crash between the receipt push
+        // and the create, or a create that failed after the reservation landed.
+      }
+
       try {
-        const product = await productService.create(
+        await productService.create(
           businessId,
           userId,
           {
@@ -592,15 +676,24 @@ export const productImportService = {
             minimumStock: row.minimumStock,
             imageUrl: row.imageUrl,
           },
-          { audit: false },
-        );
-        const productId = String(product._id);
-        created.set(row.line, productId);
-        await ProductImport.updateOne(
-          { _id: receipt._id },
-          { $push: { createdProducts: { line: row.line, productId: product._id } } },
+          { audit: false, id: intendedId },
         );
       } catch (err) {
+        // A lost acknowledgement can make a committed insert look like a failure.
+        // The reserved id is the proof: if it exists, this row is done.
+        const committed = await Product.exists({
+          _id: new ObjectId(intendedId),
+          businessId: new ObjectId(businessId),
+        });
+        if (committed) continue;
+
+        // Do not leave a reservation that will never become a product. Earlier
+        // rows stay recorded; this row is the explicit failure in the receipt.
+        await ProductImport.updateOne(
+          { _id: receipt._id },
+          { $pull: { createdProducts: { line: row.line } } },
+        );
+        created.delete(row.line);
         const code = isDuplicateKey(err)
           ? row.sku
             ? 'SKU_ALREADY_EXISTS'

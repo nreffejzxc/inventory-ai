@@ -9,6 +9,7 @@
 
 import 'dotenv/config';
 
+import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { after, before, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -90,6 +91,10 @@ async function postImport(biz, body, key) {
     body,
     headers: key ? { 'idempotency-key': key } : undefined,
   });
+}
+
+async function getImportStatus(biz, key) {
+  return api('GET', `/api/products/import/${encodeURIComponent(key)}`, { token: biz.token });
 }
 
 dbSuite('FW-01 product import over real HTTP', dbOk, () => {
@@ -206,6 +211,116 @@ dbSuite('FW-01 product import over real HTTP', dbOk, () => {
     assert.equal(reused.status, 422, JSON.stringify(reused.json));
     assert.equal(reused.json.code, 'IDEMPOTENCY_KEY_REUSED');
     assert.equal(await Product.countDocuments({ businessId: owner.businessId }), 2);
+
+    const status = await getImportStatus(owner, key);
+    assert.equal(status.status, 200, JSON.stringify(status.json));
+    assert.equal(status.json.status, 'COMPLETED');
+    assert.equal(status.json.fileName, 'opening.csv');
+    assert.equal(status.json.totalRows, 2);
+    assert.equal(status.json.createdCount, 2);
+    assert.equal(status.json.openingStockCount, 1);
+    assert.equal(status.json.openingStockUnits, 7);
+    assert.equal(status.json.result.createdCount, 2);
+  });
+
+  it('recovers a reserved product row when the receipt landed before the create', async () => {
+    const key = uniqueName('reserved-key');
+    const sku = uniqueName('RESERVED-SKU');
+    const body = {
+      fileName: 'reserved.csv',
+      csv: csv([`Reserved ${sku},${sku},888,${mainCategory.name},PHP,0,0,0,${mainLocation.name},0`]),
+      dryRun: false,
+    };
+    const reservationId = new ObjectId();
+    const fingerprint = crypto
+      .createHash('sha256')
+      .update(JSON.stringify({ fileName: 'reserved.csv', csv: body.csv }))
+      .digest('hex');
+    const receipt = await ProductImport.create({
+      businessId: new ObjectId(owner.businessId),
+      key,
+      fingerprint,
+      fileName: 'reserved.csv',
+      status: 'IN_PROGRESS',
+      totalRows: 1,
+      createdProducts: [{ line: 2, productId: reservationId }],
+    });
+
+    const res = await postImport(owner, body, key);
+    assert.equal(res.status, 201, JSON.stringify(res.json));
+    assert.equal(res.json.createdCount, 1);
+    const product = await Product.findOne({ _id: reservationId, businessId: owner.businessId }).lean();
+    assert.ok(product, 'the reserved product was recreated with the same id');
+    assert.equal(product.sku, sku);
+
+    const stored = await ProductImport.findById(receipt._id).lean();
+    assert.equal(stored.status, 'COMPLETED');
+    assert.equal(stored.createdProducts.length, 1);
+  });
+
+  it('does not take over a 90-second-old import claim while its window is ten minutes', async () => {
+    const key = uniqueName('claim-key');
+    const sku = uniqueName('CLAIM-SKU');
+    const body = {
+      fileName: 'claim.csv',
+      csv: csv([`Claim ${sku},${sku},777,${mainCategory.name},PHP,1,2,0,${mainLocation.name},0`]),
+      dryRun: false,
+    };
+    const fingerprint = crypto
+      .createHash('sha256')
+      .update(JSON.stringify({ method: 'POST', path: '/api/products/import', body }))
+      .digest('hex');
+    await IdempotencyRecord.create({
+      businessId: new ObjectId(owner.businessId),
+      key,
+      fingerprint,
+      state: 'IN_PROGRESS',
+      createdAt: new Date(Date.now() - 90_000),
+    });
+
+    const res = await postImport(owner, body, key);
+    assert.equal(res.status, 409, JSON.stringify(res.json));
+    assert.equal(res.json.code, 'IDEMPOTENT_REQUEST_IN_PROGRESS');
+    assert.equal(await Product.countDocuments({ businessId: owner.businessId, sku }), 0);
+
+    await IdempotencyRecord.deleteOne({ businessId: new ObjectId(owner.businessId), key });
+  });
+
+  it('reports in-progress counts and refuses another tenant or an unprivileged role', async () => {
+    const key = uniqueName('progress-key');
+    const receipt = await ProductImport.create({
+      businessId: new ObjectId(owner.businessId),
+      key,
+      fingerprint: 'progress-fingerprint',
+      fileName: 'progress.csv',
+      status: 'IN_PROGRESS',
+      totalRows: 3,
+      createdProducts: [{ line: 2, productId: new ObjectId() }],
+      stockOperations: [{ line: 2, quantity: 4 }],
+    });
+
+    const status = await getImportStatus(owner, key);
+    assert.equal(status.status, 200, JSON.stringify(status.json));
+    assert.equal(status.json.status, 'IN_PROGRESS');
+    assert.equal(status.json.createdCount, 1);
+    assert.equal(status.json.openingStockCount, 1);
+    assert.equal(status.json.openingStockUnits, 4);
+    assert.equal(status.json.result, null);
+
+    const foreign = await getImportStatus(other, key);
+    assert.equal(foreign.status, 404, JSON.stringify(foreign.json));
+    assert.equal(foreign.json.code, 'IMPORT_NOT_FOUND');
+
+    const manager = await api('GET', `/api/products/import/${encodeURIComponent(key)}`, {
+      token: memberToken,
+    });
+    assert.equal(manager.status, 403, JSON.stringify(manager.json));
+
+    const malformed = await getImportStatus(owner, 'short');
+    assert.equal(malformed.status, 400, JSON.stringify(malformed.json));
+    assert.equal(malformed.json.code, 'VALIDATION_ERROR');
+
+    await ProductImport.deleteOne({ _id: receipt._id });
   });
 
   it('keeps tenant resolution and codes isolated', async () => {

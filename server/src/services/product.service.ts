@@ -621,7 +621,7 @@ export const productService = {
     // FW-01 groups a whole file into one PRODUCTS_IMPORTED audit event. The
     // per-row PRODUCT_CREATED event would duplicate the operator, file and counts
     // and would put the imported row's name/SKU into the trail once per line.
-    { audit = true }: { audit?: boolean } = {},
+    { audit = true, id }: { audit?: boolean; id?: string } = {},
   ) {
     await this.assertCategoryOfBusiness(businessId, payload.categoryId);
 
@@ -651,7 +651,11 @@ export const productService = {
 
     let doc;
     try {
-      doc = await Product.create(data);
+      // FW-01 reserves this id in the import receipt before creating the row, so
+      // a process death between the product write and the receipt update can be
+      // recovered by recreating the same id on the same-key retry. Ordinary
+      // creates pass no id and keep Mongo's generated `_id`.
+      doc = await Product.create(id ? { ...data, _id: new mongoose.Types.ObjectId(id) } : data);
     } catch (err) {
       if (isDuplicateKey(err)) throw mapDuplicateKey(err);
       throw err;

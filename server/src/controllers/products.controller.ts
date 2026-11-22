@@ -15,6 +15,7 @@ import {
 import { throwValidation, invalidId } from '../utils/errors.ts';
 import { productService } from '../services/product.service.ts';
 import { productImportService } from '../services/productImport.service.ts';
+import { isIdempotencyKey } from '../utils/idempotencyKey.ts';
 import { STOCK_STATUS_VALUES } from '../constants/stockStatus.ts';
 
 /**
@@ -185,6 +186,23 @@ const productsController = {
           request,
         );
     res.status(result.status).json(result.body);
+  },
+
+  /**
+   * FW-01 progress for one import key. The transport timeout can expire long
+   * before a large import finishes; this answer says whether the durable receipt
+   * is still moving, completed, or needs the same-key retry. Tenant-scoped by
+   * `req.user.businessId`; the response is never cacheable.
+   */
+  async importStatus(req: AuthenticatedRequest, res: Response) {
+    const raw = req.params.key;
+    const key = typeof raw === 'string' ? raw.trim() : '';
+    if (!isIdempotencyKey(key)) {
+      throwValidation([{ field: 'key', message: 'key is not a valid idempotency key' }]);
+    }
+    const status = await productImportService.status(req.user!.businessId, key);
+    res.set('Cache-Control', 'no-store');
+    res.json(status);
   },
 
   async update(req: AuthenticatedRequest, res: Response) {

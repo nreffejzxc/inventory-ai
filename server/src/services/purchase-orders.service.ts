@@ -651,7 +651,9 @@ async function createFromRestock(
       quantityOrdered: Math.max(currentMinimumStock - currentAvailableQuantity, 1),
       quantityReceived: 0,
       quantityCommitted: 0,
-      unitCost: product.costPrice || undefined,
+      // Keep an explicit zero: `|| undefined` discarded a legitimate free/zero
+      // cost and left the draft line without the snapshot it should carry.
+      unitCost: product.costPrice ?? undefined,
     });
   });
 

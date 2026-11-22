@@ -164,6 +164,7 @@ dbSuite('FW-01 draft PO from restock over real HTTP', dbOk, () => {
     const lineC = res.json.items.find((i) => i.productId === productC.id);
     assert.equal(lineA.quantityOrdered, 3, '5 minimum − 2 available');
     assert.equal(lineC.quantityOrdered, 3, '3 minimum − 0 available');
+    assert.equal(lineA.unitCost, 0, 'a zero cost is a recorded value, not a missing one');
 
     const replay = await post(
       '/api/purchase-orders/from-restock',

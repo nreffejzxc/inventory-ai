@@ -4,7 +4,7 @@
 exercised on a physical Android development build on 2026-11-22 (section 4). Planning and acceptance
 criteria remain in
 [`PLATFORM_NEXT_IMPROVEMENTS_BEYOND_DEV09.md`](PLATFORM_NEXT_IMPROVEMENTS_BEYOND_DEV09.md) §FW-01.
-**Date:** 2026-11-21.
+**Date:** 2026-11-21; timeout/resume follow-up 2026-11-22.
 
 ---
 
@@ -16,11 +16,18 @@ criteria remain in
 POST /api/products/import        OWNER or ADMIN
 Body: { fileName: string, csv: string, dryRun: boolean }
 Apply headers: Idempotency-Key: op-…
+
+GET  /api/products/import/:key   OWNER or ADMIN
 ```
 
 - `dryRun: true` validates and returns the row summary; it writes no product, no stock, no receipt.
 - `dryRun: false` requires a valid `Idempotency-Key`. A retry with the same key and the same payload
   replays the stored result instead of creating a second catalogue.
+- `GET /api/products/import/:key` returns the durable receipt's `status`, `fileName`, `totalRows`,
+  created-product count, opening-stock count/units and row failures. It is scoped to the authenticated
+  business and is `Cache-Control: no-store`; an unknown key and another tenant's key both answer
+  `404 IMPORT_NOT_FOUND`. The mobile client polls it after an ambiguous timeout instead of blindly
+  retrying.
 - OWNER/ADMIN is deliberately narrower than `products.manage`. The check is server-side
   (`products.import`, held by OWNER and ADMIN), independent of the mobile button.
 - Errors use the existing API envelope. Validation returns `422 IMPORT_VALIDATION_FAILED` with
@@ -49,12 +56,19 @@ Apply headers: Idempotency-Key: op-…
 
 1. Validate every row first. A validation failure returns `422` and writes nothing.
 2. Resolve categories and opening-stock locations inside the authenticated business only.
-3. Create the product through `productService.create` with per-product audit disabled, then record one
-   import-level `PRODUCTS_IMPORTED` audit.
+3. Reserve a deterministic product id in the receipt, then create the product through
+   `productService.create` with per-product audit disabled. If the process dies between the receipt
+   reservation and the product write, the same-key retry sees the reservation and creates that exact
+   id; a lost create acknowledgement is checked against the same id. One import-level
+   `PRODUCTS_IMPORTED` audit is recorded after the file completes.
 4. Apply opening stock through `inventoryService.stockIn` using a deterministic per-line receipt key.
    Each quantity has a stock transaction; no negative stock is possible.
 5. The durable `product_imports` receipt stores the key, file name, created products, stock operations,
    failures and result. It is unique on `(businessId, key)`.
+6. The import route's transport idempotency claim is held for **ten minutes**, not the default 60
+   seconds. A 500-row import can run for several minutes; taking over its claim at 60 seconds would
+   let a timeout retry start a second writer while the first was still creating products. A genuinely
+   abandoned claim is still recoverable after the longer window.
 
 Products are archive-only, so a runtime failure after some creates cannot delete what already exists.
 The response is explicitly `IMPORT_PARTIAL`; retrying with the same key resumes only the missing
@@ -106,10 +120,13 @@ Idempotency-Key required
 - The screen never offers issue/send. Its footer says the order is created as a draft only.
 - A stale-row answer clears the screen's operation key and refreshes the rows; resetting a changed
   selection is intentional.
+- After an ambiguous timeout or 5xx, the screen keeps the key and locks the supplier, location and
+  row selection. Only **Retry draft creation** can be pressed, so the retry fingerprint still matches
+  the operation that may have landed. A definite 4xx clears the key; `IDEMPOTENT_REQUEST_IN_PROGRESS`
+  does not.
 - The draft attempt key lives for the screen session. A restart followed by selecting the same rows
-  can create a second DRAFT; durable cross-restart resume needs a status endpoint for this operation
-  kind, which is not part of this increment. The server still protects an in-flight retry with the
-  same key.
+  can create a second DRAFT; durable cross-restart resume still needs a persisted key for this kind.
+  The server protects an in-flight retry with the same key.
 
 ---
 
@@ -119,11 +136,20 @@ Idempotency-Key required
   read a bounded CSV, requests a dry run first, shows the summary or the row errors, and only then
   offers **Import products**.
 - Only OWNER/ADMIN sees the entry point (`canImportProducts`), matching the server role gate.
-- The operation key is reused while the same selected file is retried. It is not persisted in the
-  device's Pending Operations store: the server receipt is the durable replay guard, and a fresh app
-  launch cannot resume an import that has no stored request. This is a deliberate scope limit.
-- `expo-document-picker` is a native module. A development build containing it was installed on the
-  physical phone for the 2026-11-22 device run (section 4); no OTA or APK was published.
+- The operation key is reused while the same selected file is retried. After an ambiguous timeout
+  or 5xx the screen keeps the file and key, locks the picker, shows a progress card from
+  `GET /api/products/import/:key`, and offers **Resume import**. A definite 4xx ends the attempt and
+  re-enables the picker; `IDEMPOTENT_REQUEST_IN_PROGRESS` keeps it.
+- If the status lookup answers `404` (the request never reached the receipt), the screen says so and
+  offers the same-key resume instead of creating a new key.
+- The operation key is not persisted in the device's Pending Operations store: the server receipt is
+  the durable replay guard, and a fresh app launch cannot resume an import that has no stored request.
+  This is a deliberate scope limit.
+- `expo-document-picker` and `expo-file-system` are native modules. Both are Expo SDK-pinned; the
+  manifest uses the installed SDK's ranges and `.github/dependabot.yml` refuses routine updates to
+  them, so they move only with a deliberate SDK upgrade. A development build containing both was
+  installed on the physical phone for the 2026-11-22 device run (section 4); no OTA or APK was
+  published.
 
 ---
 
@@ -133,13 +159,18 @@ Idempotency-Key required
 | --- | --- |
 | `cd server && npm run typecheck` | pass |
 | Focused ESLint on changed server files | pass |
-| `TEST_MODE=db node --test test/FW01-product-import.test.mjs` | 6 database tests pass; parser suite skipped in db mode; includes a >100 KiB CSV proving the route transport cap |
-| `TEST_MODE=db node --test test/FW01-draft-po-from-restock.test.mjs` | 5/5 pass |
+| `TEST_MODE=db node --test test/FW01-product-import.test.mjs` | **9/9 pass, 1 mode-skipped** parser suite; includes a >100 KiB CSV proving the route transport cap, durable-receipt replay with the transport row removed, a reserved product id recovered after the receipt landed before the create, tenant/RBAC status checks and a 90-second-old import claim that is **not** taken over |
+| `TEST_MODE=db node --test test/FW01-draft-po-from-restock.test.mjs` | **5/5 pass**, including an explicit zero unit cost preserved on the draft line |
 | `cd mobile && npm run typecheck` | pass |
 | Mobile screen/flow, 2026-11-22 | Development APK `888d0228-0a9b-42cc-b32c-a0b91cb3c0f4` (1.0.2, versionCode 10) installed with `adb install -r`; picker, both previews, apply and the partial retry were exercised |
 | Invalid CSV on the phone | 422 `IMPORT_VALIDATION_FAILED`, "Nothing was written", the row error and a request reference shown; server log 422 |
 | Valid CSV on the phone | Preview 3 products / 3 opening-stock movements / 10 units; apply returned 201; alert "3 product(s) created; 3 opening-stock movement(s) recorded." |
 | Partial retry on the phone | A 300-row import with a SKU conflict injected after validation produced a `PARTIAL` receipt (299 created, 0 stock, line 301); after the SKU was freed, the same file and key resumed to `COMPLETED` 300 created / 300 stock, and the replayed response showed "300 product(s) created; 300 opening-stock movement(s) recorded." The apply outlived the client timeout; the screen kept the key and the retry resumed. |
+| Timeout → live progress on the phone (2026-11-22 follow-up) | A fresh 300-row file (`import-resume-1795341399.csv`, unique SKU prefix) previewed 300 products / 300 movements / 300 units. The apply at **09:59:54 UTC** outlived the 15 s budget; the screen showed the timeout message, locked the picker and polled `GET /api/products/import/op-mwro142n-rdl9ra4vw7e9hf1z`. The captured state at **10:00:16 UTC** was **84/300 products, 0 stock**; it completed at **10:04:28 UTC** with **300/300** and the alert "300 product(s) created; 300 opening-stock movement(s) recorded." Database proof: **300** products with the run prefix, **300** opening-stock transactions, receipt `COMPLETED` with 300 created / 300 stock — no duplicate. Screenshots: [`evidence/fw01-device-resume-2026-11-22`](evidence/fw01-device-resume-2026-11-22/README.md). |
+| Route inventory / authorization after the status route | `phase-docs-route-inventory` **11/11**; Phase 22/23 **32/32**; route count is now **130 / 73 gated / 24 authenticated / 33 public / 0 role-gated** |
+| Q68 stress assertions | `node --test test/ai-stress-assertions.test.mjs` **21/21**; the expectation now derives LOW/OUT from the fixture summary instead of hard-coding the old count |
+| Complete mobile suite | **114 suites / 1,337 tests pass** after the import and Draft PO changes and the Expo pin correction |
+| Complete server suite | **3,351 tests / 541 suites: 3,349 pass, 2 fail, 0 skipped**. Both failures were `OPS7` PLAT-1 fixed-window assertions immediately after the runner logged a lost MongoDB connection; an isolated `TEST_MODE=db` rerun passed **14/16 with 2 mode skips and 0 failures**. No FW-01 route or receipt assertion failed. |
 
 The parser suite is registered for the full (non-db) run. The focused DB suites cover tenant scope,
 dry-run no-write, duplicate/row errors, one-key replay, opening stock, stale restock rejection, one
@@ -150,12 +181,17 @@ DRAFT order and no issue/send side effect. No production data, deployment or OTA
 ## 5. Remaining work
 
 1. ~~Build and install a native client and exercise the picker, preview, apply and partial retry~~ done
-   on 2026-11-22. Still open: a long import outlives the mobile request timeout, so it needs a status
-   endpoint or a progress/resume UX instead of a bare timeout message.
-2. Merge the server work. The complete suite was run once on 2026-11-22: 3,348 tests, 3,345 pass,
-   3 fail — two audit-label gaps (fixed; parity 8/8) and the pre-existing Q68 stress assertion.
-3. Consider persisting import/draft-attempt keys in the existing account-scoped Pending Operations
-   store only after the server can answer its status endpoint for those kinds; until then the server
-   receipt is the durable guard and a restart is treated as a new attempt.
+   on 2026-11-22. ~~A long import outlives the mobile request timeout, so it needs a status endpoint
+   or a progress/resume UX instead of a bare timeout message~~ addressed by the status endpoint and
+   polling/resume flow; the follow-up device run is recorded in section 4.
+2. Merge the server work. The complete suite was run on 2026-11-22: **3,351 tests, 3,349 pass, 2 fail**.
+   Both failures were `OPS7` PLAT-1 aggregation assertions immediately after a lost MongoDB connection;
+   the same file passed **14/16 with 2 mode skips** when rerun alone, so this is a harness/environment
+   sensitivity rather than an FW-01 regression. The earlier two audit-label gaps are fixed (parity
+   **8/8**) and Q68 is fixed (**21/21**). The focused FW-01 suite passes **9/9 database tests with one
+   mode-skipped parser suite**, including recovery of a product reservation that outlived its create.
+3. Persisting import/draft-attempt keys in the existing account-scoped Pending Operations store is
+   still future work. The import status endpoint now makes cross-restart resume technically possible,
+   but the selected CSV itself is not retained across a restart.
 4. No action needed for the mobile draft order's 100-row cap until a real tenant's restock list exceeds
    one page; then add pagination/selection across pages.

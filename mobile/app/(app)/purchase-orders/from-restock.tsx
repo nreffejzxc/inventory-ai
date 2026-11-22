@@ -15,7 +15,7 @@ import { useSession } from '../../../lib/auth';
 import { ApiError } from '../../../lib/client';
 import { errorRequestId } from '../../../lib/errors';
 import { formatNumber } from '../../../lib/format';
-import { newIdempotencyKey } from '../../../lib/idempotency';
+import { endsOperation, newIdempotencyKey } from '../../../lib/idempotency';
 import { canManagePurchaseOrders } from '../../../lib/permissions';
 import { spacing, type } from '../../../lib/theme';
 import type { Palette } from '../../../lib/theme';
@@ -91,6 +91,10 @@ export default function DraftFromRestockScreen() {
   const selectedRows = rows.filter((row) => selected.has(row.id));
 
   function toggle(id: string) {
+    if (key) {
+      setMessage('Retry the existing draft attempt first so its operation key still describes these rows.');
+      return;
+    }
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -140,7 +144,10 @@ export default function DraftFromRestockScreen() {
       );
       setRequestId(errorRequestId(err));
       setFieldMessages(errorFields(err));
-      if (err instanceof ApiError && (err.code === 'RESTOCK_ROWS_STALE' || err.status < 500)) {
+      if (
+        err instanceof ApiError &&
+        (err.code === 'RESTOCK_ROWS_STALE' || endsOperation(err))
+      ) {
         setKey(null);
       }
       if (err instanceof ApiError && err.code === 'RESTOCK_ROWS_STALE') {
@@ -170,6 +177,7 @@ export default function DraftFromRestockScreen() {
         onChange={setSupplierId}
         searchable
         required
+        disabled={busy || Boolean(key)}
       />
       <SelectField
         label="Receiving location"
@@ -177,11 +185,13 @@ export default function DraftFromRestockScreen() {
         options={locationOptions}
         value={locationId}
         onChange={(id) => {
+          if (key) return;
           setLocationId(id);
           void load(id);
         }}
         searchable
         required
+        disabled={busy || Boolean(key)}
       />
 
       <Banner type="error" text={message} requestId={requestId} />
@@ -218,6 +228,7 @@ export default function DraftFromRestockScreen() {
                   accessibilityRole="checkbox"
                   accessibilityState={{ checked: isSelected }}
                   onPress={() => toggle(row.id)}
+                  disabled={busy || Boolean(key)}
                   style={({ pressed }) => [
                     styles.row,
                     isSelected && styles.rowSelected,
@@ -250,7 +261,13 @@ export default function DraftFromRestockScreen() {
       )}
 
       <Button
-        title={selected.size === 1 ? 'Create draft order (1 item)' : `Create draft order (${selected.size} items)`}
+        title={
+          key
+            ? 'Retry draft creation'
+            : selected.size === 1
+              ? 'Create draft order (1 item)'
+              : `Create draft order (${selected.size} items)`
+        }
         onPress={submit}
         loading={busy}
         disabled={busy || loading || !supplierId || !locationId || selected.size === 0}
@@ -258,7 +275,9 @@ export default function DraftFromRestockScreen() {
         style={styles.submit}
       />
       <Text style={styles.hint}>
-        Creates one DRAFT purchase order. It is not issued, sent or ordered automatically.
+        {key
+          ? 'The previous attempt may have landed. Retrying reuses its operation key and the exact rows shown above.'
+          : 'Creates one DRAFT purchase order. It is not issued, sent or ordered automatically.'}
       </Text>
     </Screen>
   );
