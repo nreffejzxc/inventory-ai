@@ -97,6 +97,8 @@ type InventoryListFilters = {
   status?: string;
   lowStock?: boolean;
   outOfStock?: boolean;
+  /** Combined row-level low-or-out filter. */
+  needsAttention?: boolean;
   skip: number;
   limit: number;
 };
@@ -1791,12 +1793,14 @@ export const inventoryService = {
    * `q` searches product name/sku/barcode; `status` filters product status;
    * `lowStock`/`outOfStock` filter rows by per-row available quantity (per
    * §19: low = available <= minimumStock, out = available <= 0).
+   * `needsAttention` combines those row-level conditions without changing either
+   * flag's established meaning.
    *
    * TWO SHAPES, chosen by whether the request filters on the JOINED PRODUCT. Both
    * are business-scoped at every stage and return the same DTO; only the position
    * of the page window differs.
    */
-  async listRows(businessId: IdLike, { productId, locationId, q, status, lowStock, outOfStock, skip, limit }: InventoryListFilters) {
+  async listRows(businessId: IdLike, { productId, locationId, q, status, lowStock, outOfStock, needsAttention, skip, limit }: InventoryListFilters) {
     const bizOid = oid(businessId);
     const lookupQ = normaliseLookupText(q);
     // A MongoDB filter document whose keys are added conditionally below, so it
@@ -1877,7 +1881,9 @@ export const inventoryService = {
      * predicate with no join is ~0.45 s and lands on the fast path below.
      */
     const productOnlyFilters = Boolean(q) || status === 'ACTIVE' || status === 'ARCHIVED';
-    const filtersOnProduct = productOnlyFilters || Boolean(lowStock);
+    /** Both flags compare the row's availability with the product's minimum. */
+    const attentionFilter = Boolean(lowStock || needsAttention);
+    const filtersOnProduct = productOnlyFilters || attentionFilter;
     /** `outOfStock` alone: row-local, so the page window stays above every join. */
     const rowLocalOutOfStock = Boolean(outOfStock) && !filtersOnProduct;
 
@@ -1965,7 +1971,7 @@ export const inventoryService = {
     // shape below rather than pretending to be a product-only filter. `outOfStock` is not on
     // this path either, and for the opposite reason — it needs no product at all, so it rides
     // the fast path above with one row-local predicate (§27DF).
-    if (!lowStock) {
+    if (!attentionFilter) {
       const productFilter: Record<string, unknown> = { businessId: bizOid };
       if (status === 'ACTIVE' || status === 'ARCHIVED') productFilter.status = status;
       if (lookupQ) {
@@ -2003,7 +2009,7 @@ export const inventoryService = {
     // `lowStock` against its `minimumStock`). Output shape and total are exactly what
     // this method has always returned.
     //
-    // `lowStock` gets a row-local pre-filter ABOVE the join, read from the products
+    // `lowStock`/`needsAttention` get a row-local pre-filter ABOVE the join, read from the products
     // themselves (§27DF): the predicate is `available <= minimumStock`, so a row whose own
     // availability exceeds the LARGEST `minimumStock` in the business cannot satisfy it for
     // any product and need not be joined at all. That is exact rather than a heuristic — the
@@ -2012,7 +2018,7 @@ export const inventoryService = {
     // 131 000-product tenant it keeps 147 225 of 261 918 rows out of the join.
     const pipeline: PipelineStage[] = [{ $match: match }];
 
-    if (lowStock) {
+    if (attentionFilter) {
       const [threshold] = await Product.aggregate(
         [
           { $match: { businessId: bizOid } },
@@ -2038,7 +2044,9 @@ export const inventoryService = {
     pipeline.push({ $unwind: '$product' });
     pipeline.push(availableField);
     if (outOfStock) pipeline.push({ $match: { $expr: { $lte: ['$availableQuantity', 0] } } });
-    if (lowStock) pipeline.push({ $match: { $expr: { $lte: ['$availableQuantity', '$product.minimumStock'] } } });
+    if (attentionFilter) {
+      pipeline.push({ $match: { $expr: { $lte: ['$availableQuantity', '$product.minimumStock'] } } });
+    }
 
     // The location join is BELOW the page window, inside the data branch, because it
     // cannot change the result set: it augments a row with the location document and

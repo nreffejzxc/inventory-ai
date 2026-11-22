@@ -44,6 +44,18 @@ at the end of every development session, newest entry first.
 **Goal:** finish and harden Inventory AI **V1** through production testing. Play Store release
 planning is documented in Guide 8; no upload or submission is authorized.
 
+**Combined row filter and Inventory/Dashboard review (2026-11-22):** local-only work on
+`fix/fw01-import-resume`; no push, merge, deploy or production change. `GET /api/inventory` now
+accepts `needsAttention=true`, a row-level low-or-out union evaluated per product/location (not a
+summed product value), with tenant isolation and exact filtered totals. The Inventory screen exposes
+**Needs attention** as a fourth, mutually exclusive status chip with a server-total live count and
+**All**/**Clear** reset; the new focused tests cover Low/Out exclusivity, combined counts, reset and
+the deep link. The small-screen review fixed two accessibility gaps: section headings and the
+Overview tile hint for the total-on-hand destination; status chips now have spoken hints. Mobile
+full suite **115 suites / 1,341 tests pass**, mobile typecheck and touched-file ESLint pass, server
+typecheck passes, and the focused DB suite passes **1/1**. The ranked, planning-only follow-up list
+is [`INVENTORY_DASHBOARD_FOLLOWUPS_2026-11-22.md`](INVENTORY_DASHBOARD_FOLLOWUPS_2026-11-22.md).
+
 **FW-01 import timeout/progress, Q68 and stack review (2026-11-22):** local-only work on
 `fix/fw01-import-resume`; no push, merge, deploy, OTA/APK publication or production access.
 
@@ -1162,6 +1174,53 @@ Known limits, checked before spending one of them:
   bulk; a delivery failure is not a code regression until the provider log says so.
 
 ---
+
+## 2026-11-22 — Combined Needs attention rows and small-screen review
+
+**Purpose.** Add mobile regression coverage for the existing Low/Out filters, review the
+Inventory/Dashboard screens for small-screen usability and accessibility, implement the combined
+row-level `needsAttention` filter across the API and mobile UI, and rank the next improvements
+without implementing them. Local-only: no push, merge, deploy or production change.
+
+**Completed and observed.**
+
+- **API:** `GET /api/inventory?needsAttention=true` is the row-level low-or-out union. It uses each
+  product/location row’s own availability and the product’s minimum; it does not sum a product’s
+  locations, does not change `lowStock` (deliberately broad) or `outOfStock`, and keeps the
+  business scope at every stage. Adding `outOfStock=true` narrows the combined set. The total is the
+  full filtered row count, not the page size.
+- **Mobile:** the Inventory screen has a **Needs attention** chip, mutually exclusive with **Low
+  stock** and **Out of stock**. Selecting a single status replaces the combined choice and vice
+  versa. The live count uses the API total (“9 stock rows needing attention”), the filter survives
+  the Dashboard `?needsAttention=true` deep link, and **All**/**Clear** remove every status flag and
+  hide the count. The empty state names the location context.
+- **Regression tests:** `mobile/__tests__/inventory-filters.test.tsx` covers Low/Out mutual
+  exclusivity (including switching back), the combined server total, All/Clear reset, and the deep
+  link. `server/test/INVENTORY-needs-attention.test.mjs` covers a product low at one location and
+  healthy at another, a healthy row, a low row at the second location, search, location filters,
+  pagination totals, tenant isolation and intersection with `outOfStock`.
+- **UI review:** fixed section headings (`accessibilityRole="header"`), the incorrect “matching
+  product list” hint on the total-on-hand tile, and added spoken hints distinguishing the four
+  status choices. The four chips wrap on a 360 dp row; labels were kept rather than shortened. The
+  Shortcut rows remain because STAFF use Inventory as home and cannot open the Dashboard. No new
+  visual treatment or unnecessary control was added. The named-location deep link now derives its id
+  from the loaded list instead of setting state in an effect.
+- **Planning only:** [`INVENTORY_DASHBOARD_FOLLOWUPS_2026-11-22.md`](INVENTORY_DASHBOARD_FOLLOWUPS_2026-11-22.md)
+  ranks per-chip counts, a Dashboard row link, persisted filters, freshness states, inline actions
+  and later data-model work.
+
+**Checks run.** `cd server && TEST_MODE=db node --test test/INVENTORY-needs-attention.test.mjs`
+— **1 test / 1 suite / 1 pass / 0 fail**, exit 0. Server `npm run typecheck` — exit 0. Mobile
+`npm run typecheck` — exit 0. `npx eslint` on the two screens, `Chip`, `SectionHeader` and the new
+test — exit 0. Focused Jest — **4/4**, exit 0. Full mobile Jest — **115 suites / 1,341 tests
+passed**, exit 0. Documentation guard is run after the doc edit; see the final session report. No
+new device screenshot was captured after the fourth chip was added; the layout review used the
+2026-11-22 1080 × 2400 captures and current code.
+
+**Not completed / follow-ups.** No per-chip counts, Dashboard row-level entry link, saved filter
+state or inline restock action was implemented; those are ranked in the planning document. The
+previous entry’s “No combined row-level filter” follow-up is now complete. Production, deployment,
+push and merge remain untouched.
 
 ## 2026-11-22 — Inventory and Overview action clarity
 

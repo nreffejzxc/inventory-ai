@@ -68,6 +68,7 @@ function parseQueryList(req: AuthenticatedRequest) {
 
   const lowStock = parseFlag(req.query.lowStock);
   const outOfStock = parseFlag(req.query.outOfStock);
+  const needsAttention = parseFlag(req.query.needsAttention);
 
   return {
     q: search.value,
@@ -76,6 +77,7 @@ function parseQueryList(req: AuthenticatedRequest) {
     locationId: locationId.value,
     lowStock,
     outOfStock,
+    needsAttention,
     page,
     limit,
     skip,

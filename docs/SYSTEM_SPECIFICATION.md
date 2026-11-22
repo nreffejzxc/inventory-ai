@@ -921,6 +921,18 @@ Filters:
 - Active/Archived
 - Low stock
 - Out of stock
+- Needs attention (inventory rows only)
+
+The inventory-row endpoint `GET /api/inventory` accepts
+`needsAttention=true` as a row-level union of low and out. It evaluates each
+product/location row with that row's own availability and the product's
+minimum stock; it never sums a product's rows across locations. `lowStock` and
+`outOfStock` keep their existing meanings, and adding either to
+`needsAttention=true` narrows the result to that condition. The mobile
+Inventory filter exposes **Needs attention** as one choice, mutually exclusive
+with the separate **Low stock** and **Out of stock** choices; **All** and
+**Clear** remove every status flag. Its live count is the API's filtered row
+total, so a product can contribute one row per affected location.
 
 Search results must support pagination.
 
@@ -949,10 +961,12 @@ selected location.
 
 Dashboard statistics must use consistent definitions, and each summary count
 must equal the total of the product-level list that opens from it. Inventory-row
-lists are not a substitute: one product can have a row at every location. The
-Inventory screen's row-level low filter is deliberately broader (it may include
+lists are not a substitute: one product can have a row at every location. The Inventory screen's row-level low filter is deliberately broader (it may include
 an out-of-stock row, whose OUT badge takes precedence); that per-location list is
-not the product-level list behind an Overview card.
+not the product-level list behind an Overview card. The separate **Needs
+attention** row filter is the low-or-out union and follows the same per-row rule:
+a product low at one location and healthy at another contributes only the low row.
+Neither row filter redefines the product-level classification above.
 
 ---
 

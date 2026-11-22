@@ -170,6 +170,8 @@ interface HealthTile {
   sub?: string;
   tone: StatTone;
   route: string;
+  /** Names the destination the tile actually opens. */
+  hint: string;
 }
 
 /** One role-gated quick action (E). */
@@ -325,11 +327,11 @@ function DashboardView() {
   // list, where one product would appear once per location and the total would
   // not match. Low and out are mutually exclusive statuses.
   const healthTiles: HealthTile[] = [
-    { key: 'in', label: 'In stock', value: formatNumber(summary?.inStockProducts), tone: 'success', route: '/products?status=ACTIVE&stockStatus=IN_STOCK' },
-    { key: 'low', label: 'Low stock', value: formatNumber(summary?.lowStockProducts), sub: 'Review products', tone: 'warning', route: '/products?status=ACTIVE&stockStatus=LOW_STOCK' },
-    { key: 'out', label: 'Out of stock', value: formatNumber(summary?.outOfStockProducts), sub: 'Restock products', tone: 'danger', route: '/products?status=ACTIVE&stockStatus=OUT_OF_STOCK' },
-    { key: 'active', label: 'Active products', value: formatNumber(summary?.totalProducts), tone: 'primary', route: '/products?status=ACTIVE' },
-    { key: 'onhand', label: 'Total on-hand qty', value: formatNumber(summary?.totalInventoryQuantity), tone: 'default', route: '/inventory' },
+    { key: 'in', label: 'In stock', value: formatNumber(summary?.inStockProducts), tone: 'success', route: '/products?status=ACTIVE&stockStatus=IN_STOCK', hint: 'Opens the matching product list' },
+    { key: 'low', label: 'Low stock', value: formatNumber(summary?.lowStockProducts), sub: 'Review products', tone: 'warning', route: '/products?status=ACTIVE&stockStatus=LOW_STOCK', hint: 'Opens the matching product list' },
+    { key: 'out', label: 'Out of stock', value: formatNumber(summary?.outOfStockProducts), sub: 'Restock products', tone: 'danger', route: '/products?status=ACTIVE&stockStatus=OUT_OF_STOCK', hint: 'Opens the matching product list' },
+    { key: 'active', label: 'Active products', value: formatNumber(summary?.totalProducts), tone: 'primary', route: '/products?status=ACTIVE', hint: 'Opens the matching product list' },
+    { key: 'onhand', label: 'Total on-hand qty', value: formatNumber(summary?.totalInventoryQuantity), tone: 'default', route: '/inventory', hint: 'Opens the inventory list' },
   ];
 
   // Role-gated quick actions (E): Stock In, Stock Out, Scan, New PO.
@@ -411,7 +413,7 @@ function DashboardView() {
                 onPress={() => router.push(tile.route)}
                 accessibilityRole="button"
                 accessibilityLabel={`${tile.label}: ${tile.value}`}
-                accessibilityHint="Opens the matching product list"
+                accessibilityHint={tile.hint}
                 style={styles.healthCell}
               >
                 <StatCard label={tile.label} value={tile.value} sub={tile.sub} tone={tile.tone} />

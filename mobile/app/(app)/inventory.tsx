@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { ListRenderItem } from 'react-native';
@@ -45,28 +45,30 @@ export default function InventoryScreen() {
   const [q, setQ] = useState(() => str(params.q));
   const debouncedQ = useDebounced(q, 300);
   const [locationId, setLocationId] = useState(() => str(params.locationId));
-  const resolvedNamedLocation = useRef(false);
+  const [locationTouched, setLocationTouched] = useState(false);
   const [low, setLow] = useState(statusParam === 'low');
   const [out, setOut] = useState(statusParam === 'out');
+  const [needsAttention, setNeedsAttention] = useState(str(params.needsAttention) === 'true');
 
-  // A tool may know a location by its exact name rather than its id. Resolve that name once the
-  // active-location list arrives, so the screen opens with the same filter the answer used.
-  useEffect(() => {
-    if (resolvedNamedLocation.current || locationId || !paramLocationName) return;
-    const match = locations.items.find(
-      (location) => location.name.toLowerCase() === paramLocationName.toLowerCase(),
+  // A tool may know a location by its exact name rather than its id. Resolve that name from the
+  // active-location list without writing state during an effect; once the person touches the
+  // selector, their choice (including "All locations") wins over the route parameter.
+  const effectiveLocationId = useMemo(() => {
+    if (locationTouched || locationId || !paramLocationName) return locationId;
+    return (
+      locations.items.find(
+        (location) => location.name.toLowerCase() === paramLocationName.toLowerCase(),
+      )?.id ?? ''
     );
-    if (!match) return;
-    resolvedNamedLocation.current = true;
-    setLocationId(match.id);
-  }, [locationId, locations.items, paramLocationName]);
+  }, [locationId, locationTouched, locations.items, paramLocationName]);
 
   const queryParams = useCallback((): QueryParams => {
-    const p: QueryParams = { page: undefined, q: debouncedQ || undefined, locationId: locationId || undefined };
+    const p: QueryParams = { page: undefined, q: debouncedQ || undefined, locationId: effectiveLocationId || undefined };
     if (low) p.lowStock = true;
     if (out) p.outOfStock = true;
+    if (needsAttention) p.needsAttention = true;
     return p;
-  }, [debouncedQ, locationId, low, out]);
+  }, [debouncedQ, effectiveLocationId, low, out, needsAttention]);
 
   const fetcher = useCallback(
     (page: number, limit: number) => inventoryApi.list(token as string, { ...queryParams(), page, limit }),
@@ -82,12 +84,12 @@ export default function InventoryScreen() {
   const clearFilters = () => {
     setLow(false);
     setOut(false);
+    setNeedsAttention(false);
   };
 
-  // The row-level flags are mutually exclusive in the API: a row is either low
-  // (0 < available <= minimum) or out (0 available), so asking for both returns
-  // nothing. The chips therefore act as one choice, with the Restock list as the
-  // combined product-level view.
+  // The row-level status choices are mutually exclusive: a row cannot be both
+  // Low and Out, and Needs attention is their combined view. Asking for both
+  // separate flags would only ever narrow the result to Out, never broaden it.
   const selectLow = () => {
     if (low) {
       setLow(false);
@@ -95,6 +97,7 @@ export default function InventoryScreen() {
     }
     setLow(true);
     setOut(false);
+    setNeedsAttention(false);
   };
 
   const selectOut = () => {
@@ -104,9 +107,20 @@ export default function InventoryScreen() {
     }
     setOut(true);
     setLow(false);
+    setNeedsAttention(false);
   };
 
-  const filterLabel = low ? 'low on stock' : 'out of stock';
+  const selectNeedsAttention = () => {
+    if (needsAttention) {
+      setNeedsAttention(false);
+      return;
+    }
+    setNeedsAttention(true);
+    setLow(false);
+    setOut(false);
+  };
+
+  const filterLabel = needsAttention ? 'needing attention' : low ? 'low on stock' : 'out of stock';
 
   const header = (
     <View>
@@ -118,16 +132,42 @@ export default function InventoryScreen() {
         style={styles.search}
       />
       <View style={styles.chipRow}>
-        <Chip label="All" selected={!low && !out} onPress={clearFilters} />
+        <Chip
+          label="All"
+          selected={!low && !out && !needsAttention}
+          onPress={clearFilters}
+          accessibilityHint="Shows every stock row"
+        />
+        <Chip
+          label="Needs attention"
+          selected={needsAttention}
+          onPress={selectNeedsAttention}
+          accessibilityHint="Shows rows that are low or out of stock"
+        />
         {/* NOTE (MOD-02): tone="warning" is not a ChipTone — Chip renders
             anything other than 'danger' as primary, so the prop was already
             inert. Omitted (default is 'primary') to keep the chip identical. */}
-        <Chip label="Low stock" selected={low} onPress={selectLow} />
-        <Chip label="Out of stock" tone="danger" selected={out} onPress={selectOut} />
+        <Chip
+          label="Low stock"
+          selected={low}
+          onPress={selectLow}
+          accessibilityHint="Shows rows at or below their minimum stock"
+        />
+        <Chip
+          label="Out of stock"
+          tone="danger"
+          selected={out}
+          onPress={selectOut}
+          accessibilityHint="Shows rows with no available stock"
+        />
       </View>
-      {low || out ? (
+      {low || out || needsAttention ? (
         <View style={styles.filterBanner}>
-          <Text testID="inventory-filter-count" style={styles.filterCount}>
+          <Text
+            testID="inventory-filter-count"
+            style={styles.filterCount}
+            accessibilityLiveRegion="polite"
+          >
             {list.loading
               ? 'Checking stock…'
               : `${formatNumber(list.total)} stock ${list.total === 1 ? 'row' : 'rows'} ${filterLabel}`}
@@ -142,7 +182,16 @@ export default function InventoryScreen() {
           </Pressable>
         </View>
       ) : null}
-      <SelectField label="Location" placeholder="Filter by location…" options={locOptions} value={locationId} onChange={setLocationId} />
+      <SelectField
+        label="Location"
+        placeholder="Filter by location…"
+        options={locOptions}
+        value={effectiveLocationId}
+        onChange={(id) => {
+          setLocationTouched(true);
+          setLocationId(id);
+        }}
+      />
       {/* Shortcuts keep the routes STAFF need from their home screen; the restock
           list is product-level while this screen lists per-location stock ROWS. */}
       <Text style={styles.shortcutLabel}>Shortcuts</Text>
@@ -180,6 +229,9 @@ export default function InventoryScreen() {
   );
 
   function emptyMessage(): string {
+    if (needsAttention) {
+      return 'No stock rows currently need attention at this location.';
+    }
     if (low) return 'No stock rows are low on stock right now.';
     if (out) {
       return 'No stock rows are out of stock. A product with no stock at any location has no row here — open Products → Out of stock to review it.';

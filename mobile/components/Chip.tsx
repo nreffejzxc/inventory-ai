@@ -29,10 +29,12 @@ export interface ChipProps {
   selected?: boolean;
   onPress?: PressableProps['onPress'];
   tone?: ChipTone;
+  /** Spoken by a screen reader; the visible label stays short. */
+  accessibilityHint?: string;
 }
 
 /** Pressable filter chip (search/filter rows): toggles selection state. */
-export default function Chip({ label, selected, onPress, tone = 'primary' }: ChipProps) {
+export default function Chip({ label, selected, onPress, tone = 'primary', accessibilityHint }: ChipProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const activeBg = tone === 'danger' ? colors.danger : colors.primary;
@@ -41,6 +43,7 @@ export default function Chip({ label, selected, onPress, tone = 'primary' }: Chi
     <Pressable
       accessibilityRole="button"
       accessibilityState={{ selected: !!selected }}
+      accessibilityHint={accessibilityHint}
       onPress={onPress}
       style={({ pressed }) => [
         styles.chip,
