@@ -8,6 +8,9 @@ provider's own status page.
 **Who reads it.** Whoever is on call. Every command and field below is read-only. Nothing here
 prints a secret, a token, a prompt, an answer, a tenant id or a member's identity.
 
+The 2026-11-24 completeness audit, live evidence and the open owner decisions are in
+[`MONITORING_COMPLETION_AUDIT_2026-11-24.md`](MONITORING_COMPLETION_AUDIT_2026-11-24.md).
+
 ---
 
 ## 1. The health endpoints
@@ -17,6 +20,7 @@ prints a secret, a token, a prompt, an answer, a tenant id or a member's identit
 | `GET /api/health` | Which process is answering, in which posture, with what response counters | Always `200` while the process is up | Reported, not required |
 | `GET /api/health/live` | Is the process alive? | Always `200` | Never consulted |
 | `GET /api/health/ready` | Can MongoDB be reached right now? | `200` ready, `503` not ready | Checked |
+| `GET /api/health/integrity` | Is the laptop integrity heartbeat fresh, and what did the last completed audit report? | `200` fresh, `503` missing/stale | Reads the heartbeat aggregate |
 
 `GET /health` and `GET /ready` are backward-compatible aliases of the two `api` paths. They run
 the **same handlers** and return the same bodies and status codes; they are not a second
@@ -138,17 +142,18 @@ evaluation.
 
 These are the rules worth waking someone for. They are written for an outside uptime watcher
 (UptimeRobot, Better Stack, a scheduled `curl`, or the hosting provider's own check). Production is
-now watched by **UptimeRobot** with two five-minute monitors: readiness requires
-`/api/health/ready` to return `200`, and the health keyword monitor alerts when `"db":"connected"` is
-absent from `/api/health`. Both were **Up** after creation, and UptimeRobot accepted a test alert to
-the account's email contact. The repository also ships a GitHub-hosted probe:
+now watched by **UptimeRobot** with three five-minute monitors: readiness requires
+`/api/health/ready` to return `200`, the health keyword monitor alerts when `"db":"connected"` is
+absent from `/api/health`, and the integrity freshness monitor alerts when
+`/api/health/integrity` is not fresh. They were **Up** at their cutovers, and UptimeRobot accepted
+a test alert to the account's email contact. The repository also ships a GitHub-hosted probe:
 `.github/workflows/production-health-watch-v2.yml` runs the read-only
 `scripts/check-production-health.mjs`; GitHub still has not emitted a `schedule` event, so its manual
 dispatch and the GitHub issue path remain a fallback. The Windows task is disabled.
 
 | Signal | Rule | Why it matters |
 | --- | --- | --- |
-| Readiness | `/api/health/ready` returns `503` twice, 20 s apart | The API cannot reach MongoDB, or the required unique transfer-ledger index is missing/incorrect; either way the process must not take traffic |
+| Readiness | `/api/health/ready` returns `503` twice, 20 s apart | The API cannot reach MongoDB, or one of the seven required indexes is missing/incorrect; either way the process must not take traffic |
 | Server errors | `counters.serverErrors` increases by 2 or more within 5 minutes | Two consecutive 5xx answers are a failure, not a blip; the monitoring-only integrity `503` is excluded |
 | Posture | `environment` is not `production` on the production host | A deployment booted into the wrong posture and is probably using the wrong database |
 | Build | `commit` is not the commit that was merged | A stale build or a failed deploy is serving traffic |
@@ -164,6 +169,25 @@ failing. The counters separate them for exactly this reason.
 **Thresholds are starting points, not law.** A single-instance deployment on the free tier can cold
 start after a spin-down; one slow first request is not an incident. Two consecutive `503`s on
 `/ready`, or two `5xx` answers, are.
+
+### One read-only status command
+
+`npm run check:monitoring` gathers the signals in this document without sending mail, writing a row
+or creating an index:
+
+```bash
+cd server
+npm run check:monitoring                                    # public probes and local routing
+npm run check:monitoring -- --with-db --with-production --brevo
+```
+
+It exits **0** when every requested check passes, **1** when something needs attention, and **2**
+when a requested check could not run. `--expected-sha=<sha>` makes a stale deployment a finding;
+`--with-db` inspects the durable outbox/alert/5xx/AI/platform state and the seven required indexes;
+`--with-production` selects the production database; `--brevo` runs the read-only Brevo preflight.
+It never prints an address, key, tenant id or user id. The status is a point-in-time reading of this
+repository and the database; UptimeRobot's monitor configuration and contact list, Render's
+environment and GitHub's schedule history remain account-level checks that this command cannot see.
 
 ### The external watch
 
@@ -327,6 +351,20 @@ have usable price data, and whether any transfer journal or PO receive claim nee
   `REQUIRES_ATTENTION` journals, keyed movement receipts and `inventory_transaction_quarantine` rows
   with their reasons, snapshots and ledger evidence. It is read-only and exits `1` when rows need attention; it never
   repairs or unflags anything.
+- **FAILED outbox triage:** `cd server && npm run triage:audit-outbox -- --with-production` lists
+  only `FAILED` audit-outbox rows whose age is at least **15 minutes** or whose attempts reach **3**
+  (both configurable), scoped and bounded. It prints the event identity, attempts, age and stored
+  error class, never `metadata` or user ids, and never retries or deletes. Exit `1` means at least
+  one row crossed a threshold; use `--min-age-minutes`/`--min-attempts` deliberately rather than
+  treating a single fresh failure as permanent.
+  **Owner and escalation:** the project owner `nreffejzxc` is accountable and is the first responder
+  today. Backup contacts are the addresses in `AUDIT_ALERT_BACKUP_1_EMAIL` and
+  `AUDIT_ALERT_BACKUP_2_EMAIL`; they receive every alert as redundant contacts, not as a separate
+  on-call rota. A row at 15 minutes/3 attempts is P3 (triage within one business day), at 60
+  minutes/6 attempts is P2 (page and acknowledge within one hour), and at 24 hours or 25 rows is P1
+  (incident). The complete routing, severity and recovery procedure is in
+  [`AUDIT_ALERTS.md`](AUDIT_ALERTS.md); the no-delete triage policy is in
+  [`INTEGRITY_RECOVERY.md`](INTEGRITY_RECOVERY.md).
 - **Movement receipt maintenance:** the scheduled recovery pass also completes abandoned keyed
   stock-in/out/adjustment receipts from a matching ledger row or an exact `INVENTORY_WRITTEN`
   snapshot. Its counters are `movements.completed`, `movements.flagged`, `movements.blocked` and
@@ -338,12 +376,49 @@ have usable price data, and whether any transfer journal or PO receive claim nee
 - **Writes:** the three audits and the triage view write nothing. `recover:integrity` performs only
   the exact, quantity-anchored actions in [`INTEGRITY_RECOVERY.md`](INTEGRITY_RECOVERY.md); an
   ambiguous row is flagged `REQUIRES_ATTENTION` for a human.
-- **Migration prerequisite:** the unique transfer-ledger index is applied with
-  `npm run migrate:transfer-ledger-index` (read-only preflight by default; `--apply` after review).
-  Run it before deploying a server that expects the guard. It was not run against production here.
-- **Readiness:** `/api/health/ready` now also requires that exact unique partial index. A missing,
-  non-unique, reordered or differently-filtered index answers `503` with a short reason; the check
-  only reads `listIndexes` and never repairs the index. Rely on this during the migration rollout.
+- **Required-index rollout:** `npm run migrate:required-indexes` is the readiness rollout for the
+  seven indexes readiness checks: the transfer-operation/location, DRAFT request-key, audit dedupe
+  and alert-delivery unique guards, the 30-day `DELIVERED` outbox TTL, and the movement/PO receive
+  audit-repair indexes. It is read-only by default; `--apply` refuses duplicate key groups before
+  creating a unique target and never deletes documents. `npm run migrate:transfer-ledger-index`
+  remains the specialized transfer duplicate-quarantine migration. Run the rollout before deploying
+  a server that expects the guards. Neither command was applied in any environment here.
+- **Readiness:** `/api/health/ready` requires all seven exact indexes. A missing, non-unique,
+  non-TTL, reordered or differently-filtered index answers `503` with a short reason; the check
+  only reads `listIndexes` and never repairs an index. Rely on this during the rollout.
+- **Audit outbox and repair health:** the scheduled pass records cumulative movement, PO and import
+  repair plus outbox totals, and reads a bounded `auditHealth` snapshot: outbox counts and oldest
+  age per status, and unmarked completed receipts per producer (imports, movements, PO receipts).
+  It logs one structured line plus a `logger.error` `[audit-health]` line for each alert. A `FAILED` row whose **first failure** is older than **15 minutes OR that has reached 3
+  delivery attempts**, and an unmarked completed receipt whose row `updatedAt` is older than **10
+  minutes**, alert. A `FAILED` row still stuck after **60 minutes OR 6 attempts** adds an
+  `ESCALATE:` line naming the runbook and the accountable owner. The age comes from the durable
+  `failedAt` timestamp, not `updatedAt`; a five-minute retry cannot make a repeatedly failing row
+  look fresh. The same snapshot is emailed when `MAIL_PROVIDER` is configured and at least one of
+  `AUDIT_ALERT_OWNER_EMAIL`, `AUDIT_ALERT_BACKUP_1_EMAIL` or `AUDIT_ALERT_BACKUP_2_EMAIL` is valid.
+  P1, P2, P3 and the single recovery message go to every valid address, one message per address; a
+  blank or malformed address is skipped and named by variable in the boot log. The alert sends on
+  first occurrence, on a severity change, at most once per `AUDIT_ALERT_REPEAT_MS` (default **6
+  hours**) while unchanged, and once on recovery. A failed mail transport is retried after 5, 10,
+  20, 40, 60 and 60 minutes; after those six retries it returns to the normal repeat window. A
+  partial failure retries only the recipient rows that did not accept. No address is hardcoded.
+  Delivery needs `MAIL_PROVIDER=brevo`, `MAIL_FROM` and `BREVO_API_KEY`; it is an operator message
+  and carries no tenant or row data. Notification state and the per-recipient ledger are durable in
+  MongoDB, not process-local: a restart resumes the same event and two instances cannot both send
+  it while the dispatch lease is held. A provider `2xx` is recorded as **accepted**, not confirmed
+  delivery; `confirmedAt` stays null until a later provider event exists. The one remaining
+  duplicate window is a crash between provider acceptance and the ledger write, because Brevo has
+  no idempotency key. Repair totals remain process-local. Follow
+  [`AUDIT_ALERTS.md`](AUDIT_ALERTS.md) for recipients, ownership, severity and recovery; never
+  delete a `FAILED` row. The focused proofs are `server/test/AUDIT-HEALTH.test.mjs`,
+  `server/test/AUDIT-ALERTS.test.mjs` and `server/test/AUDIT-ALERT-STATE.test.mjs`, and the four producer boundaries are exercised by
+  `npm run test:audit-crash` against the test database only.
+- **Temporary audit-alert test window:** the three recipient variables may be populated with
+  temporary test mailboxes supplied by the owner. Their addresses are stored only in the target
+  environment (Render or `server/.env`), never in this repository, logs or screenshots. Do not send
+  a test alert without owner approval. After delivery is verified, replace the temporary addresses
+  with the permanent owner and backup addresses in the environment. The variable names and purposes
+  do not change; the controlled-send checklist is in [`AUDIT_ALERTS.md`](AUDIT_ALERTS.md).
 
 **Limits.** The task trigger is a current-user Windows task, not a hosted pager; it runs only while
 this user is signed in and the laptop is awake and online. The file lock is per machine; the
@@ -353,16 +428,18 @@ ledger index and quantity-anchored recovery still keep inventory safe.
 
 ### Hosted scheduler: UptimeRobot
 
-UptimeRobot provides the five-minute automatic checks. The two monitors are:
+UptimeRobot provides the five-minute automatic checks. The three monitors are:
 
 | Check | Target | Rule | Interval | State at cutover |
 | --- | --- | --- | --- | --- |
 | Readiness | `https://ai-inventory-l1mi.onrender.com/api/health/ready` | HTTP `200` | 5 minutes | **Up** |
 | Health keyword | `https://ai-inventory-l1mi.onrender.com/api/health` | incident when `"db":"connected"` is absent | 5 minutes | **Up** |
+| Integrity freshness | `https://ai-inventory-l1mi.onrender.com/api/health/integrity` | incident when the aggregate is missing, stale or not fresh | 5 minutes | **Up** |
 
 The UptimeRobot email contact was verified during onboarding; the account inbox received both the
-built-in DOWN and UP test messages. The monitor IDs are `804639237` (readiness) and `804639270`
-(health keyword). On 2026-11-12 a temporary `httpbin.org/status/500` monitor produced a real DOWN
+built-in DOWN and UP test messages. The monitor IDs are `804639237` (readiness), `804639270`
+(health keyword) and `804681164` (integrity freshness). On 2026-11-12 a temporary
+`httpbin.org/status/500` monitor produced a real DOWN
 email at 03:49 and an UP email at 03:51 after it was switched to `/200`; the incident lasted 2m09s
 and the temporary monitor was then deleted. Only one email destination is configured; add a second
 independent contact when one is available. No credential, token or account secret is stored in the
@@ -615,8 +692,8 @@ grep "AI turn" <log> | grep -oE "model=[^ ]+ tier=[^ ]+" | sort | uniq -c
   `/platform` and the platform API is an operator read, not a cluster-wide counter. The console and
   the platform audit trail are live at `74e4b87` behind the application outer gate and the separate
   platform login; PR-03 network isolation remains open. UptimeRobot's email contact
-  remains the automatic delivery channel: two five-minute
-  checks cover readiness and the `db: connected` keyword. The Windows fallback is disabled, and the
+  remains the automatic delivery channel: three five-minute checks cover readiness, the
+  `db: connected` keyword and integrity freshness. The Windows fallback is disabled, and the
   GitHub workflow is a manual/fallback path. A dedicated pager or hosted dashboard is still absent;
   record the integration here if one is added.
 - **`/api/health` is public.** It publishes a commit id, a posture name, counts and the aggregate
@@ -652,13 +729,14 @@ grep "AI turn" <log> | grep -oE "model=[^ ]+ tier=[^ ]+" | sort | uniq -c
 | Platform security and aggregation tests | `server/test/OPS7-platform-operations.test.mjs`, `server/test/PLAT2-platform-console.test.mjs`, `server/test/PLAT3-platform-security.test.mjs` |
 | Counters tests | `server/test/OPS2-operational-counters.test.mjs` |
 | Exchange-rate availability and health exposure tests | `server/test/currency-required-and-marketplace.test.mjs`, `server/test/phase07d-production-config.test.mjs` |
+| Read-only status command | `server/scripts/check-monitoring.mjs`; `npm run check:monitoring` |
 | External uptime probe | `scripts/check-production-health.mjs` |
 | Post-deploy SHA verifier | `scripts/verify-production-deploy.mjs` |
 | Post-deploy verification workflow | `.github/workflows/verify-production-deploy.yml` |
 | External watch workflow | `.github/workflows/production-health-watch-v2.yml` |
 | External scheduler wrapper | `scripts/trigger-production-health-watch.ps1` |
 | External scheduler registration | `scripts/register-production-health-scheduler.ps1` |
-| Hosted uptime monitor | UptimeRobot, two five-minute checks (monitor IDs `804639237`, `804639270`) |
+| Hosted uptime monitor | UptimeRobot, three five-minute checks (readiness `804639237`, health keyword `804639270`, integrity freshness `804681164`) |
 | Archived scheduling experiments | Dispatcher removed; private watch repository archived; TypeScript watch weekly-only; v2 manual-only |
 | Scheduler evidence | `docs/evidence/production-health-scheduler-2026-11-11/README.md` |
 | Hosted scheduler evidence | `docs/evidence/production-health-scheduler-hosted-2026-11-12/README.md` |
@@ -666,6 +744,8 @@ grep "AI turn" <log> | grep -oE "model=[^ ]+ tier=[^ ]+" | sort | uniq -c
 | Inventory-integrity task | `scripts/run-integrity-audit.ps1`, `scripts/register-integrity-audit-scheduler.ps1` |
 | Integrity-operations runner | `server/scripts/ops-integrity.mjs`, `server/scripts/lib/ops-integrity.mjs` |
 | Integrity-operations task | `scripts/run-integrity-ops.ps1`, `scripts/register-integrity-ops-scheduler.ps1` |
+| Audit health snapshot | `server/src/services/auditHealth.service.ts`; logged by `recoveryScheduler.ts` |
+| Crash-injection harness | `server/scripts/audit-crash-harness.mjs`; `npm run test:audit-crash` |
 | Transfer-ledger migration | `server/scripts/migrate-transfer-ledger-index.mjs`, `server/src/services/transferLedgerMigration.service.ts` |
 | Probe tests | `server/test/ops-production-health.test.mjs` |
 | Alias and SHA-verifier tests | `server/test/POST-DEPLOY-verification.test.mjs` |

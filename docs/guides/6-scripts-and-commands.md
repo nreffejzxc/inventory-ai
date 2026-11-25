@@ -96,6 +96,7 @@ npm run audit:price-quality                            # missing/zero prices and
 npm run recover:integrity                              # one exact recovery pass; writes only proven repairs
 npm run recover:movement-receipts                       # DRY RUN: abandoned receipts + completed-retention report
 npm run triage:integrity                               # read-only: attention journals + movement receipts + quarantine rows
+npm run migrate:required-indexes                       # read-only preflight for the seven required indexes
 npm run migrate:transfer-ledger-index                  # read-only preflight for the unique ledger guard
 npm run ops:integrity -- --command=audit:failures      # scheduler-facing wrapper: lock, history, optional alert
 ```
@@ -108,6 +109,28 @@ check. A `REQUIRES_ATTENTION` row is reported, never guessed away. `triage:integ
 failure reason, inventory snapshots, ledger rows, the keyed movement receipt and quarantine
 reason/`keptId` for a human; it has no repair flag. Full behaviour, limits and the journal states are in
 [`INTEGRITY_RECOVERY.md`](../INTEGRITY_RECOVERY.md).
+
+`migrate:required-indexes` is the rollout for all seven indexes readiness checks: the
+transfer-operation/location index, the DRAFT `(businessId, requestKey)` index, the audit
+`(businessId, dedupeKey)` index and the alert delivery `(eventKey, recipientKey)` index, plus the
+30-day partial `DELIVERED` outbox TTL and the movement and PO receive audit-repair indexes. It is
+read-only until `--apply`. An apply refuses a unique target with duplicate key groups before creating
+anything, uses targeted `createIndex`, never deletes documents and never calls `syncIndexes()`.
+Production apply additionally needs `REQUIRED_INDEXES_CONFIRM=ENSURE-REQUIRED-INDEXES`.
+
+### Mail and audit alerts
+
+```bash
+cd C:/Users/jeffe/inventory-ai/server
+npm run check:brevo                                # GET-only: key, IP-or-permission, active sender, credits
+node scripts/test-audit-alert.mjs                  # dry run; prints roles/counts and sends nothing
+```
+
+`check:brevo` never prints the key, sender address or upstream body. A `200` proves the request
+reached Brevo now; it does **not** prove the source IP is on the authorized list. A `403` is reported
+as an IP-or-key-permission refusal. `test-audit-alert` refuses to send unless `--send` and
+`--confirm=send-audit-alert-test` are both present and all three roles are configured. See
+[`BREVO_MAIL_OPERATIONS.md`](../BREVO_MAIL_OPERATIONS.md) and [`AUDIT_ALERTS.md`](../AUDIT_ALERTS.md).
 
 `recover:movement-receipts` is dry-run by default. Review its `recovered` / `flagged` / `blocked` /
 `pruned` / `failed` counts, then re-run with `--apply` to write only a ledger-proven or exact-
@@ -544,9 +567,11 @@ node scripts/check-production-health.mjs --attempts=2 --delay-ms=20000
 gh workflow run production-health-watch-v2.yml
 ```
 
-`/api/health/ready` answers 200 only when the database is reachable now; `/api/health` must also say
-`status: ok` and `db: connected`. The counters remain per process (reset on restart), public, and free
-of names, paths, users or messages. GitHub can delay scheduled runs, so this is detection rather than a
+`/api/health/ready` answers 200 only when the database is reachable now **and** all seven required
+indexes (four unique guards, the outbox TTL and two repair indexes) are ready; `/api/health` must
+also say `status: ok` and `db: connected`. The `check:monitoring` command below reports the same
+index readiness and the durable alert/outbox state in one read-only pass. The counters remain per
+process (reset on restart), public, and free of names, paths, users or messages. GitHub can delay scheduled runs, so this is detection rather than a
 five-minute SLA. GitHub has not emitted a scheduled run for v2 as of 2026-11-11, so dispatch
 `production-health-watch-v2.yml` by hand with the command above; it uses the same probe and alert
 path.
@@ -560,6 +585,18 @@ cd C:/Users/jeffe/inventory-ai
 node scripts/verify-production-deploy.mjs --sha="$(git rev-parse HEAD)"
 gh workflow run verify-production-deploy.yml -f sha="$(git rev-parse HEAD)"
 ```
+
+One read-only pass reports the public posture **and** the durable alert/outbox/5xx/AI/platform
+signals and all seven required indexes:
+
+```bash
+cd C:/Users/jeffe/inventory-ai/server
+npm run check:monitoring -- --with-db --with-production --brevo
+```
+
+It exits **0** clean, **1** when something needs attention and **2** when a check could not run. It
+never sends mail, writes a row or creates an index, and it prints no address or secret. Add
+`--expected-sha=<sha>` to make a stale deployment a finding.
 
 The `verify-production-deploy.yml` workflow also runs on every `server/`-scoped push to `main`
 (Render's auto-deploy scope). It exits non-zero on a SHA mismatch, a readiness/liveness failure or the
@@ -588,6 +625,7 @@ the trigger. See [`INVENTORY_INTEGRITY.md`](../INVENTORY_INTEGRITY.md) and
 | `npm run audit:duplicates` | suspected historical duplicate ledger rows | ✅ reads |
 | `npm run audit:integrity` | orphan STOCK_IN rows / unreceipted PO receipts | ✅ reads |
 | `npm run audit:integrity:monitor` | the same audit against an accepted baseline; records local history and can open one issue for new findings | ✅ reads |
+| `npm run check:monitoring` | one read-only status pass: public probes, alert routing, durable outbox/alert/5xx/AI/platform signals and seven required indexes; exits 0/1/2, never sends or writes | ✅ reads; optional `--with-db --with-production` database read |
 | `npm run integrity:heartbeat` | publishes the latest aggregate result to the hosted freshness document | ✅ inventory; writes one heartbeat document |
 | `npm run audit:failures` | durable audit-write gaps, by action and tenant | ✅ reads; exit 1 on a gap |
 | `npm run audit:price-quality` | ACTIVE products with missing/zero price or missing/invalid currency | ✅ reads; exit 1 on a problem |
@@ -596,6 +634,7 @@ the trigger. See [`INVENTORY_INTEGRITY.md`](../INVENTORY_INTEGRITY.md) and
 | `npm run recover:integrity` | one exact transfer-journal and PO-claim reconciliation pass | ⚠️ writes only proven repair actions |
 | `npm run recover:movement-receipts` | abandoned movement receipts plus completed-receipt retention; dry-run by default | ⚠️ `--apply` writes only proven recovery/pruning |
 | `npm run triage:integrity` | `REQUIRES_ATTENTION` journals, movement receipts and quarantined ledger rows, with reasons and evidence | ✅ reads; exit 1 when rows need attention |
+| `npm run migrate:required-indexes` | seven required indexes (four unique guards, outbox TTL, two repair indexes); read-only preflight, `--apply` after duplicate review | ⚠️ apply creates only exact missing indexes; never deletes or drops |
 | `npm run migrate:transfer-ledger-index` | unique operation/location ledger guard; read-only preflight, `--apply` after review | ⚠️ apply quarantines/removes exact duplicates and builds the index |
 | `npm run ops:integrity -- --command=…` | scheduler wrapper: one lock, local history and optional per-command GitHub issue | ⚠️ recovery command writes only proven repairs |
 | `npm run verify:transfer-ui` | one device transfer run's six rows and final stock | ✅ reads |

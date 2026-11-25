@@ -65,6 +65,10 @@ Guide 6; no rule, command or safety procedure was removed.
 | [`INTEGRITY_RECOVERY.md`](INTEGRITY_RECOVERY.md) | Durable transfer journals and recovery, unique ledger guard and migration, cross-instance recovery lease, PO receive keys/fingerprints, stale-claim repair, category archive policy, audit-gap monitoring, price-quality and product-currency commands, scheduled operational runner, limits and remaining risks |
 | [`PRODUCT_CURRENCY.md`](PRODUCT_CURRENCY.md) | The ISO 4217 contract, read-only legacy audit, human-approved evidence file, idempotent bulk resolution, dated ECB rate cache, maximum-age refusal and conversion monitoring |
 | [`MONITORING.md`](MONITORING.md) | The operator's health endpoints, response pulse, AI turn records, alert rules and incident procedure |
+| [`MONITORING_COMPLETION_AUDIT_2026-11-24.md`](MONITORING_COMPLETION_AUDIT_2026-11-24.md) | The monitoring completeness audit: live evidence, all seven production indexes `READY`, the read-only `check:monitoring` command and the remaining account-level gaps |
+| [`AUDIT_ALERTS.md`](AUDIT_ALERTS.md) | Audit-alert routing, durable notification state and delivery ledger, acceptance-versus-confirmation semantics, bounded retries and the controlled test |
+| [`DEPLOY_ALERT_MONITORING_2026-11-25.md`](DEPLOY_ALERT_MONITORING_2026-11-25.md) | Ordered deploy, health verification and rollback runbook for the alert and monitoring slice, including scheduler boot checks and index-first/no-delete rules |
+| [`BREVO_MAIL_OPERATIONS.md`](BREVO_MAIL_OPERATIONS.md) | Brevo API authentication, active-sender and credit checks, authorized-IP behavior, the exact post-IP-change verification procedure and key rotation |
 | [`INVENTORY_AI_IMPROVEMENT_ASSESSMENT.md`](INVENTORY_AI_IMPROVEMENT_ASSESSMENT.md) | The whole-product ranked improvement assessment: current strengths, risk register, next-work order and the new gaps beyond the existing roadmaps |
 | [`AI_ASSISTANT_AUDIT_2026-11-20.md`](AI_ASSISTANT_AUDIT_2026-11-20.md) | The assistant audit record: every read-only tool, the feature matrix, the defects fixed, the bounded run-out feature with its corrective re-ask and no-tool/second-miss regressions, the six-paraphrase live selection result, the exact-name/finalizer follow-up and selected-versus-used metrics, remaining boundaries and manual checks |
 | [`PLATFORM_CLOUDFLARE_ACCESS_IMPLEMENTATION_PLAN.md`](PLATFORM_CLOUDFLARE_ACCESS_IMPLEMENTATION_PLAN.md) | The conditional Cloudflare Access migration plan: domain, origin JWT, WebAuthn migration, cutover, rollback and acceptance tests; free-tier/domain gate only, planning only |
@@ -126,7 +130,11 @@ Reference documents are consulted rather than read once, so they are reviewed on
 | [`DESIGN_SYSTEM.md`](DESIGN_SYSTEM.md) | 90 days | 2026-11-07 |
 | [`DEVELOPING_ON_A_PHYSICAL_DEVICE.md`](DEVELOPING_ON_A_PHYSICAL_DEVICE.md) | 90 days | 2026-11-07 |
 | [`INVENTORY_INTEGRITY.md`](INVENTORY_INTEGRITY.md) | 90 days | 2026-11-15 |
-| [`MONITORING.md`](MONITORING.md) | 90 days | 2026-11-19 |
+| [`MONITORING.md`](MONITORING.md) | 90 days | 2026-11-25 |
+| [`MONITORING_COMPLETION_AUDIT_2026-11-24.md`](MONITORING_COMPLETION_AUDIT_2026-11-24.md) | 90 days | 2026-11-24 |
+| [`AUDIT_ALERTS.md`](AUDIT_ALERTS.md) | 90 days | 2026-11-24 |
+| [`DEPLOY_ALERT_MONITORING_2026-11-25.md`](DEPLOY_ALERT_MONITORING_2026-11-25.md) | 90 days | 2026-11-25 |
+| [`BREVO_MAIL_OPERATIONS.md`](BREVO_MAIL_OPERATIONS.md) | 90 days | 2026-11-24 |
 | [`platform-console/README.md`](platform-console/README.md) | 90 days | 2026-11-19 |
 | [`00 — User guide`](platform-console/00-user-guide.md) | 90 days | 2026-11-19 |
 | [`01 — Status and accounts`](platform-console/01-status-and-accounts.md) | 90 days | 2026-11-19 |

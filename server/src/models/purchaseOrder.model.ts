@@ -4,6 +4,20 @@ const { Schema } = mongoose;
 
 export const PURCHASE_ORDER_STATUSES = ['DRAFT', 'OPEN', 'RECEIVED', 'CANCELED'];
 
+/** Bounded repair scan for receipts whose batch audit hand-off never ran. */
+export const PURCHASE_ORDER_RECEIVE_AUDIT_REPAIR_INDEX = {
+  name: 'po_receive_audit_repair',
+  key: { 'receipts.receiveId': 1, 'receipts.auditEnqueuedAt': 1, updatedAt: 1 },
+} as const;
+
+/** The durable idempotency fence for create-from-restock. */
+export const PURCHASE_ORDER_REQUEST_KEY_INDEX = {
+  key: { businessId: 1, requestKey: 1 },
+  name: 'uniq_purchase_order_request_key',
+  unique: true,
+  partialFilterExpression: { requestKey: { $type: 'string' } },
+} as const;
+
 /**
  * One ordered product line. Snapshot productName/sku at order time so the PO
  * keeps its own record if the product is later renamed or archived. quantityReceived
@@ -268,6 +282,14 @@ purchaseOrderSchema.index({ businessId: 1, number: 1 }, { unique: true });
 purchaseOrderSchema.index({ businessId: 1, status: 1 });
 purchaseOrderSchema.index({ businessId: 1, supplierId: 1 });
 purchaseOrderSchema.index({ businessId: 1, locationId: 1 });
+// Unnamed on purpose: the repair scan has no uniqueness/TTL option to preserve.
+purchaseOrderSchema.index(PURCHASE_ORDER_RECEIVE_AUDIT_REPAIR_INDEX.key);
+// Partial because historical orders have no requestKey; the constant is shared
+// with readiness and the rollout command.
+purchaseOrderSchema.index(PURCHASE_ORDER_REQUEST_KEY_INDEX.key, {
+  unique: PURCHASE_ORDER_REQUEST_KEY_INDEX.unique,
+  partialFilterExpression: PURCHASE_ORDER_REQUEST_KEY_INDEX.partialFilterExpression,
+});
 
 // Phase 20G: the purchase-order list is read newest-first with a deterministic
 // tiebreaker — `sort({ createdAt: -1, _id: -1 })` over `{ businessId }` plus

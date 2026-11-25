@@ -5757,3 +5757,35 @@ Render deploy (the server merge `ad8426e`); zero OTA publications.
 `health.routes.ts` passed; live verifier passed and mismatch control failed as designed;
 documentation tests 31/31 and `check-docs` 71 active / 48 living passed; `git diff --check` passed.
 No complete-suite run was made for this follow-up.
+
+## 2026-11-25 — Alert scheduler decoupling, disposable-DB proof and deploy runbook
+
+**Ready for approval; no commit, push, deployment, production configuration or production data change.**
+
+- **Scheduler decoupling.** Audit alerts no longer run inside `runIntegrityRecoveryPass()`. A separate
+  five-minute `startAuditAlertScheduler()` timer starts in server boot, with a single-flight guard and
+  unref'd timers. Recovery can no longer delay a notification; the existing durable dispatcher lease
+  remains the cross-instance boundary. Focused tests cover the real pass, suppression/recovery,
+  timer start/stop, no overlap and boot wiring.
+- **Disposable database.** Installed `mongodb-memory-server` in a temporary project-local runner, not
+  in the application dependency tree, and pointed the clean worktree at
+  `mongodb://127.0.0.1:<port>/inventoryai_test_db`. No production URI or data was used.
+- **Full suite.** `3416` tests / `553` suites: **3416 pass, 0 fail, 0 skipped, 0 cancelled, 0 todo**
+  in **212971.6687 ms**. The first disposable-DB attempt exposed missing test auth configuration
+  (`JWT_SECRET`), not a code failure; the rerun used CI's fixed non-production test secret. Typecheck,
+  full ESLint, module-extension/specifier checks and `git diff --check` passed.
+- **Deployment runbook.** Added `docs/DEPLOY_ALERT_MONITORING_2026-11-25.md`: index-first
+  verification, code deploy, `/api/health`, `/ready`, `/live`, alert-timer boot log, 15-minute watch,
+  configuration-only alert stop, code rollback, index rollback prohibition and close-out evidence.
+- **Review corrections.** The runbook now includes the required
+  `REQUIRED_INDEXES_CONFIRM=ENSURE-REQUIRED-INDEXES` production-apply phrase, the exact
+  `indexes : READY` output, `/api/health/integrity` (`200` with `fresh: true`), and the distinction
+  between a healthy pass line, a health-unavailable pass and a nonzero monitoring exit. The health
+  endpoint table now lists `/api/health/integrity` as the fourth endpoint. The timer
+  test now proves a second interval pass, not only the initial one. Focused scheduler tests 6/6 and
+  documentation link/fact-drift tests 11/11 passed; no full-suite rerun was needed for these
+  text/test-only corrections.
+- **Remaining decisions.** Approve the clean-branch commit and deploy; decide whether to run the
+  controlled live alert drill; approve the separate security-alert evaluator and the remaining
+  ranked monitoring follow-ups. Production still serves `fe646c1`; the seven indexes were verified
+  `READY` earlier and no index was changed in this session.

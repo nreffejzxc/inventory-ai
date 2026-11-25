@@ -52,6 +52,8 @@ import { boundPortOf, verifyBoundPort } from './portGuard.ts';
 import type { PortProbeResult } from './portGuard.ts';
 import { startIntegrityRecovery } from '../services/recoveryScheduler.ts';
 import type { IntegrityRecoveryHandle } from '../services/recoveryScheduler.ts';
+import { startAuditAlertScheduler } from '../services/auditAlertScheduler.service.ts';
+import type { AuditAlertSchedulerHandle } from '../services/auditAlertScheduler.service.ts';
 
 /**
  * What the live process says about itself, for the boot gate above.
@@ -326,6 +328,20 @@ export async function startServer({
     }
   }
 
+  // Audit alerts have their own timer. Recovery can take longer than one interval and must not
+  // delay a notification; the dispatcher's durable lease already prevents two instances sending.
+  // Test processes and a boot without a database do not schedule it, so a suite never emails.
+  let auditAlerts: AuditAlertSchedulerHandle | null = null;
+  if (connected && nodeEnv !== 'test') {
+    try {
+      auditAlerts = startAuditAlertScheduler({ logger });
+    } catch (err) {
+      logger.error(
+        `[audit-alert] could not schedule evaluation: ${err instanceof Error ? err.message : 'unknown error'}`,
+      );
+    }
+  }
+
   // A port this process could not take at all is a boot failure, and it must read as one instead of as an
   // unhandled 'error' event.
   //
@@ -526,6 +542,8 @@ export async function startServer({
     healthWatchHandle = null;
     integrityRecovery?.stop();
     integrityRecovery = null;
+    auditAlerts?.stop();
+    auditAlerts = null;
     return shutdown(signal);
   };
   registerSignalHandlers(signalTarget, shutdownWithWatch);
