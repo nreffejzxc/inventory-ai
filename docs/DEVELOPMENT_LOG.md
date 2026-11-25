@@ -40,9 +40,12 @@ at the end of every development session, newest entry first.
 
 ## Current position
 
-**Updated:** 2026-11-21
+**Updated:** 2026-11-25
 **Goal:** finish and harden Inventory AI **V1** through production testing. No Play Store or App
 Store release is being prepared.
+
+**Current work (2026-11-25):** the recovery watchdog now bounds lease acquisition and every reaper;
+the clean branch has a local, unpushed watchdog commit. Production remains on `fe646c1`.
 
 **Release delivered and production-tested (2026-11-21):** the release is merged to `main` as
 `ae6ec297d8f39f425f17dc95d4b04590635c2f4c` (PR #359). All seven required checks passed. The direct
@@ -1037,6 +1040,23 @@ Known limits, checked before spending one of them:
   bulk; a delivery failure is not a code regression until the provider log says so.
 
 ---
+
+## 2026-11-25 — Recovery-pass lease-acquisition deadline
+
+**Completed locally; not pushed or deployed.**
+
+- **Lease acquisition is bounded.** `runIntegrityRecoveryPass` now acquires the durable lease through
+  the shared `runRecoveryStep` deadline, so a hung lease query returns `skipped: "lease-timeout"`
+  instead of pinning the pass and its single-flight guard. No reaper starts without a lease.
+- **Timed-out reapers keep the lease-expiry rule.** A job deadline still abandons the job and leaves
+  the lease to expire; only a settled job (success or rejection) releases it. The remaining reapers
+  still run.
+- **Review.** Shared timeout/error handling removed duplicated logic; the pass accepts an injected
+  logger and lease/connection seams for deterministic tests. Shutdown stops both timers before the
+  drain; an in-flight pass is bounded and leaves its lease to expire.
+- **Verification.** `INTEGRITY-RECOVERY-WATCHDOG` **15/15**; the real MongoDB `TLI — recovery lease`
+  suite **5/5** including stale takeover and lease-held behavior; full unit suite **2,326 pass / 83
+  skipped / 0 fail** in **2,409** tests; typecheck, focused ESLint and `git diff --check` pass.
 
 ## 2026-11-21 — server dependency patch and production verification
 

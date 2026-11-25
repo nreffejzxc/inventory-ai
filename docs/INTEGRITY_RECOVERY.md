@@ -152,6 +152,18 @@ cannot release a newer owner's lease. The lease reduces duplicate work and dupli
 audits; it is not the correctness boundary — the guarded inventory updates and the unique ledger
 index remain safe even if a lease is lost mid-pass.
 
+Each job is also bounded: `jobTimeoutMs` (default 60 s) and the remaining `passTimeoutMs` budget
+(default 240 s) stop the pass waiting forever. A timed-out job is **abandoned, not cancelled** —
+its guarded, idempotent writes may still finish later — so the lease is left to expire instead of
+being released early, and the next pass starts only after it expires. `recover:integrity` prints a
+`timed out:` line and includes `timedOut` and `durationMs` in JSON output, so an operator can tell
+a slow scan from a clean pass. A failed job (a rejection) still releases the lease normally.
+
+Lease acquisition is bounded by the same pass budget. If the lease query itself does not finish,
+the pass returns `skipped: "lease-timeout"` without starting any reaper and without releasing a
+lease it never received; a query that acquires late is left to expire without a heartbeat. This is
+deliberately distinct from `lease-held`, which means another instance owns a live lease.
+
 ## 4. Transfer and receive request identities
 
 - Receiving: `POST /api/purchase-orders/:id/receive` returns

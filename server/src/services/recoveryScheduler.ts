@@ -8,9 +8,21 @@ import {
   acquireIntegrityRecoveryLease,
   DEFAULT_INTEGRITY_RECOVERY_LEASE_MS,
 } from './integrityRecoveryLease.service.ts';
+import {
+  DEFAULT_RECOVERY_JOB_TIMEOUT_MS,
+  DEFAULT_RECOVERY_PASS_TIMEOUT_MS,
+  recoveryLeaseDisposition,
+  runRecoveryJob,
+  runRecoveryStep,
+  startRecoveryPassWatchdog,
+  type RecoveryJobOutcome,
+  type RecoveryLogger,
+} from './recoveryWatchdog.ts';
 
 const DEFAULT_INTERVAL_MS = 5 * 60_000;
 const DEFAULT_INITIAL_DELAY_MS = 30_000;
+
+export type RecoveryJobName = 'transfers' | 'claims' | 'movements';
 
 export type IntegrityRecoveryHandle = {
   stop: () => void;
@@ -23,11 +35,15 @@ export type IntegrityRecoveryTotals = {
   movements: Awaited<ReturnType<typeof recoverStaleMovementReceipts>> | null;
   lease: { acquired: boolean; owner?: string; expiresAt?: string } | null;
   /** Set when the pass deliberately did nothing; never a claim that recovery is clean. */
-  skipped?: 'not-connected' | 'lease-held';
+  skipped?: 'not-connected' | 'lease-held' | 'lease-timeout';
+  /** Jobs that exceeded their own or the pass deadline; the pass ended without their result. */
+  timedOut?: RecoveryJobName[];
+  /** Wall-clock duration of the pass, including lease acquisition and every job. */
+  durationMs?: number;
 };
 
 /**
- * One reconciliation pass. Both reapers are independently bounded and
+ * One reconciliation pass. All three reapers are independently bounded and
  * idempotent, so a failure in one never prevents the other from running. Only
  * meaningful activity is logged; an empty pass stays silent.
  *
@@ -36,26 +52,79 @@ export type IntegrityRecoveryTotals = {
  * dies leaves only a lease that expires. The reapers and the unique ledger
  * guard remain safe even if a lease is lost mid-pass; the lease prevents waste
  * and duplicate recovery audits, it is not the correctness boundary.
+ *
+ * DEADLINES. Lease acquisition and every job are bounded by `jobTimeoutMs` and
+ * by the remaining `passTimeoutMs` budget, and the pass watchdog logs one line
+ * if the whole budget expires. A hung job is abandoned, not cancelled: it may
+ * still finish later, so the lease is left to expire rather than released into a
+ * second pass. That keeps a stuck scan from blocking recovery forever without
+ * allowing two passes to overlap a query that is still in flight.
  */
 export async function runIntegrityRecoveryPass({
   owner = INSTANCE_ID,
   leaseTtlMs = DEFAULT_INTEGRITY_RECOVERY_LEASE_MS,
+  jobTimeoutMs = DEFAULT_RECOVERY_JOB_TIMEOUT_MS,
+  passTimeoutMs = DEFAULT_RECOVERY_PASS_TIMEOUT_MS,
+  acquireLease = acquireIntegrityRecoveryLease,
+  isConnected = () => mongoose.connection.readyState === 1,
+  logger = console,
   recoverTransfers = recoverStaleTransferOperations,
   recoverClaims = recoverStalePurchaseOrderClaims,
   recoverMovements = recoverStaleMovementReceipts,
 }: {
   owner?: string;
   leaseTtlMs?: number;
+  jobTimeoutMs?: number;
+  passTimeoutMs?: number;
+  acquireLease?: typeof acquireIntegrityRecoveryLease;
+  isConnected?: () => boolean;
+  logger?: RecoveryLogger;
   recoverTransfers?: typeof recoverStaleTransferOperations;
   recoverClaims?: typeof recoverStalePurchaseOrderClaims;
   recoverMovements?: typeof recoverStaleMovementReceipts;
 } = {}): Promise<IntegrityRecoveryTotals> {
-  if (mongoose.connection.readyState !== 1) {
+  if (!isConnected()) {
     return { transfers: null, claims: null, movements: null, lease: null, skipped: 'not-connected' };
   }
 
-  const lease = await acquireIntegrityRecoveryLease({ owner, ttlMs: leaseTtlMs });
+  const startedAt = Date.now();
+  const watchdog = startRecoveryPassWatchdog({
+    timeoutMs: passTimeoutMs,
+    onExpire: (elapsedMs) => {
+      logger.error(
+        `[integrity-recovery] pass exceeded its ${passTimeoutMs}ms budget after ${elapsedMs}ms; ` +
+          'remaining jobs are skipped.',
+      );
+    },
+  });
+
+  const leaseStep = await runRecoveryStep({
+    run: () => acquireLease({ owner, ttlMs: leaseTtlMs }),
+    timeoutMs: jobTimeoutMs,
+    deadline: watchdog,
+  });
+  if (leaseStep.outcome === 'error') {
+    watchdog.dispose();
+    throw leaseStep.error;
+  }
+  if (leaseStep.outcome === 'timeout' || leaseStep.outcome === 'deadline') {
+    watchdog.dispose();
+    logger.error(
+      '[integrity-recovery] lease acquisition did not finish within its deadline; ' +
+        'this pass did nothing. A query that acquires late is left to expire without a heartbeat.',
+    );
+    return {
+      transfers: null,
+      claims: null,
+      movements: null,
+      lease: { acquired: false },
+      skipped: 'lease-timeout',
+      durationMs: Date.now() - startedAt,
+    };
+  }
+  const lease = leaseStep.value;
   if (!lease) {
+    watchdog.dispose();
     return { transfers: null, claims: null, movements: null, lease: { acquired: false }, skipped: 'lease-held' };
   }
 
@@ -63,11 +132,11 @@ export async function runIntegrityRecoveryPass({
     void lease.renew().then(
       (stillOwner) => {
         if (!stillOwner) {
-          console.error('[integrity-recovery] the lease was taken over; the current pass will finish on guarded writes');
+          logger.error('[integrity-recovery] the lease was taken over; the current pass will finish on guarded writes');
         }
       },
       (err: unknown) => {
-        console.error(
+        logger.error(
           `[integrity-recovery] could not renew the lease: ${err instanceof Error ? err.message : 'unknown error'}`,
         );
       },
@@ -75,31 +144,40 @@ export async function runIntegrityRecoveryPass({
   }, Math.max(30_000, Math.floor(leaseTtlMs / 3)));
   heartbeat.unref?.();
 
-  let transfers: IntegrityRecoveryTotals['transfers'] = null;
-  let claims: IntegrityRecoveryTotals['claims'] = null;
-  let movements: IntegrityRecoveryTotals['movements'] = null;
+  let transfers: IntegrityRecoveryTotals['transfers'];
+  let claims: IntegrityRecoveryTotals['claims'];
+  let movements: IntegrityRecoveryTotals['movements'];
+  const outcomes: RecoveryJobOutcome[] = [];
   try {
-    try {
-      transfers = await recoverTransfers();
-    } catch (err) {
-      console.error(
-        `[integrity-recovery] transfer pass failed: ${err instanceof Error ? err.message : 'unknown error'}`,
-      );
-    }
-    try {
-      claims = await recoverClaims();
-    } catch (err) {
-      console.error(
-        `[integrity-recovery] PO claim pass failed: ${err instanceof Error ? err.message : 'unknown error'}`,
-      );
-    }
-    try {
-      movements = await recoverMovements();
-    } catch (err) {
-      console.error(
-        `[integrity-recovery] movement receipt pass failed: ${err instanceof Error ? err.message : 'unknown error'}`,
-      );
-    }
+    const transferJob = await runRecoveryJob({
+      label: 'transfer',
+      run: recoverTransfers,
+      timeoutMs: jobTimeoutMs,
+      deadline: watchdog,
+      logger,
+    });
+    outcomes.push(transferJob.outcome);
+    transfers = transferJob.value;
+
+    const claimJob = await runRecoveryJob({
+      label: 'PO claim',
+      run: recoverClaims,
+      timeoutMs: jobTimeoutMs,
+      deadline: watchdog,
+      logger,
+    });
+    outcomes.push(claimJob.outcome);
+    claims = claimJob.value;
+
+    const movementJob = await runRecoveryJob({
+      label: 'movement receipt',
+      run: recoverMovements,
+      timeoutMs: jobTimeoutMs,
+      deadline: watchdog,
+      logger,
+    });
+    outcomes.push(movementJob.outcome);
+    movements = movementJob.value;
 
     const transferWork =
       (transfers?.completed ?? 0) +
@@ -118,43 +196,63 @@ export async function runIntegrityRecoveryPass({
       (movements?.blocked ?? 0) +
       (movements?.failed ?? 0);
     if (transferWork > 0) {
-      console.log(
+      logger.log(
         `[integrity-recovery] transfers scanned=${transfers?.scanned ?? 0} completed=${transfers?.completed ?? 0} compensated=${transfers?.compensated ?? 0} flagged=${transfers?.flagged ?? 0} failed=${transfers?.failed ?? 0}`,
       );
     }
     if (claimWork > 0) {
-      console.log(
+      logger.log(
         `[integrity-recovery] PO claims scanned=${claims?.scanned ?? 0} released=${claims?.released ?? 0} undone=${claims?.undone ?? 0} receipted=${claims?.receipted ?? 0} flagged=${claims?.flagged ?? 0} failed=${claims?.failed ?? 0}`,
       );
     }
     if (movementWork > 0) {
-      console.log(
+      logger.log(
         `[integrity-recovery] movement receipts scanned=${movements?.scanned ?? 0} completed=${movements?.completed ?? 0} flagged=${movements?.flagged ?? 0} blocked=${movements?.blocked ?? 0} failed=${movements?.failed ?? 0}`,
       );
     }
+
+    const names: RecoveryJobName[] = ['transfers', 'claims', 'movements'];
+    const timedOut = names.filter((_, index) => {
+      const outcome = outcomes[index];
+      return outcome === 'timeout' || outcome === 'deadline';
+    });
+
     return {
       transfers,
       claims,
       movements,
       lease: { acquired: true, owner: lease.owner, expiresAt: lease.expiresAt.toISOString() },
+      durationMs: Date.now() - startedAt,
+      ...(timedOut.length > 0 ? { timedOut } : {}),
     };
   } finally {
+    watchdog.dispose();
     clearInterval(heartbeat);
-    try {
-      await lease.release();
-    } catch (err) {
-      console.error(
-        `[integrity-recovery] could not release the lease: ${err instanceof Error ? err.message : 'unknown error'}`,
+    if (recoveryLeaseDisposition(outcomes) === 'expire') {
+      // The abandoned query may still be running. Releasing here would let a
+      // second pass overlap it; letting the lease expire keeps passes serialized.
+      logger.error(
+        '[integrity-recovery] a job exceeded its deadline; the lease is left to expire ' +
+          'instead of being released early, so a still-running scan cannot overlap another pass.',
       );
+    } else {
+      try {
+        await lease.release();
+      } catch (err) {
+        logger.error(
+          `[integrity-recovery] could not release the lease: ${err instanceof Error ? err.message : 'unknown error'}`,
+        );
+      }
     }
   }
 }
 
 /**
  * Schedule recovery in a serving process. Timers are unref'd: recovery never
- * keeps a process alive, and a shutdown that closes the database simply makes
- * the next pass a no-op. Passes never overlap, so a slow database cannot stack
- * scans on top of one another.
+ * keeps a process alive. `stop()` clears both timers and prevents a new pass; an
+ * already-running pass is bounded by its own deadlines and leaves its lease to
+ * expire if it cannot finish. Passes never overlap, so a slow database cannot
+ * stack scans on top of one another.
  */
 export function startIntegrityRecovery({
   intervalMs = DEFAULT_INTERVAL_MS,
@@ -163,7 +261,7 @@ export function startIntegrityRecovery({
 }: {
   intervalMs?: number;
   initialDelayMs?: number;
-  logger?: { log: (message: string) => void; error: (message: string) => void };
+  logger?: RecoveryLogger;
 } = {}): IntegrityRecoveryHandle {
   let running = false;
   let stopped = false;
@@ -172,7 +270,7 @@ export function startIntegrityRecovery({
     if (running || stopped) return null;
     running = true;
     try {
-      return await runIntegrityRecoveryPass();
+      return await runIntegrityRecoveryPass({ logger });
     } catch (err) {
       logger.error(
         `[integrity-recovery] unexpected pass failure: ${err instanceof Error ? err.message : 'unknown error'}`,

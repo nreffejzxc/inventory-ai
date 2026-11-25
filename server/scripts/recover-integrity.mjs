@@ -102,9 +102,11 @@ async function main() {
     } else {
       console.log(`Integrity recovery on ${database}`);
       console.log(
-        totals.skipped === 'lease-held'
-          ? 'lease: held by another recovery pass; this run did nothing'
-          : 'lease: acquired for this pass'
+        totals.skipped === 'lease-timeout'
+          ? 'lease: acquisition timed out; this run did nothing (any late lease will expire)'
+          : totals.skipped === 'lease-held'
+            ? 'lease: held by another recovery pass; this run did nothing'
+            : 'lease: acquired for this pass'
       );
       if (totals.transfers) {
         console.log(
@@ -130,6 +132,12 @@ async function main() {
         );
       } else {
         console.log('movement receipts: not run');
+      }
+      if (totals.timedOut?.length) {
+        console.log(
+          `timed out: ${totals.timedOut.join(', ')} (the pass ended without them; ` +
+            'the lease will expire before the next pass)'
+        );
       }
       console.log('Anything flagged REQUIRES_ATTENTION must be reviewed by hand.');
     }

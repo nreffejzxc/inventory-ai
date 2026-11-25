@@ -1,0 +1,325 @@
+// Recovery-pass deadlines. A reaper that rejects was already contained; one
+// that never settles was not. These tests pin the pass-level, lease-acquisition
+// and per-job bounds without a database, using injected dependencies exactly as
+// the scheduler does.
+//
+// The hung case is the regression that mattered: the scheduler's single-flight
+// guard stayed set and the lease heartbeat kept renewing, so a stuck scan could
+// stop recovery indefinitely while every visible signal looked healthy.
+
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  DEFAULT_RECOVERY_JOB_TIMEOUT_MS,
+  DEFAULT_RECOVERY_PASS_TIMEOUT_MS,
+  recoveryLeaseDisposition,
+  runRecoveryJob,
+  startRecoveryPassWatchdog,
+} from '../src/services/recoveryWatchdog.ts';
+import { runIntegrityRecoveryPass } from '../src/services/recoveryScheduler.ts';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+function silentLogger() {
+  const lines = [];
+  return {
+    lines,
+    log: (message) => lines.push(`log:${message}`),
+    error: (message) => lines.push(`error:${message}`),
+  };
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe('recovery job deadlines', () => {
+  it('uses a fast reaper result without timing it out', async () => {
+    const logger = silentLogger();
+    const result = await runRecoveryJob({
+      label: 'transfer',
+      run: async () => ({ scanned: 2, completed: 1 }),
+      timeoutMs: 1_000,
+      logger,
+    });
+
+    assert.equal(result.outcome, 'ok');
+    assert.deepEqual(result.value, { scanned: 2, completed: 1 });
+    assert.deepEqual(logger.lines, []);
+  });
+
+  it('returns a slow reaper that still fits inside its deadline', async () => {
+    const logger = silentLogger();
+    const startedAt = Date.now();
+    const result = await runRecoveryJob({
+      label: 'PO claim',
+      run: async () => {
+        await sleep(60);
+        return { scanned: 3 };
+      },
+      timeoutMs: 1_000,
+      logger,
+    });
+
+    assert.equal(result.outcome, 'ok');
+    assert.deepEqual(result.value, { scanned: 3 });
+    assert.ok(Date.now() - startedAt >= 50);
+    assert.deepEqual(logger.lines, []);
+  });
+
+  it('abandons a hung reaper at the deadline and logs one bounded line', async () => {
+    const logger = silentLogger();
+    const startedAt = Date.now();
+    const result = await runRecoveryJob({
+      label: 'transfer',
+      run: () => new Promise(() => {}),
+      timeoutMs: 40,
+      logger,
+    });
+
+    assert.equal(result.outcome, 'timeout');
+    assert.equal(result.value, null);
+    assert.ok(Date.now() - startedAt < 1_000, 'the deadline, not the reaper, must end the wait');
+    assert.equal(logger.lines.length, 1);
+    assert.match(logger.lines[0], /transfer pass exceeded its \d+ms deadline/);
+    assert.doesNotMatch(logger.lines[0], /never|forever|hang/i);
+  });
+
+  it('contains a rejected reaper as an error, not a rejected pass', async () => {
+    const logger = silentLogger();
+    const result = await runRecoveryJob({
+      label: 'movement receipt',
+      run: async () => {
+        throw new Error('scan failed');
+      },
+      timeoutMs: 1_000,
+      logger,
+    });
+
+    assert.equal(result.outcome, 'error');
+    assert.equal(result.value, null);
+    assert.equal(logger.lines.length, 1);
+    assert.match(logger.lines[0], /movement receipt pass failed: scan failed/);
+  });
+
+  it('does not start a reaper once the pass budget is exhausted', async () => {
+    let calls = 0;
+    let fakeNow = 1_000;
+    const logger = silentLogger();
+    const deadline = startRecoveryPassWatchdog({
+      timeoutMs: 100,
+      now: () => fakeNow,
+    });
+    fakeNow += 250;
+
+    const result = await runRecoveryJob({
+      label: 'PO claim',
+      run: async () => {
+        calls += 1;
+        return { scanned: 1 };
+      },
+      timeoutMs: 1_000,
+      deadline,
+      logger,
+    });
+
+    deadline.dispose();
+    assert.equal(result.outcome, 'deadline');
+    assert.equal(result.value, null);
+    assert.equal(calls, 0, 'an exhausted pass must not start another scan');
+    assert.match(logger.lines[0], /pass skipped: the pass budget is exhausted/);
+  });
+
+  it('caps a job by the remaining pass budget, not only its own timeout', async () => {
+    const logger = silentLogger();
+    const deadline = startRecoveryPassWatchdog({ timeoutMs: 40 });
+    const startedAt = Date.now();
+
+    const result = await runRecoveryJob({
+      label: 'transfer',
+      run: () => new Promise(() => {}),
+      timeoutMs: 10_000,
+      deadline,
+      logger,
+    });
+
+    deadline.dispose();
+    assert.equal(result.outcome, 'timeout');
+    assert.ok(Date.now() - startedAt < 1_000);
+    assert.match(logger.lines[0], /exceeded its \d+ms deadline/);
+  });
+});
+
+describe('recovery pass watchdog', () => {
+  it('expires once, reports elapsed time and reports no remaining budget', async () => {
+    const seen = [];
+    const deadline = startRecoveryPassWatchdog({
+      timeoutMs: 20,
+      onExpire: (elapsed) => seen.push(elapsed),
+    });
+
+    await sleep(60);
+    assert.equal(deadline.expired, true);
+    assert.equal(deadline.remainingMs(), 0);
+    assert.equal(seen.length, 1);
+    assert.ok(seen[0] >= 15);
+
+    await sleep(20);
+    assert.equal(seen.length, 1, 'the watchdog must not fire twice');
+    deadline.dispose();
+  });
+
+  it('stays silent after dispose', async () => {
+    let calls = 0;
+    const deadline = startRecoveryPassWatchdog({
+      timeoutMs: 20,
+      onExpire: () => {
+        calls += 1;
+      },
+    });
+    deadline.dispose();
+
+    await sleep(50);
+    assert.equal(calls, 0);
+    assert.equal(deadline.expired, false);
+  });
+
+  it('keeps a throwing onExpire callback from escaping the timer', async () => {
+    const deadline = startRecoveryPassWatchdog({
+      timeoutMs: 10,
+      onExpire: () => {
+        throw new Error('watchdog callback failed');
+      },
+    });
+
+    await sleep(40);
+    assert.equal(deadline.expired, true);
+    deadline.dispose();
+  });
+});
+
+describe('recovery lease disposition', () => {
+  it('releases after jobs that finished, even when one failed', () => {
+    assert.equal(recoveryLeaseDisposition(['ok', 'error', 'ok']), 'release');
+  });
+
+  it('lets the lease expire after a timeout or an exhausted budget', () => {
+    assert.equal(recoveryLeaseDisposition(['ok', 'timeout', 'ok']), 'expire');
+    assert.equal(recoveryLeaseDisposition(['deadline', 'ok', 'ok']), 'expire');
+  });
+});
+
+describe('lease acquisition deadline', () => {
+  it('returns a lease-timeout skip instead of waiting for a hung lease query', async () => {
+    let reapers = 0;
+    const logger = silentLogger();
+    const startedAt = Date.now();
+
+    const result = await runIntegrityRecoveryPass({
+      isConnected: () => true,
+      acquireLease: () => new Promise(() => {}),
+      passTimeoutMs: 40,
+      jobTimeoutMs: 10_000,
+      logger,
+      recoverTransfers: async () => {
+        reapers += 1;
+        return { scanned: 0, completed: 0, compensated: 0, flagged: 0, failed: 0 };
+      },
+      recoverClaims: async () => {
+        reapers += 1;
+        return { scanned: 0, released: 0, undone: 0, receipted: 0, flagged: 0, failed: 0 };
+      },
+      recoverMovements: async () => {
+        reapers += 1;
+        return { scanned: 0, completed: 0, flagged: 0, blocked: 0, failed: 0 };
+      },
+    });
+
+    assert.equal(result.skipped, 'lease-timeout');
+    assert.equal(result.lease?.acquired, false);
+    assert.equal(reapers, 0, 'no reaper may start without a lease');
+    assert.ok(Date.now() - startedAt < 1_000, 'the pass budget, not the query, must end the wait');
+    assert.equal(typeof result.durationMs, 'number');
+    assert.ok(logger.lines.some((line) => /lease acquisition did not finish/.test(line)));
+  });
+
+  it('leaves the lease to expire after a reaper timeout and still runs the remaining reapers', async () => {
+    let releases = 0;
+    let claimsRan = 0;
+    let movementsRan = 0;
+    const logger = silentLogger();
+    const lease = {
+      owner: 'test-owner',
+      token: 'test-token',
+      acquiredAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+      renew: async () => true,
+      release: async () => {
+        releases += 1;
+        return true;
+      },
+    };
+
+    const result = await runIntegrityRecoveryPass({
+      isConnected: () => true,
+      acquireLease: async () => lease,
+      jobTimeoutMs: 30,
+      passTimeoutMs: 500,
+      logger,
+      recoverTransfers: () => new Promise(() => {}),
+      recoverClaims: async () => {
+        claimsRan += 1;
+        return { scanned: 0, released: 0, undone: 0, receipted: 0, flagged: 0, failed: 0 };
+      },
+      recoverMovements: async () => {
+        movementsRan += 1;
+        return { scanned: 0, completed: 0, flagged: 0, blocked: 0, failed: 0 };
+      },
+    });
+
+    assert.deepEqual(result.timedOut, ['transfers']);
+    assert.equal(claimsRan, 1, 'a timed-out job must not stop the remaining jobs');
+    assert.equal(movementsRan, 1);
+    assert.equal(releases, 0, 'a timed-out reaper may still be running; the lease must expire');
+    assert.equal(result.lease?.acquired, true);
+    assert.ok(logger.lines.some((line) => /lease is left to expire/.test(line)));
+  });
+
+  it('still propagates a lease acquisition error', async () => {
+    const logger = silentLogger();
+
+    await assert.rejects(
+      runIntegrityRecoveryPass({
+        isConnected: () => true,
+        acquireLease: async () => {
+          throw new Error('lease query failed');
+        },
+        logger,
+      }),
+      /lease query failed/,
+    );
+  });
+});
+
+describe('scheduler wiring', () => {
+  it('gives lease acquisition and every reaper a deadline and never releases a lease after a timeout', () => {
+    const source = readFileSync(
+      path.join(here, '..', 'src', 'services', 'recoveryScheduler.ts'),
+      'utf8',
+    );
+
+    assert.match(source, /startRecoveryPassWatchdog\(/);
+    assert.match(source, /runRecoveryStep\(\{/);
+    assert.match(source, /runRecoveryJob\(\{/);
+    assert.match(source, /recoveryLeaseDisposition\(outcomes\)/);
+    assert.match(source, /skipped: 'lease-timeout'/);
+    assert.match(source, /DEFAULT_RECOVERY_JOB_TIMEOUT_MS/);
+    assert.match(source, /DEFAULT_RECOVERY_PASS_TIMEOUT_MS/);
+    assert.ok(
+      DEFAULT_RECOVERY_JOB_TIMEOUT_MS > 0 && DEFAULT_RECOVERY_PASS_TIMEOUT_MS > 0,
+      'the exported defaults must be usable budgets',
+    );
+  });
+});
