@@ -15,6 +15,12 @@ import { monitorAuditFailure } from './auditFailure.service.ts';
 import { recoverTransferOperation } from './stockTransferRecovery.service.ts';
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES } from '../constants/audit.ts';
 import { normaliseLookupText } from '../utils/lookupText.ts';
+import {
+  recoveryQueryOptions,
+  throwIfRecoveryAborted,
+  withRecoveryTimeout,
+  type RecoveryQueryOptions,
+} from './recoveryWatchdog.ts';
 
 const { ObjectId } = mongoose.Types;
 
@@ -322,20 +328,24 @@ export function transactionPublic(txn: TransactionSource) {
  * InventoryTransaction.create itself, i.e. no transaction row was created by
  * this call, which is exactly the safe point for the caller to compensate.
  */
-async function recordMovement({
-  businessId,
-  userId,
-  productId,
-  locationId,
-  type,
-  quantity,
-  previousQuantity,
-  newQuantity,
-  reason,
-  reference,
-  purchaseOrderClaimId,
-  movementOperationId,
-}: MovementRecord) {
+async function recordMovement(
+  {
+    businessId,
+    userId,
+    productId,
+    locationId,
+    type,
+    quantity,
+    previousQuantity,
+    newQuantity,
+    reason,
+    reference,
+    purchaseOrderClaimId,
+    movementOperationId,
+  }: MovementRecord,
+  options: RecoveryQueryOptions = {},
+) {
+  throwIfRecoveryAborted(options.signal);
   const txn = await InventoryTransaction.create({
     businessId,
     productId,
@@ -592,11 +602,15 @@ function movementFingerprint(input: MovementReceiptRequest): string {
 async function findMovementLedgerRow(
   businessId: IdLike,
   receiptId: mongoose.Types.ObjectId,
+  options: RecoveryQueryOptions = {},
 ): Promise<TransactionSource | null> {
-  const row = await InventoryTransaction.findOne({
-    businessId: oid(businessId),
-    movementOperationId: receiptId,
-  }).lean();
+  const row = await withRecoveryTimeout(
+    InventoryTransaction.findOne({
+      businessId: oid(businessId),
+      movementOperationId: receiptId,
+    }),
+    options,
+  ).lean();
   // The narrow public shape is what this recovery path reads; the lean document
   // itself carries more fields than any caller needs.
   return row as unknown as TransactionSource | null;
@@ -654,12 +668,15 @@ async function completeMovementReceipt(
   receiptId: mongoose.Types.ObjectId | null,
   response: MovementResult,
   transactionId: unknown,
+  options: RecoveryQueryOptions = {},
 ): Promise<void> {
   if (!receiptId) return;
+  throwIfRecoveryAborted(options.signal);
   try {
     await StockMovementOperation.updateOne(
       { _id: receiptId },
       { $set: { state: 'COMPLETED', response, inventoryTransactionId: transactionId } },
+      recoveryQueryOptions(options),
     );
   } catch (err) {
     // The ledger row is already durable, so the outcome stands. The next retry
@@ -707,11 +724,16 @@ async function failMovementReceipt(
   receiptId: mongoose.Types.ObjectId | null,
   compensated: boolean,
   err: unknown,
+  options: RecoveryQueryOptions = {},
 ): Promise<void> {
   if (!receiptId) return;
+  throwIfRecoveryAborted(options.signal);
   try {
     if (compensated) {
-      await StockMovementOperation.deleteOne({ _id: receiptId, state: { $ne: 'COMPLETED' } });
+      await StockMovementOperation.deleteOne(
+        { _id: receiptId, state: { $ne: 'COMPLETED' } },
+        recoveryQueryOptions(options),
+      );
       return;
     }
     await StockMovementOperation.updateOne(
@@ -722,6 +744,7 @@ async function failMovementReceipt(
           failure: String((err as { message?: unknown })?.message ?? 'movement failed').slice(0, 1000),
         },
       },
+      recoveryQueryOptions(options),
     );
   } catch (updateErr) {
     console.error(
@@ -744,21 +767,28 @@ async function failMovementReceipt(
  *      two recoverers safe);
  *   4. anything else is ambiguous and is refused for a human, never re-applied.
  */
-async function replayMovementReceipt(receipt: MovementReceiptRecord): Promise<MovementResult> {
+async function replayMovementReceipt(
+  receipt: MovementReceiptRecord,
+  options: RecoveryQueryOptions = {},
+): Promise<MovementResult> {
+  throwIfRecoveryAborted(options.signal);
   if (receipt.state === 'COMPLETED' && receipt.response) {
     return receipt.response as MovementResult;
   }
 
   const txn = receipt.inventoryTransactionId
-    ? ((await InventoryTransaction.findOne({
-        _id: receipt.inventoryTransactionId,
-        businessId: receipt.businessId,
-      }).lean()) as unknown as TransactionSource | null)
-    : await findMovementLedgerRow(receipt.businessId, receipt._id);
+    ? ((await withRecoveryTimeout(
+        InventoryTransaction.findOne({
+          _id: receipt.inventoryTransactionId,
+          businessId: receipt.businessId,
+        }),
+        options,
+      ).lean()) as unknown as TransactionSource | null)
+    : await findMovementLedgerRow(receipt.businessId, receipt._id, options);
 
   if (txn) {
     const response = receiptResponse(receipt, txn);
-    await completeMovementReceipt(receipt._id, response, txn._id);
+    await completeMovementReceipt(receipt._id, response, txn._id, options);
     return response;
   }
 
@@ -768,12 +798,15 @@ async function replayMovementReceipt(receipt: MovementReceiptRecord): Promise<Mo
     typeof receipt.previousQuantity === 'number' &&
     typeof receipt.newQuantity === 'number'
   ) {
-    const row = await Inventory.findOne({
-      _id: receipt.inventoryRowId,
-      businessId: receipt.businessId,
-      productId: receipt.productId,
-      locationId: receipt.locationId,
-    }).lean();
+    const row = (await withRecoveryTimeout(
+      Inventory.findOne({
+        _id: receipt.inventoryRowId,
+        businessId: receipt.businessId,
+        productId: receipt.productId,
+        locationId: receipt.locationId,
+      }),
+      options,
+    ).lean()) as unknown as { quantity: number } | null;
     if (row && row.quantity === receipt.newQuantity) {
       // An adjustment's ledger quantity is the magnitude of the change; the
       // receipt stores the target it was asked for.
@@ -781,33 +814,38 @@ async function replayMovementReceipt(receipt: MovementReceiptRecord): Promise<Mo
         receipt.kind === 'ADJUST'
           ? Math.abs(receipt.newQuantity - receipt.previousQuantity)
           : receipt.quantity;
+      throwIfRecoveryAborted(options.signal);
       let recovered: TransactionSource | null;
       try {
-        recovered = (await recordMovement({
-          businessId: receipt.businessId,
-          userId: receipt.createdBy,
-          productId: receipt.productId,
-          locationId: receipt.locationId,
-          type: receipt.kind === 'ADJUST' ? 'ADJUSTMENT' : receipt.kind,
-          quantity: ledgerQuantity,
-          previousQuantity: receipt.previousQuantity,
-          newQuantity: receipt.newQuantity,
-          reason: receipt.reason ?? undefined,
-          reference: receipt.reference ?? undefined,
-          movementOperationId: receipt._id,
-        })) as unknown as TransactionSource;
+        recovered = (await recordMovement(
+          {
+            businessId: receipt.businessId,
+            userId: receipt.createdBy,
+            productId: receipt.productId,
+            locationId: receipt.locationId,
+            type: receipt.kind === 'ADJUST' ? 'ADJUSTMENT' : receipt.kind,
+            quantity: ledgerQuantity,
+            previousQuantity: receipt.previousQuantity,
+            newQuantity: receipt.newQuantity,
+            reason: receipt.reason ?? undefined,
+            reference: receipt.reference ?? undefined,
+            movementOperationId: receipt._id,
+          },
+          options,
+        )) as unknown as TransactionSource;
       } catch (err) {
         if (!isDuplicateKey(err)) throw err;
-        recovered = await findMovementLedgerRow(receipt.businessId, receipt._id);
+        recovered = await findMovementLedgerRow(receipt.businessId, receipt._id, options);
       }
       if (recovered) {
         const response = receiptResponse(receipt, recovered);
-        await completeMovementReceipt(receipt._id, response, recovered._id);
+        await completeMovementReceipt(receipt._id, response, recovered._id, options);
         return response;
       }
     }
   }
 
+  throwIfRecoveryAborted(options.signal);
   await StockMovementOperation.updateOne(
     { _id: receipt._id, state: { $ne: 'COMPLETED' } },
     {
@@ -816,6 +854,7 @@ async function replayMovementReceipt(receipt: MovementReceiptRecord): Promise<Mo
         failure: 'the inventory write could not be proven or safely finished',
       },
     },
+    recoveryQueryOptions(options),
   ).catch(() => undefined);
   throw new ApiError(
     409,
@@ -841,13 +880,25 @@ export type MovementReceiptAssessment = {
  * current row exactly, proves this receipt's movement happened. A later movement
  * can leave a row at the same number without this receipt having applied.
  */
-export async function assessMovementReceiptById(id: unknown): Promise<MovementReceiptAssessment | null> {
-  const receipt = (await StockMovementOperation.findById(id).lean()) as unknown as MovementReceiptRecord | null;
+export async function assessMovementReceiptById(
+  id: unknown,
+  options: RecoveryQueryOptions = {},
+): Promise<MovementReceiptAssessment | null> {
+  const receipt = (await withRecoveryTimeout(
+    StockMovementOperation.findById(id),
+    options,
+  ).lean()) as unknown as MovementReceiptRecord | null;
   if (!receipt) return null;
 
-  const txn = receipt.inventoryTransactionId
-    ? await InventoryTransaction.findOne({ _id: receipt.inventoryTransactionId, businessId: receipt.businessId }).lean()
-    : await findMovementLedgerRow(receipt.businessId, receipt._id);
+  const txn = (receipt.inventoryTransactionId
+    ? await withRecoveryTimeout(
+        InventoryTransaction.findOne({
+          _id: receipt.inventoryTransactionId,
+          businessId: receipt.businessId,
+        }),
+        options,
+      ).lean()
+    : await findMovementLedgerRow(receipt.businessId, receipt._id, options)) as TransactionSource | null;
   if (receipt.state === 'COMPLETED') {
     if (!txn || !ledgerMatchesReceipt(receipt, txn)) {
       return { receipt, action: 'flag', evidence: 'ambiguous', ledgerId: txn ? String(txn._id) : null };
@@ -866,14 +917,16 @@ export async function assessMovementReceiptById(id: unknown): Promise<MovementRe
     receipt.inventoryRowId != null &&
     receiptQuantitiesAreConsistent(receipt)
   ) {
-    const row = await Inventory.findOne({
-      _id: receipt.inventoryRowId,
-      businessId: receipt.businessId,
-      productId: receipt.productId,
-      locationId: receipt.locationId,
-    })
-      .select('quantity')
-      .lean();
+    const quantityQuery = withRecoveryTimeout(
+      Inventory.findOne({
+        _id: receipt.inventoryRowId,
+        businessId: receipt.businessId,
+        productId: receipt.productId,
+        locationId: receipt.locationId,
+      }),
+      options,
+    ).select('quantity');
+    const row = (await quantityQuery.lean()) as unknown as { quantity: number } | null;
     if (row && row.quantity === receipt.newQuantity) {
       return { receipt, action: 'recover', evidence: 'inventory-exact', ledgerId: null };
     }
@@ -892,13 +945,16 @@ export async function assessMovementReceiptById(id: unknown): Promise<MovementRe
  * snapshot rolls the missing row forward; anything ambiguous is flagged, never
  * guessed. The caller audits a successful recovery.
  */
-export async function recoverMovementReceiptById(id: unknown): Promise<{
+export async function recoverMovementReceiptById(
+  id: unknown,
+  options: RecoveryQueryOptions = {},
+): Promise<{
   state: 'COMPLETED' | 'REQUIRES_ATTENTION';
   action: 'completed' | 'flagged' | 'noop';
   transactionId?: string;
   evidence: MovementReceiptAssessment['evidence'] | 'already-completed';
 } | null> {
-  const assessment = await assessMovementReceiptById(id);
+  const assessment = await assessMovementReceiptById(id, options);
   if (!assessment) return null;
   if (assessment.receipt.state === 'COMPLETED') {
     return {
@@ -919,12 +975,13 @@ export async function recoverMovementReceiptById(id: unknown): Promise<{
       assessment.receipt._id,
       false,
       new Error('the ledger row does not match the receipt snapshots'),
+      options,
     );
     return { state: 'REQUIRES_ATTENTION', action: 'flagged', evidence: 'ambiguous' };
   }
 
   try {
-    const result = await replayMovementReceipt(assessment.receipt);
+    const result = await replayMovementReceipt(assessment.receipt, options);
     return {
       state: 'COMPLETED',
       action: 'completed',

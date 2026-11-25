@@ -817,9 +817,18 @@ type ReleaseClaimArgs = {
   productId: IdLike;
   quantity: number;
   claimId: mongoose.Types.ObjectId;
+  /** Server-side cap used by the recovery reaper; normal receives omit it. */
+  maxTimeMS?: number;
 };
 
-async function releaseClaim({ poId, oidBiz, productId, quantity, claimId }: ReleaseClaimArgs) {
+async function releaseClaim({
+  poId,
+  oidBiz,
+  productId,
+  quantity,
+  claimId,
+  maxTimeMS,
+}: ReleaseClaimArgs) {
   return PurchaseOrder.updateOne(
     {
       _id: poId,
@@ -832,6 +841,7 @@ async function releaseClaim({ poId, oidBiz, productId, quantity, claimId }: Rele
     },
     {
       arrayFilters: [{ 'l.productId': productId }],
+      ...(maxTimeMS !== undefined ? { maxTimeMS } : {}),
     }
   );
 }

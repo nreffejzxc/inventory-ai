@@ -55,10 +55,12 @@ export type IntegrityRecoveryTotals = {
  *
  * DEADLINES. Lease acquisition and every job are bounded by `jobTimeoutMs` and
  * by the remaining `passTimeoutMs` budget, and the pass watchdog logs one line
- * if the whole budget expires. A hung job is abandoned, not cancelled: it may
- * still finish later, so the lease is left to expire rather than released into a
- * second pass. That keeps a stuck scan from blocking recovery forever without
- * allowing two passes to overlap a query that is still in flight.
+ * if the whole budget expires. Each step gets an AbortSignal and a `maxTimeMS`
+ * budget; a timeout aborts the signal and Mongo cancels a query at the server.
+ * Reapers stop between rows when the signal aborts. A query already unwinding
+ * can briefly outlive the pass, so the lease is still left to expire rather than
+ * released into a second pass. That keeps a stuck scan from blocking recovery
+ * forever without allowing two passes to overlap a cancelled query.
  */
 export async function runIntegrityRecoveryPass({
   owner = INSTANCE_ID,
@@ -99,7 +101,8 @@ export async function runIntegrityRecoveryPass({
   });
 
   const leaseStep = await runRecoveryStep({
-    run: () => acquireLease({ owner, ttlMs: leaseTtlMs }),
+    run: ({ signal, maxTimeMS }) =>
+      acquireLease({ owner, ttlMs: leaseTtlMs, maxTimeMS, signal }),
     timeoutMs: jobTimeoutMs,
     deadline: watchdog,
   });
@@ -128,8 +131,14 @@ export async function runIntegrityRecoveryPass({
     return { transfers: null, claims: null, movements: null, lease: { acquired: false }, skipped: 'lease-held' };
   }
 
+  const heartbeatController = new AbortController();
   const heartbeat = setInterval(() => {
-    void lease.renew().then(
+    void lease
+      .renew(undefined, {
+        maxTimeMS: jobTimeoutMs,
+        signal: heartbeatController.signal,
+      })
+      .then(
       (stillOwner) => {
         if (!stillOwner) {
           logger.error('[integrity-recovery] the lease was taken over; the current pass will finish on guarded writes');
@@ -151,7 +160,7 @@ export async function runIntegrityRecoveryPass({
   try {
     const transferJob = await runRecoveryJob({
       label: 'transfer',
-      run: recoverTransfers,
+      run: (context) => recoverTransfers(context),
       timeoutMs: jobTimeoutMs,
       deadline: watchdog,
       logger,
@@ -161,7 +170,7 @@ export async function runIntegrityRecoveryPass({
 
     const claimJob = await runRecoveryJob({
       label: 'PO claim',
-      run: recoverClaims,
+      run: (context) => recoverClaims(context),
       timeoutMs: jobTimeoutMs,
       deadline: watchdog,
       logger,
@@ -171,7 +180,7 @@ export async function runIntegrityRecoveryPass({
 
     const movementJob = await runRecoveryJob({
       label: 'movement receipt',
-      run: recoverMovements,
+      run: (context) => recoverMovements(context),
       timeoutMs: jobTimeoutMs,
       deadline: watchdog,
       logger,
@@ -227,6 +236,10 @@ export async function runIntegrityRecoveryPass({
     };
   } finally {
     watchdog.dispose();
+    // Stop a renewal that is already in flight. Without this, a heartbeat that
+    // started just before the deadline could extend the lease after the pass has
+    // returned, defeating the "leave it to expire" rule for a timed-out job.
+    heartbeatController.abort();
     clearInterval(heartbeat);
     if (recoveryLeaseDisposition(outcomes) === 'expire') {
       // The abandoned query may still be running. Releasing here would let a
@@ -236,11 +249,21 @@ export async function runIntegrityRecoveryPass({
           'instead of being released early, so a still-running scan cannot overlap another pass.',
       );
     } else {
-      try {
-        await lease.release();
-      } catch (err) {
+      // Releasing is itself a lease query; it must not turn a completed pass into
+      // an unbounded wait. On timeout the lease is left to expire normally.
+      const releaseStep = await runRecoveryStep({
+        run: ({ maxTimeMS }) => lease.release({ maxTimeMS }),
+        timeoutMs: Math.min(jobTimeoutMs, 10_000),
+      });
+      if (releaseStep.outcome === 'timeout') {
         logger.error(
-          `[integrity-recovery] could not release the lease: ${err instanceof Error ? err.message : 'unknown error'}`,
+          '[integrity-recovery] lease release exceeded its deadline; the lease is left to expire.',
+        );
+      } else if (releaseStep.outcome === 'error') {
+        logger.error(
+          `[integrity-recovery] could not release the lease: ${
+            releaseStep.error instanceof Error ? releaseStep.error.message : 'unknown error'
+          }`,
         );
       }
     }

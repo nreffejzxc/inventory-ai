@@ -5809,3 +5809,43 @@ No complete-suite run was made for this follow-up.
   controlled live alert drill; approve the separate security-alert evaluator and the remaining
   ranked monitoring follow-ups. Production still serves `fe646c1`; the seven indexes were verified
   `READY` earlier and no index was changed in this session.
+
+## 2026-11-25 — Recovery cancellation, disposable backup audit, cost exposure and supplier-return plan
+
+**Recovery hardening committed locally in this session; no push, production access, deployment,
+paid service, email or supplier-return implementation.**
+
+- **Recovery cancellation.** `runRecoveryStep` now creates an `AbortController`, passes each step a
+  `signal` and `maxTimeMS`, and aborts before returning a timeout. The scheduler applies the same
+  budget to lease acquisition, heartbeat renewal and bounded release; a timed-out pass leaves the
+  lease to expire. The transfer, PO-claim and movement-receipt reapers stop between rows, bound
+  their reads and writes, and the movement replay now carries the context through its reads,
+  ledger write and completion write. `withRecoveryTimeout` applies `maxTimeMS` as a query method,
+  deliberately avoiding the Mongoose trap where `findOne(filter, { maxTimeMS })` is a projection.
+- **Focused tests.** `INTEGRITY-RECOVERY-WATCHDOG.test.mjs` **19/19** and the changed recovery DB
+  suites `INTEGRITY-RECOVERY` + `MOVEMENT-RECEIPT-RECOVERY` + `TLI` **30/30** against a disposable
+  `mongodb-memory-server`; the movement-reaper test now exercises a real `maxTimeMS` query.
+- **Backup audit.** `server/.tmp-backup-audit/audit.mjs` backed up and restored a synthetic
+  **120,015-document / 12-collection** database with the real `backup:db` and `restore:db` scripts.
+  Backup **5,011 ms**, manifest window **4,089 ms**, restore **1,898 ms**; restored counts matched
+  exactly; the transfer journal has two ledger legs, on-hand is **105**, and the PO receipt and
+  movement receipt agree. The deliberately separated paired documents restored at **61 vs 321**
+  (delta **260**), proving the backup is **not a cross-collection snapshot**. Evidence:
+  `server/.tmp-backup-audit/audit-output.log`.
+- **Cost audit.** Phase 04 catalog plus a temporary cost probe **25/25** against a disposable DB.
+  STAFF `GET /api/products/:id` and the list return **200** with `costPrice`, and the mobile detail
+  and scan screens render it; margin is derivable. The proposed `products.cost.view` capability,
+  omission semantics and API/mobile test matrix are in
+  `docs/superpowers/specs/2026-11-25-cost-field-permissions-and-supplier-returns.md`.
+- **Supplier returns.** Planning only. The same document specifies receipt-line ids and unit-cost
+  snapshots, atomic quantity reservations, stock-out at the PO receiving location, idempotency,
+  audit events, supplier credit references, recovery, permissions, mobile flow and test matrix.
+- **Verification.** Typecheck passed; full server unit suite **2,413 tests / 488 suites**:
+  **2,330 pass, 0 fail, 83 skipped**, **65.5 s**; focused ESLint on all changed files passed;
+  documentation link/section/fact-drift tests **16/16**; `git diff --check` passed. No complete
+  DB-backed server suite was run.
+- **Remaining decisions.** Approve the cost-field change (including whether MANAGER keeps cost
+  visibility); approve the supplier-return role boundary, historical-receipt policy, partial-return
+  rule, credit tolerance and any supplier-invoice linkage before implementation. The recovery
+  code, planning document and this log are committed locally; the backup/health work remains
+  uncommitted.

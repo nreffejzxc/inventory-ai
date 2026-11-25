@@ -18,7 +18,9 @@ import {
   DEFAULT_RECOVERY_PASS_TIMEOUT_MS,
   recoveryLeaseDisposition,
   runRecoveryJob,
+  runRecoveryStep,
   startRecoveryPassWatchdog,
+  withRecoveryTimeout,
 } from '../src/services/recoveryWatchdog.ts';
 import { runIntegrityRecoveryPass } from '../src/services/recoveryScheduler.ts';
 
@@ -69,12 +71,16 @@ describe('recovery job deadlines', () => {
     assert.deepEqual(logger.lines, []);
   });
 
-  it('abandons a hung reaper at the deadline and logs one bounded line', async () => {
+  it('cancels a hung reaper at the deadline and logs one bounded line', async () => {
     const logger = silentLogger();
     const startedAt = Date.now();
+    let context;
     const result = await runRecoveryJob({
       label: 'transfer',
-      run: () => new Promise(() => {}),
+      run: (received) => {
+        context = received;
+        return new Promise(() => {});
+      },
       timeoutMs: 40,
       logger,
     });
@@ -82,9 +88,57 @@ describe('recovery job deadlines', () => {
     assert.equal(result.outcome, 'timeout');
     assert.equal(result.value, null);
     assert.ok(Date.now() - startedAt < 1_000, 'the deadline, not the reaper, must end the wait');
+    assert.ok(context.signal instanceof AbortSignal);
+    assert.equal(context.signal.aborted, true, 'the timed-out operation must be aborted');
+    assert.ok(context.maxTimeMS > 0, 'the reaper must receive a server-side query budget');
     assert.equal(logger.lines.length, 1);
     assert.match(logger.lines[0], /transfer pass exceeded its \d+ms deadline/);
     assert.doesNotMatch(logger.lines[0], /never|forever|hang/i);
+  });
+
+  it('applies a read deadline through the query method, not a projection', () => {
+    const calls = [];
+    const query = {
+      maxTimeMS(ms) {
+        calls.push(ms);
+        return this;
+      },
+    };
+    assert.equal(withRecoveryTimeout(query, { maxTimeMS: 123 }), query);
+    assert.deepEqual(calls, [123]);
+    assert.deepEqual(withRecoveryTimeout(query, {}), query);
+    assert.deepEqual(calls, [123], 'an unspecified deadline must not call the query method');
+  });
+
+  it('does not run a late write after the signal aborts', async () => {
+    let writes = 0;
+    const result = await runRecoveryStep({
+      run: async ({ signal }) => {
+        await sleep(40);
+        if (!signal.aborted) writes += 1;
+        return { scanned: 1 };
+      },
+      timeoutMs: 15,
+    });
+
+    assert.equal(result.outcome, 'timeout');
+    await sleep(60);
+    assert.equal(writes, 0, 'a timed-out reaper must observe the abort before writing');
+  });
+
+  it('contains a late rejection after a timeout instead of leaking it', async () => {
+    const result = await runRecoveryStep({
+      run: async () => {
+        await sleep(40);
+        throw new Error('late query failure');
+      },
+      timeoutMs: 15,
+    });
+
+    assert.equal(result.outcome, 'timeout');
+    // Let the losing promise settle. An unhandled rejection would fail this test
+    // process; a handled one leaves the timeout result unchanged.
+    await sleep(60);
   });
 
   it('contains a rejected reaper as an error, not a rejected pass', async () => {
@@ -249,6 +303,10 @@ describe('lease acquisition deadline', () => {
     let releases = 0;
     let claimsRan = 0;
     let movementsRan = 0;
+    let transferContext;
+    let claimContext;
+    let movementContext;
+    let lateTransferWrite = false;
     const logger = silentLogger();
     const lease = {
       owner: 'test-owner',
@@ -268,12 +326,24 @@ describe('lease acquisition deadline', () => {
       jobTimeoutMs: 30,
       passTimeoutMs: 500,
       logger,
-      recoverTransfers: () => new Promise(() => {}),
-      recoverClaims: async () => {
+      recoverTransfers: (context) => {
+        transferContext = context;
+        return new Promise((resolve) => {
+          context.signal.addEventListener('abort', () => {
+            setTimeout(() => {
+              if (!context.signal.aborted) lateTransferWrite = true;
+            }, 10);
+            resolve({ scanned: 0, completed: 0, compensated: 0, flagged: 0, failed: 0 });
+          });
+        });
+      },
+      recoverClaims: async (context) => {
+        claimContext = context;
         claimsRan += 1;
         return { scanned: 0, released: 0, undone: 0, receipted: 0, flagged: 0, failed: 0 };
       },
-      recoverMovements: async () => {
+      recoverMovements: async (context) => {
+        movementContext = context;
         movementsRan += 1;
         return { scanned: 0, completed: 0, flagged: 0, blocked: 0, failed: 0 };
       },
@@ -282,6 +352,11 @@ describe('lease acquisition deadline', () => {
     assert.deepEqual(result.timedOut, ['transfers']);
     assert.equal(claimsRan, 1, 'a timed-out job must not stop the remaining jobs');
     assert.equal(movementsRan, 1);
+    assert.equal(transferContext.signal.aborted, true);
+    assert.ok(transferContext.maxTimeMS > 0);
+    assert.ok(claimContext.maxTimeMS > 0);
+    assert.ok(movementContext.maxTimeMS > 0);
+    assert.equal(lateTransferWrite, false);
     assert.equal(releases, 0, 'a timed-out reaper may still be running; the lease must expire');
     assert.equal(result.lease?.acquired, true);
     assert.ok(logger.lines.some((line) => /lease is left to expire/.test(line)));
@@ -317,9 +392,53 @@ describe('scheduler wiring', () => {
     assert.match(source, /skipped: 'lease-timeout'/);
     assert.match(source, /DEFAULT_RECOVERY_JOB_TIMEOUT_MS/);
     assert.match(source, /DEFAULT_RECOVERY_PASS_TIMEOUT_MS/);
+    assert.match(source, /maxTimeMS, signal/);
+    assert.match(source, /heartbeatController\.abort\(\)/);
+    assert.match(source, /recoverTransfers\(context\)/);
+    assert.match(source, /recoverClaims\(context\)/);
+    assert.match(source, /recoverMovements\(context\)/);
     assert.ok(
       DEFAULT_RECOVERY_JOB_TIMEOUT_MS > 0 && DEFAULT_RECOVERY_PASS_TIMEOUT_MS > 0,
       'the exported defaults must be usable budgets',
+    );
+  });
+
+  it('passes maxTimeMS into lease queries and checks the abort signal in every reaper', () => {
+    const lease = readFileSync(
+      path.join(here, '..', 'src', 'services', 'integrityRecoveryLease.service.ts'),
+      'utf8',
+    );
+    assert.match(lease, /maxTimeMS/);
+    assert.match(lease, /leaseQueryOptions/);
+
+    for (const file of [
+      'stockTransferRecovery.service.ts',
+      'purchaseOrderClaimRecovery.service.ts',
+      'stockMovementReceiptRecovery.service.ts',
+    ]) {
+      const source = readFileSync(path.join(here, '..', 'src', 'services', file), 'utf8');
+      assert.match(source, /signal\?\.aborted/, `${file} must stop between rows after abort`);
+      assert.match(source, /maxTimeMS/, `${file} must pass a server-side query budget`);
+    }
+
+    const inventory = readFileSync(
+      path.join(here, '..', 'src', 'services', 'inventory.service.ts'),
+      'utf8',
+    );
+    assert.match(
+      inventory,
+      /async function replayMovementReceipt\([\s\S]*?RecoveryQueryOptions/,
+      'the movement replay must accept the recovery context',
+    );
+    assert.match(
+      inventory,
+      /withRecoveryTimeout\(\s*InventoryTransaction\.findOne/,
+      'movement reads must apply the deadline as a query option',
+    );
+    assert.match(
+      inventory,
+      /async function recordMovement\([\s\S]*?throwIfRecoveryAborted\(options\.signal\);[\s\S]*?InventoryTransaction\.create\(/,
+      'the replay ledger write must be guarded by the abort signal',
     );
   });
 });

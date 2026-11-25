@@ -10,14 +10,14 @@
  * forever while no recovery happened. Lease acquisition is bounded by the same
  * pass budget, so a hung lease query cannot pin the pass either.
  *
- * WHAT A DEADLINE CAN AND CANNOT DO. A Mongo query has no client-side cancel
- * here, so a timed-out step is ABANDONED, not stopped: it may still finish later
- * and perform its guarded, idempotent writes. That is why a pass with a timed-out
- * job leaves its lease to expire instead of releasing it early — a second pass
- * must not overlap a query that is still in flight. The deadline bounds how long
- * the pass waits and lets the remaining jobs run; it does not make an abandoned
- * job harmless, which is why the reapers' own guards remain the correctness
- * boundary.
+ * WHAT A DEADLINE DOES NOW. Each step receives an AbortSignal and a per-query
+ * `maxTimeMS` budget. On timeout the signal is aborted before the timeout result
+ * is returned, and Mongo cancels a query that reaches `maxTimeMS` server-side.
+ * Reapers also check the signal between rows and stop issuing work, so a timed-out
+ * pass does not keep scanning or writing. A query that is already executing can
+ * still take a moment to unwind; the lease is therefore left to expire rather
+ * than released early, and the reapers' own idempotent guards remain the
+ * correctness boundary.
  */
 
 export const DEFAULT_RECOVERY_JOB_TIMEOUT_MS = 60_000;
@@ -36,6 +36,49 @@ export type RecoveryPassDeadline = {
 };
 
 export type RecoveryJobOutcome = 'ok' | 'timeout' | 'error' | 'deadline';
+
+export type RecoveryStepContext = {
+  /** Aborted as soon as this step exceeds its effective deadline. */
+  signal: AbortSignal;
+  /** Server-side cap for every Mongo query the step issues. */
+  maxTimeMS: number;
+};
+
+export type RecoveryQueryOptions = {
+  signal?: AbortSignal;
+  maxTimeMS?: number;
+};
+
+/**
+ * Reaper loops call this between rows. A timed-out step must stop starting new
+ * recovery work instead of racing its deadline to the end of a stale batch.
+ */
+export function throwIfRecoveryAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  throw signal.reason instanceof Error
+    ? signal.reason
+    : new Error('recovery step was aborted');
+}
+
+/** Mongoose query options carrying the server-side deadline. */
+export function recoveryQueryOptions({
+  maxTimeMS,
+}: RecoveryQueryOptions = {}): { maxTimeMS?: number } {
+  return maxTimeMS !== undefined ? { maxTimeMS } : {};
+}
+
+/**
+ * Apply the deadline to a read query. `findOne(filter, { maxTimeMS })` would be
+ * a projection, not query options, and would silently change the document shape;
+ * chaining the query method is the unambiguous form.
+ */
+export function withRecoveryTimeout<T extends { maxTimeMS: (ms: number) => unknown }>(
+  query: T,
+  options: RecoveryQueryOptions = {}
+): T {
+  if (options.maxTimeMS !== undefined) query.maxTimeMS(options.maxTimeMS);
+  return query;
+}
 
 export type RecoveryJobResult<T> = {
   outcome: RecoveryJobOutcome;
@@ -112,7 +155,7 @@ export async function runRecoveryStep<T>({
   timeoutMs = DEFAULT_RECOVERY_JOB_TIMEOUT_MS,
   deadline = null,
 }: {
-  run: () => Promise<T>;
+  run: (context: RecoveryStepContext) => Promise<T>;
   timeoutMs?: number;
   deadline?: RecoveryPassDeadline | null;
 }): Promise<RecoveryJobResult<T>> {
@@ -125,11 +168,14 @@ export async function runRecoveryStep<T>({
   }
 
   const budgetMs = Math.max(1, Math.floor(Math.min(timeoutMs, remaining)));
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   try {
     const value = await Promise.race([
-      Promise.resolve().then(run),
+      Promise.resolve().then(() =>
+        run({ signal: controller.signal, maxTimeMS: budgetMs })
+      ),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new RecoveryJobTimeout(budgetMs)), budgetMs);
         timer.unref?.();
@@ -138,6 +184,10 @@ export async function runRecoveryStep<T>({
     return { outcome: 'ok', value };
   } catch (err) {
     if (err instanceof RecoveryJobTimeout) {
+      // Abort before returning: the timed-out operation must see the signal even
+      // if it is currently between queries. Mongo queries also carry maxTimeMS,
+      // so a query already on the server is cancelled there.
+      controller.abort(err);
       return { outcome: 'timeout', value: null, budgetMs: err.budgetMs };
     }
     return { outcome: 'error', value: null, error: err };
@@ -158,7 +208,7 @@ export async function runRecoveryJob<T>({
   logger = console,
 }: {
   label: string;
-  run: () => Promise<T>;
+  run: (context: RecoveryStepContext) => Promise<T>;
   timeoutMs?: number;
   deadline?: RecoveryPassDeadline | null;
   logger?: RecoveryLogger;
@@ -202,7 +252,10 @@ export default {
   DEFAULT_RECOVERY_JOB_TIMEOUT_MS,
   DEFAULT_RECOVERY_PASS_TIMEOUT_MS,
   recoveryLeaseDisposition,
+  recoveryQueryOptions,
+  withRecoveryTimeout,
   runRecoveryJob,
   runRecoveryStep,
   startRecoveryPassWatchdog,
+  throwIfRecoveryAborted,
 };

@@ -8,6 +8,12 @@ import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES } from '../constants/audit.ts';
 import { recordAudit } from './audit.service.ts';
 import { monitorAuditFailure } from './auditFailure.service.ts';
 import { releaseClaim } from './purchase-orders.service.ts';
+import {
+  recoveryQueryOptions,
+  throwIfRecoveryAborted,
+  withRecoveryTimeout,
+  type RecoveryQueryOptions,
+} from './recoveryWatchdog.ts';
 
 const { ObjectId } = mongoose.Types;
 
@@ -64,7 +70,8 @@ async function flagClaim(
   poId: mongoose.Types.ObjectId,
   businessId: mongoose.Types.ObjectId,
   claimId: mongoose.Types.ObjectId,
-  reason: string
+  reason: string,
+  options: RecoveryQueryOptions = {}
 ) {
   await PurchaseOrder.updateOne(
     { _id: poId, businessId, 'claims._id': claimId },
@@ -73,7 +80,8 @@ async function flagClaim(
         'claims.$.phase': 'REQUIRES_ATTENTION',
         'claims.$.lastAttemptAt': new Date(),
       },
-    }
+    },
+    recoveryQueryOptions(options)
   );
   console.error(
     `[po-claim-recovery] claim ${String(claimId)} on PO ${String(poId)} requires attention: ${reason}`,
@@ -101,18 +109,22 @@ export async function recoverStalePurchaseOrderClaims({
   olderThanMs = PO_CLAIM_RECOVERY_AFTER_MS,
   now = new Date(),
   limit = 50,
+  signal,
+  maxTimeMS,
 }: {
   olderThanMs?: number;
   now?: Date;
   limit?: number;
-} = {}): Promise<ClaimRecoverySummary> {
+} & RecoveryQueryOptions = {}): Promise<ClaimRecoverySummary> {
+  throwIfRecoveryAborted(signal);
   const cutoff = new Date(now.getTime() - olderThanMs);
-  const rows = (await PurchaseOrder.find({
+  const query = PurchaseOrder.find({
     'claims.createdAt': { $lte: cutoff },
   })
     .select('_id businessId number claims receipts')
-    .limit(limit)
-    .lean()) as unknown as PoRow[];
+    .limit(limit);
+  if (maxTimeMS !== undefined) query.maxTimeMS(maxTimeMS);
+  const rows = (await query.lean()) as unknown as PoRow[];
 
   const summary: ClaimRecoverySummary = {
     scanned: 0,
@@ -124,7 +136,9 @@ export async function recoverStalePurchaseOrderClaims({
   };
 
   for (const po of rows) {
+    if (signal?.aborted) break;
     for (const claim of po.claims ?? []) {
+      if (signal?.aborted) break;
       const createdAt = claim.createdAt instanceof Date ? claim.createdAt : null;
       if (!createdAt || createdAt > cutoff) continue;
       summary.scanned += 1;
@@ -137,10 +151,16 @@ export async function recoverStalePurchaseOrderClaims({
       }
 
       try {
-        const txn = (await InventoryTransaction.findOne({
-          businessId: po.businessId,
-          purchaseOrderClaimId: claimId,
-        }).lean()) as unknown as TxnRow | null;
+        const txn = (await withRecoveryTimeout(
+          InventoryTransaction.findOne({
+            businessId: po.businessId,
+            purchaseOrderClaimId: claimId,
+          }),
+          { maxTimeMS }
+        ).lean()) as unknown as TxnRow | null;
+        // The read may have been the operation that crossed the deadline. Do not
+        // start a release/undo write after the signal has aborted.
+        if (signal?.aborted) break;
 
         const receipted = (po.receipts ?? []).some((receipt) =>
           (receipt.lines ?? []).some(
@@ -157,7 +177,9 @@ export async function recoverStalePurchaseOrderClaims({
             productId,
             quantity,
             claimId,
+            maxTimeMS,
           });
+          throwIfRecoveryAborted(signal);
           await recordAudit({
             businessId: po.businessId,
             userId: txn.userId,
@@ -187,7 +209,13 @@ export async function recoverStalePurchaseOrderClaims({
 
         if (!txn) {
           if (claim.phase === 'MOVED') {
-            await flagClaim(po._id, po.businessId, claimId, 'claim is MOVED but its stock-in does not exist');
+            await flagClaim(
+              po._id,
+              po.businessId,
+              claimId,
+              'claim is MOVED but its stock-in does not exist',
+              { signal, maxTimeMS }
+            );
             summary.flagged += 1;
             continue;
           }
@@ -197,7 +225,9 @@ export async function recoverStalePurchaseOrderClaims({
             productId,
             quantity,
             claimId,
+            maxTimeMS,
           });
+          throwIfRecoveryAborted(signal);
           await recordAudit({
             businessId: po.businessId,
             userId: undefined,
@@ -238,37 +268,47 @@ export async function recoverStalePurchaseOrderClaims({
             locationId: txn.locationId,
             quantity: txn.newQuantity,
           },
-          { $set: { quantity: txn.previousQuantity } }
+          { $set: { quantity: txn.previousQuantity } },
+          recoveryQueryOptions({ maxTimeMS })
         );
         if (undo.modifiedCount !== 1) {
           await flagClaim(
             po._id,
             po.businessId,
             claimId,
-            'inventory row moved after the abandoned stock-in; exact undo refused'
+            'inventory row moved after the abandoned stock-in; exact undo refused',
+            { signal, maxTimeMS }
           );
           summary.flagged += 1;
           continue;
         }
 
-        await InventoryTransaction.deleteOne({
-          _id: txn._id,
-          businessId: po.businessId,
-          purchaseOrderClaimId: claimId,
-        });
-        await AuditLog.deleteOne({
-          businessId: po.businessId,
-          action: AUDIT_ACTIONS.INVENTORY_STOCK_IN,
-          entityType: AUDIT_ENTITY_TYPES.INVENTORY_TRANSACTION,
-          entityId: String(txn._id),
-        });
+        await InventoryTransaction.deleteOne(
+          {
+            _id: txn._id,
+            businessId: po.businessId,
+            purchaseOrderClaimId: claimId,
+          },
+          recoveryQueryOptions({ maxTimeMS })
+        );
+        await AuditLog.deleteOne(
+          {
+            businessId: po.businessId,
+            action: AUDIT_ACTIONS.INVENTORY_STOCK_IN,
+            entityType: AUDIT_ENTITY_TYPES.INVENTORY_TRANSACTION,
+            entityId: String(txn._id),
+          },
+          recoveryQueryOptions({ maxTimeMS })
+        );
         await releaseClaim({
-            poId: po._id,
-            oidBiz: po.businessId,
-            productId,
+          poId: po._id,
+          oidBiz: po.businessId,
+          productId,
           quantity,
-            claimId,
+          claimId,
+          maxTimeMS,
         });
+        throwIfRecoveryAborted(signal);
         await recordAudit({
           businessId: po.businessId,
           userId: txn.userId,
@@ -296,6 +336,7 @@ export async function recoverStalePurchaseOrderClaims({
         });
         summary.undone += 1;
       } catch (err) {
+        if (signal?.aborted) break;
         summary.failed += 1;
         console.error(
           `[po-claim-recovery] claim ${String(claim._id)} on PO ${String(po._id)} failed: ${err instanceof Error ? err.message : 'unknown error'}`,

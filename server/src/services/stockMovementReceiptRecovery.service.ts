@@ -10,6 +10,10 @@ import {
   type MovementReceiptAssessment,
   type MovementReceiptRecord,
 } from './inventory.service.ts';
+import {
+  throwIfRecoveryAborted,
+  type RecoveryQueryOptions,
+} from './recoveryWatchdog.ts';
 
 export const MOVEMENT_RECEIPT_STALE_MS = 60_000;
 export const MOVEMENT_RECEIPT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -175,28 +179,32 @@ async function selectReceiptIds({
   olderThanMs,
   limit,
   businessId,
+  maxTimeMS,
 }: {
   now: Date;
   olderThanMs: number;
   limit: number;
   businessId?: string;
+  maxTimeMS?: number;
 }): Promise<ReceiptIdRow[]> {
   const batch = Math.max(0, limit);
   if (batch === 0) return [];
-  const unfinished = (await StockMovementOperation.find(
+  const unfinishedQuery = StockMovementOperation.find(
     staleUnfinishedFilter(now, olderThanMs, businessId),
   )
     .sort({ updatedAt: 1, _id: 1 })
     .limit(batch)
-    .select('_id')
-    .lean()) as unknown as ReceiptIdRow[];
+    .select('_id');
+  if (maxTimeMS !== undefined) unfinishedQuery.maxTimeMS(maxTimeMS);
+  const unfinished = (await unfinishedQuery.lean()) as unknown as ReceiptIdRow[];
   const attentionBudget = batch - unfinished.length;
   if (attentionBudget === 0) return unfinished;
-  const attention = (await StockMovementOperation.find(attentionFilter(businessId))
+  const attentionQuery = StockMovementOperation.find(attentionFilter(businessId))
     .sort({ updatedAt: 1, _id: 1 })
     .limit(attentionBudget)
-    .select('_id')
-    .lean()) as unknown as ReceiptIdRow[];
+    .select('_id');
+  if (maxTimeMS !== undefined) attentionQuery.maxTimeMS(maxTimeMS);
+  const attention = (await attentionQuery.lean()) as unknown as ReceiptIdRow[];
   return [...unfinished, ...attention];
 }
 
@@ -210,13 +218,16 @@ export async function recoverStaleMovementReceipts({
   now = new Date(),
   limit = 50,
   businessId,
+  signal,
+  maxTimeMS,
 }: {
   olderThanMs?: number;
   now?: Date;
   limit?: number;
   businessId?: string;
-} = {}): Promise<MovementReceiptRecoverySummary> {
-  const rows = await selectReceiptIds({ now, olderThanMs, limit, businessId });
+} & RecoveryQueryOptions = {}): Promise<MovementReceiptRecoverySummary> {
+  throwIfRecoveryAborted(signal);
+  const rows = await selectReceiptIds({ now, olderThanMs, limit, businessId, maxTimeMS });
   const summary: MovementReceiptRecoverySummary = {
     scanned: rows.length,
     completed: 0,
@@ -226,16 +237,20 @@ export async function recoverStaleMovementReceipts({
   };
 
   for (const row of rows) {
+    if (signal?.aborted) break;
     try {
-      const assessment = await assessMovementReceiptById(row._id);
+      const assessment = await assessMovementReceiptById(row._id, { signal, maxTimeMS });
       if (!assessment) continue;
+      if (signal?.aborted) break;
       if (assessment.action === 'blocked') {
         summary.blocked += 1;
         continue;
       }
-      const result = await recoverMovementReceiptById(row._id);
+      const result = await recoverMovementReceiptById(row._id, { signal, maxTimeMS });
       if (!result) continue;
       if (result.action === 'completed') {
+        // Do not start an audit after the step has already crossed its deadline.
+        throwIfRecoveryAborted(signal);
         await auditRecovery(assessment.receipt, result);
         summary.completed += 1;
       } else if (result.action === 'flagged') {
@@ -244,6 +259,7 @@ export async function recoverStaleMovementReceipts({
       // `noop` means the row changed or was already complete between the
       // assessment and the recovery. It is not a completion of this pass.
     } catch (err) {
+      if (signal?.aborted) break;
       summary.failed += 1;
       console.error(
         `[movement-receipt-recovery] ${String(row._id)} could not be reconciled: ${

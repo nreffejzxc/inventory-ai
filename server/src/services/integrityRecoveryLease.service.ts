@@ -5,13 +5,30 @@ import IntegrityRecoveryLease from '../models/integrityRecoveryLease.model.ts';
 export const INTEGRITY_RECOVERY_LEASE_ID = 'integrity-recovery';
 export const DEFAULT_INTEGRITY_RECOVERY_LEASE_MS = 10 * 60_000;
 
+export type IntegrityRecoveryLeaseQueryOptions = {
+  /** Server-side cap so a lease query cannot outlive the pass deadline. */
+  maxTimeMS?: number;
+  /** Lets an aborted pass stop a lease query that has not reached the server yet. */
+  signal?: AbortSignal;
+};
+
+function leaseQueryOptions({
+  maxTimeMS,
+  signal,
+}: IntegrityRecoveryLeaseQueryOptions = {}): IntegrityRecoveryLeaseQueryOptions {
+  return {
+    ...(maxTimeMS !== undefined ? { maxTimeMS } : {}),
+    ...(signal ? { signal } : {}),
+  };
+}
+
 export type IntegrityRecoveryLeaseHandle = {
   owner: string;
   token: string;
   acquiredAt: Date;
   expiresAt: Date;
-  renew: (ttlMs?: number) => Promise<boolean>;
-  release: () => Promise<boolean>;
+  renew: (ttlMs?: number, options?: IntegrityRecoveryLeaseQueryOptions) => Promise<boolean>;
+  release: (options?: IntegrityRecoveryLeaseQueryOptions) => Promise<boolean>;
 };
 
 function leaseExpiry(now: Date, ttlMs: number): Date {
@@ -35,11 +52,15 @@ export async function acquireIntegrityRecoveryLease({
   ttlMs = DEFAULT_INTEGRITY_RECOVERY_LEASE_MS,
   now = new Date(),
   token = randomUUID(),
+  maxTimeMS,
+  signal,
 }: {
   owner: string;
   ttlMs?: number;
   now?: Date;
   token?: string;
+  maxTimeMS?: number;
+  signal?: AbortSignal;
 }): Promise<IntegrityRecoveryLeaseHandle | null> {
   const expiresAt = leaseExpiry(now, ttlMs);
   let document;
@@ -52,7 +73,12 @@ export async function acquireIntegrityRecoveryLease({
       {
         $set: { owner, token, acquiredAt: now, expiresAt },
       },
-      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
+      {
+        upsert: true,
+        returnDocument: 'after',
+        setDefaultsOnInsert: true,
+        ...leaseQueryOptions({ maxTimeMS, signal }),
+      }
     ).lean();
   } catch (err) {
     if (isDuplicateKey(err)) return null;
@@ -65,11 +91,12 @@ export async function acquireIntegrityRecoveryLease({
     token,
     acquiredAt: now,
     expiresAt,
-    async renew(ttl) {
+    async renew(ttl, options) {
       const refreshed = leaseExpiry(new Date(), ttl ?? ttlMs);
       const result = await IntegrityRecoveryLease.updateOne(
         { _id: INTEGRITY_RECOVERY_LEASE_ID, token },
-        { $set: { expiresAt: refreshed } }
+        { $set: { expiresAt: refreshed } },
+        leaseQueryOptions(options) as Parameters<typeof IntegrityRecoveryLease.updateOne>[2]
       );
       if (result.modifiedCount === 1) {
         handle.expiresAt = refreshed;
@@ -77,13 +104,16 @@ export async function acquireIntegrityRecoveryLease({
       }
       return false;
     },
-    async release() {
+    async release(options) {
       // Owner-scoped: a stale process that wakes up after a takeover cannot
       // release the new owner's lease.
-      const result = await IntegrityRecoveryLease.deleteOne({
-        _id: INTEGRITY_RECOVERY_LEASE_ID,
-        token,
-      });
+      const result = await IntegrityRecoveryLease.deleteOne(
+        {
+          _id: INTEGRITY_RECOVERY_LEASE_ID,
+          token,
+        },
+        leaseQueryOptions(options) as Parameters<typeof IntegrityRecoveryLease.deleteOne>[1]
+      );
       return result.deletedCount === 1;
     },
   };

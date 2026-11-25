@@ -187,6 +187,9 @@ dbSuite('Movement receipt recovery — exact proof, dry run and retention', dbOk
     const summary = await recoverStaleMovementReceipts({
       businessId: business.businessId,
       limit: 2,
+      // Exercise the real Mongo deadline path, not only the fake-query helper.
+      maxTimeMS: 5_000,
+      signal: new AbortController().signal,
     });
 
     assert.equal(summary.scanned, 2);
