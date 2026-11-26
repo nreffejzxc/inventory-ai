@@ -41,7 +41,7 @@ documents.
 | [17-web-search-and-fetch.md](guides/17-web-search-and-fetch.md) | Enabling or disabling OpenRouter web search and web fetch independently, and proving the setting |
 | [18-ai-assistant-limits.md](guides/18-ai-assistant-limits.md) | Every AI limit, timeout, safeguard, and the verified production values |
 | [19-ai-assistant-error-codes.md](guides/19-ai-assistant-error-codes.md) | Every AI error code and the exact Android sentence shown for it |
-| [20-local-mongodb-with-docker.md](guides/20-local-mongodb-with-docker.md) | Optional local MongoDB 7 container for database tests and the browser E2E |
+| [20-local-mongodb-with-docker.md](guides/20-local-mongodb-with-docker.md) | Optional local MongoDB 7 container, plus the restart-safe native test instance on 27018 |
 
 The numbered filenames are stable links. Guides 3 and 14 were consolidated into Guide 2, Guides 9–13 and
 Guide 6; no rule, command or safety procedure was removed.
@@ -58,6 +58,10 @@ Guide 6; no rule, command or safety procedure was removed.
 | [`SOURCE_PROTECTION.md`](SOURCE_PROTECTION.md) | What protects the source, what does not, and the public-window caveat |
 | [`ACCOUNT_MIGRATION_RUNBOOK.md`](ACCOUNT_MIGRATION_RUNBOOK.md) | The current owner and repository, the paused migration decision, provider anchors, read-only checks and approval gates |
 | [`FIREBASE_CREDENTIAL_RUNBOOK.md`](FIREBASE_CREDENTIAL_RUNBOOK.md) | The Firebase Admin credential: where it comes from, how it is stored, verified and rotated |
+| [`BREVO_MAIL_OPERATIONS.md`](BREVO_MAIL_OPERATIONS.md) | Brevo API authentication, active-sender and credit checks, authorized-IP behavior, the exact post-IP-change verification procedure and key rotation |
+| [`AUDIT_ALERTS.md`](AUDIT_ALERTS.md) | Audit-alert routing, durable notification state and delivery ledger, acceptance-versus-confirmation semantics, bounded retries and the controlled test |
+| [`AUDIT_OUTBOX_RUNBOOK.md`](AUDIT_OUTBOX_RUNBOOK.md) | The FAILED audit-outbox severity table, ownership, triage, recovery and no-delete policy |
+| [`RECOVERY_FENCE_RUNBOOK.md`](RECOVERY_FENCE_RUNBOOK.md) | How to recognize a retained recovery lease, read its drain/expiry fields, and wait for a safe takeover |
 | [`DESIGN_SYSTEM.md`](DESIGN_SYSTEM.md) | The mobile visual language: tokens, type, primitives, accessibility rules |
 | [`DEVELOPING_ON_A_PHYSICAL_DEVICE.md`](DEVELOPING_ON_A_PHYSICAL_DEVICE.md) | The deep phone reference: verified commands, log reading, failure → fix |
 | [`INVENTORY_INTEGRITY.md`](INVENTORY_INTEGRITY.md) | The read-only orphan STOCK_IN / unreceipted-PO audit, its scheduled baseline/history monitor, its exit codes and what to do with a finding |
@@ -66,7 +70,18 @@ Guide 6; no rule, command or safety procedure was removed.
 | [`AUDIT_DEDUPLICATION_DESIGN_2026-11-23.md`](AUDIT_DEDUPLICATION_DESIGN_2026-11-23.md) | The replayable-audit inventory (import, movements, transfers, PO receive, product/reference mutations, recovery jobs), the shared `recordAuditOnce`/unique-key design, key rules, adoption order, the three wired durable outboxes and the DELIVERED/FAILED retention policy |
 | [`AUDIT_DURABILITY_FOLLOWUPS_2026-11-23.md`](AUDIT_DURABILITY_FOLLOWUPS_2026-11-23.md) | Eighteen ranked follow-ups after the PO/movement outbox and outbox-retention work: production index/TTL rollout, alerting, real process-kill proof, teardown coverage, FAILED escalation and related ideas; recommendations only |
 | [`PRODUCT_CURRENCY.md`](PRODUCT_CURRENCY.md) | The ISO 4217 contract, read-only legacy audit, human-approved evidence file, idempotent bulk resolution, dated ECB rate cache, maximum-age refusal and conversion monitoring |
+| [`AUDIT_RECOVERY_REVIEW_2026-11-25.md`](AUDIT_RECOVERY_REVIEW_2026-11-25.md) | The audit-recovery code review and architecture evaluation: the removed ledger index, the bounded audit insert, the delivery deadline, the PO undo race and the repair-scan resolution |
+| [`AUDIT_RECOVERY_NEXT_2026-11-25.md`](AUDIT_RECOVERY_NEXT_2026-11-25.md) | Twelve ranked audit-recovery and operations follow-ups after the direct-ledger repair scan and development index verification; recommendations only |
+| [`AUDIT_RECOVERY_FOLLOWUPS_2026-11-25.md`](AUDIT_RECOVERY_FOLLOWUPS_2026-11-25.md) | The current assessment of LR-03, LR-04, the unkeyed-audit race, the missing 20-row deadline and process-local counters: evidence, risk, proposed verification and priorities; planning only |
+| [`AUDIT_RECOVERY_PO_NEXT_2026-11-25.md`](AUDIT_RECOVERY_PO_NEXT_2026-11-25.md) | The fenced-reaper and 107-order fixture review: fixture-aware audit and reviewed cleanup implemented (§27LP), plus the remaining ranked observability, budget and purchase-order items |
 | [`MONITORING.md`](MONITORING.md) | The operator's health endpoints, response pulse, AI turn records, alert rules and incident procedure |
+| [`SECURITY_ALERTS_PLAN_2026-11-24.md`](SECURITY_ALERTS_PLAN_2026-11-24.md) | Implementation-ready platform-security evaluator: bounded query, thresholds, recipients, separate state/timer, test matrix, rollout and rollback gates |
+| [`SECURITY_ALERTS_PLAN_REVIEW_2026-11-25.md`](SECURITY_ALERTS_PLAN_REVIEW_2026-11-25.md) | The review of the platform-security alert plan: findings, corrections and activation conditions |
+| [`BREVO_CREDIT_CHECK_SCHEDULE_2026-11-24.md`](BREVO_CREDIT_CHECK_SCHEDULE_2026-11-24.md) | Prepared daily read-only Brevo credit check, exact unregistered activation step and operating limits |
+| [`MONITORING_ALERT_FOLLOWUPS_2026-11-24.md`](MONITORING_ALERT_FOLLOWUPS_2026-11-24.md) | Ranked monitoring/alerting follow-ups, including new ideas drawn from this project's incidents and release history |
+| [`FOLLOWUP_ROADMAP_2026-11-25.md`](FOLLOWUP_ROADMAP_2026-11-25.md) | Additional ranked improvements beyond the monitoring list: recovery watchdog, alert-ledger retention, Brevo webhook, email authentication, disposable test harness, health cache headers and more |
+| [`PROJECT_HISTORY_FOLLOWUPS_2026-11-25.md`](PROJECT_HISTORY_FOLLOWUPS_2026-11-25.md) | Ranked project-history follow-ups: currency-safe PO totals, decimal money, bounded search, query deadlines and the remaining correctness/performance items |
+| [`PROJECT_IMPROVEMENT_RANKING_2026-11-23.md`](PROJECT_IMPROVEMENT_RANKING_2026-11-23.md) | The ranked project improvement list produced from the 2026-11-23 review |
 | [`INVENTORY_AI_IMPROVEMENT_ASSESSMENT.md`](INVENTORY_AI_IMPROVEMENT_ASSESSMENT.md) | The whole-product ranked improvement assessment: current strengths, risk register, next-work order and the new gaps beyond the existing roadmaps |
 | [`AI_ASSISTANT_AUDIT_2026-11-20.md`](AI_ASSISTANT_AUDIT_2026-11-20.md) | The assistant audit record: every read-only tool, the feature matrix, the defects fixed, the bounded run-out feature with its corrective re-ask and no-tool/second-miss regressions, the six-paraphrase live selection result, the exact-name/finalizer follow-up and selected-versus-used metrics, remaining boundaries and manual checks |
 | [`PLATFORM_CLOUDFLARE_ACCESS_IMPLEMENTATION_PLAN.md`](PLATFORM_CLOUDFLARE_ACCESS_IMPLEMENTATION_PLAN.md) | The conditional Cloudflare Access migration plan: domain, origin JWT, WebAuthn migration, cutover, rollback and acceptance tests; free-tier/domain gate only, planning only |
@@ -130,10 +145,25 @@ Reference documents are consulted rather than read once, so they are reviewed on
 | [`SOURCE_PROTECTION.md`](SOURCE_PROTECTION.md) | 90 days | 2026-11-07 |
 | [`ACCOUNT_MIGRATION_RUNBOOK.md`](ACCOUNT_MIGRATION_RUNBOOK.md) | 90 days | 2026-11-11 |
 | [`FIREBASE_CREDENTIAL_RUNBOOK.md`](FIREBASE_CREDENTIAL_RUNBOOK.md) | 90 days | 2026-11-07 |
+| [`BREVO_MAIL_OPERATIONS.md`](BREVO_MAIL_OPERATIONS.md) | 90 days | 2026-11-24 |
+| [`AUDIT_ALERTS.md`](AUDIT_ALERTS.md) | 90 days | 2026-11-24 |
+| [`AUDIT_OUTBOX_RUNBOOK.md`](AUDIT_OUTBOX_RUNBOOK.md) | 90 days | 2026-11-24 |
+| [`RECOVERY_FENCE_RUNBOOK.md`](RECOVERY_FENCE_RUNBOOK.md) | 90 days | 2026-11-25 |
+| [`AUDIT_RECOVERY_REVIEW_2026-11-25.md`](AUDIT_RECOVERY_REVIEW_2026-11-25.md) | 90 days | 2026-11-25 |
+| [`AUDIT_RECOVERY_NEXT_2026-11-25.md`](AUDIT_RECOVERY_NEXT_2026-11-25.md) | 90 days | 2026-11-25 |
+| [`AUDIT_RECOVERY_FOLLOWUPS_2026-11-25.md`](AUDIT_RECOVERY_FOLLOWUPS_2026-11-25.md) | 90 days | 2026-11-25 |
+| [`AUDIT_RECOVERY_PO_NEXT_2026-11-25.md`](AUDIT_RECOVERY_PO_NEXT_2026-11-25.md) | 90 days | 2026-11-25 |
 | [`DESIGN_SYSTEM.md`](DESIGN_SYSTEM.md) | 90 days | 2026-11-07 |
 | [`DEVELOPING_ON_A_PHYSICAL_DEVICE.md`](DEVELOPING_ON_A_PHYSICAL_DEVICE.md) | 90 days | 2026-11-07 |
 | [`INVENTORY_INTEGRITY.md`](INVENTORY_INTEGRITY.md) | 90 days | 2026-11-15 |
-| [`MONITORING.md`](MONITORING.md) | 90 days | 2026-11-19 |
+| [`PROJECT_HISTORY_FOLLOWUPS_2026-11-25.md`](PROJECT_HISTORY_FOLLOWUPS_2026-11-25.md) | 90 days | 2026-11-25 |
+| [`PROJECT_IMPROVEMENT_RANKING_2026-11-23.md`](PROJECT_IMPROVEMENT_RANKING_2026-11-23.md) | 90 days | 2026-11-23 |
+| [`MONITORING.md`](MONITORING.md) | 90 days | 2026-11-25 |
+| [`SECURITY_ALERTS_PLAN_2026-11-24.md`](SECURITY_ALERTS_PLAN_2026-11-24.md) | 90 days | 2026-11-25 |
+| [`SECURITY_ALERTS_PLAN_REVIEW_2026-11-25.md`](SECURITY_ALERTS_PLAN_REVIEW_2026-11-25.md) | 90 days | 2026-11-25 |
+| [`BREVO_CREDIT_CHECK_SCHEDULE_2026-11-24.md`](BREVO_CREDIT_CHECK_SCHEDULE_2026-11-24.md) | 90 days | 2026-11-24 |
+| [`MONITORING_ALERT_FOLLOWUPS_2026-11-24.md`](MONITORING_ALERT_FOLLOWUPS_2026-11-24.md) | 90 days | 2026-11-24 |
+| [`FOLLOWUP_ROADMAP_2026-11-25.md`](FOLLOWUP_ROADMAP_2026-11-25.md) | 90 days | 2026-11-25 |
 | [`platform-console/README.md`](platform-console/README.md) | 90 days | 2026-11-19 |
 | [`00 — User guide`](platform-console/00-user-guide.md) | 90 days | 2026-11-19 |
 | [`01 — Status and accounts`](platform-console/01-status-and-accounts.md) | 90 days | 2026-11-19 |
@@ -192,6 +222,7 @@ date they were written. **Read them for an audit, not for orientation.**
 | Document | Records |
 | --- | --- |
 | [`DEVELOPMENT_ROADMAP.md`](DEVELOPMENT_ROADMAP.md) | Every increment, in order, with its evidence — over 20,000 lines. Find a record by number; `CLAUDE.md` indexes all of them by title |
+| [`MONITORING_COMPLETION_AUDIT_2026-11-24.md`](MONITORING_COMPLETION_AUDIT_2026-11-24.md) | The monitoring completeness audit: live production/probe/Brevo/database evidence, the seven-index readiness gap, the read-only `check:monitoring` command, the remaining account-level and delivery gaps, and the owner decisions/actions |
 | [`PHASE_HISTORY.md`](PHASE_HISTORY.md) | One line per phase, with the roadmap record it points to |
 | [`TS-MIGRATION-MANIFEST.md`](TS-MIGRATION-MANIFEST.md) | The completed TypeScript migration and the one module left in JavaScript |
 | [`AI_LANGUAGE_REVIEW_14_2026-11-06.md`](AI_LANGUAGE_REVIEW_14_2026-11-06.md) | The dated native-speaker review sheet for 14 assistant answers; scores stay blank until a reviewer fills them |

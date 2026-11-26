@@ -18,8 +18,11 @@ import IdempotencyRecord from './idempotencyRecord.model.ts';
 import StockTransferOperation from './stockTransferOperation.model.ts';
 import StockMovementOperation from './stockMovementOperation.model.ts';
 import IntegrityRecoveryLease from './integrityRecoveryLease.model.ts';
+import RecoveryFence from './recoveryFence.model.ts';
 import AuditFailure from './auditFailure.model.ts';
 import AuditOutbox from './auditOutbox.model.ts';
+import AuditAlertState from './auditAlertState.model.ts';
+import AuditAlertDelivery from './auditAlertDelivery.model.ts';
 import AIConversation from './aiConversation.model.ts';
 import AIMessage from './aiMessage.model.ts';
 import AiTurnMetric from './aiTurnMetric.model.ts';
@@ -54,8 +57,11 @@ export {
   StockTransferOperation,
   StockMovementOperation,
   IntegrityRecoveryLease,
+  RecoveryFence,
   AuditFailure,
   AuditOutbox,
+  AuditAlertState,
+  AuditAlertDelivery,
   AIConversation,
   AIMessage,
   AiTurnMetric,
@@ -92,8 +98,11 @@ export const models = [
   StockTransferOperation,
   StockMovementOperation,
   IntegrityRecoveryLease,
+  RecoveryFence,
   AuditFailure,
   AuditOutbox,
+  AuditAlertState,
+  AuditAlertDelivery,
   AIConversation,
   AIMessage,
   AiTurnMetric,

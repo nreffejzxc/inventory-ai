@@ -65,7 +65,8 @@ npm run audit:integrity   # read-only orphan STOCK_IN / unreceipted PO report
 ```
 
 Database-backed suites need `MONGODB_URI`. They run against `inventoryai_test_db` only; the runner
-refuses any other database.
+refuses any other database. Without Docker, `npm run test:mongo:start` starts a persistent local
+MongoDB 7 instance on `127.0.0.1:27018` (see [Guide 20](docs/guides/20-local-mongodb-with-docker.md)).
 
 ### Production configuration (Render)
 
@@ -75,6 +76,14 @@ the deploy is correct behaviour, not a broken connection.
 
 Values live in the Render dashboard and the EAS dashboard; the repository holds the **names**
 (`server/.env.example`). A missing variable in the repo is not evidence it is unset.
+
+**Deployment index preflight.** The repository ships `npm run predeploy:indexes` (run from
+`server/`) for Render's **Pre-Deploy Command**. It invokes
+`migrate:required-indexes -- --with-production`, never accepts `--apply`, and is strictly read-only.
+Exit **0** means all nine required indexes are present with their exact definitions; exit **1**
+blocks the release because one is missing, wrong-shaped or failed verification; exit **2** blocks it
+because the indexes could not be checked. Setting the Render dashboard command is an external
+deployment action, not a repository change. Details: [Guide 6](docs/guides/6-scripts-and-commands.md).
 
 | Variable | Requirement |
 | --- | --- |
@@ -89,6 +98,7 @@ Values live in the Render dashboard and the EAS dashboard; the repository holds 
 | `AI_REASONING_FREE_MODELS` (**enable** / **disable**) | independent reasoning switch for every model id ending in `:free`; defaults to `disable` and never inherits `AI_REASONING_PAID_MODELS` — see Guide 16 |
 | `AI_WEB_SEARCH`, `AI_WEB_FETCH` (**enable** / **disable**) | independent OpenRouter web tools; both default to disabled and can add provider charges — see Guide 17 |
 | `MAIL_PROVIDER`, `MAIL_FROM`, `BREVO_API_KEY`, `PASSWORD_RESET_URL` | optional; missing mail config disables recovery (503); `PASSWORD_RESET_URL` is only for the emailed-link path |
+| `AUDIT_ALERT_OWNER_EMAIL`, `AUDIT_ALERT_BACKUP_1_EMAIL`, `AUDIT_ALERT_BACKUP_2_EMAIL` (+ optional `AUDIT_ALERT_ENABLED`, `AUDIT_ALERT_MIN_SEVERITY`, `AUDIT_ALERT_REPEAT_MS`) | optional recipients for audit-outbox P1/P2/P3 and recovery mail; no recipient is hardcoded. A failed transport retries at 5, 10, 20, 40, 60 and 60 minutes before the repeat window, and a partial failure retries only the addresses that did not accept. Notification state and the recipient ledger are durable in MongoDB. A missing or malformed address is named by variable in the boot log and skipped, leaving alerts in the `[audit-health]` log. Delivery needs the mail variables above |
 | `AUTH_*_RATE_LIMIT_*` (36 variables, 18 pairs) | optional; the documented defaults are the production values |
 | `TRUST_PROXY` | **effectively required** — set `1` |
 | `CORS_ORIGINS`, `JSON_BODY_LIMIT`, `SHUTDOWN_TIMEOUT_MS`, `LOG_REQUESTS` | optional; defaults are the production values |

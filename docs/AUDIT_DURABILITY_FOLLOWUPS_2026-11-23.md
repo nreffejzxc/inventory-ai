@@ -5,7 +5,9 @@
 include the `audit_outbox` TTL and both repair indexes in the readiness gate and
 `migrate:required-indexes` (§27LI); the bounded health snapshot and child-process crash harness also
 shipped in §27LI. The schema-derived tenant-teardown guard and a read-only FAILED triage shipped in
-§27LJ; named escalation ownership remains open. Ranks 6–18 remain unimplemented.
+§27LJ; named escalation ownership and a 60-minute page threshold are now defined in
+[`AUDIT_OUTBOX_RUNBOOK.md`](AUDIT_OUTBOX_RUNBOOK.md). Rank 6 and the ownership part of rank 5 are
+implemented locally as of 2026-11-23. Ranks 7–18 remain unimplemented.
 **Context:** The durable audit outbox now covers Product Import, keyed stock movement completion and
 PO receive. `DELIVERED` rows have a 30-day TTL; abandoned `FAILED` rows are retained and retried.
 The implementation and verification are recorded in §27LF of
@@ -22,8 +24,11 @@ four-boundary child-process harness proving one audit and one `DELIVERED` outbox
 The development database reports all six indexes `READY`; an explicit development `--apply` changed
 nothing. The schema-derived guard found and added `stock_movement_operations` and
 `idempotency_records` (coverage 3/3, DEMO-2 8/8), and the read-only FAILED triage passed 6/6 while
-reporting 0 FAILED rows in development. No production database was inspected and no deployment was
-made.
+reporting 0 FAILED rows in development. Rank 6 was then implemented locally: embedded audit intents
+cover product/reference/PO mutations and PO claim recovery, the recovery scheduler replays them, and
+the focused coverage passed 3/3 (including crash replay and concurrent recovery). The runbook test
+passed 3/3 and the final full server suite passed 3,423 tests across 555 suites. No production
+database was inspected and no deployment was made.
 
 ## Ranking summary
 
@@ -33,8 +38,8 @@ made.
 | 2 | Outbox and repair-lag alerting — **done locally (§27LI)** | High | S–M | A `FAILED` row is currently visible only to someone reading logs or the collection. |
 | 3 | Real crash-injection proof at every producer boundary — **done locally (§27LI)** | High | M | The tests simulate the crash window; process death is the behaviour that actually matters. |
 | 4 | Schema-derived tenant-teardown coverage guard | High | S | `product_imports` was found missing; the next new `businessId` collection will repeat it. |
-| 5 | Automated `FAILED` triage and escalation | High | M | Indefinite retry is safe for evidence, but without an owner a permanently broken row is invisible. |
-| 6 | Outbox the remaining durable finalizers | High | L | PO create/update/issue/cancel, product/reference edits and claim recovery still have missing-audit windows. |
+| 5 | Automated `FAILED` triage and escalation — **ownership/thresholds done locally (2026-11-23)** | High | M | Indefinite retry is safe for evidence, but without an owner a permanently broken row is invisible. |
+| 6 | Outbox the remaining durable finalizers — **done locally (2026-11-23)** | High | L | PO create/update/issue/cancel, product/reference edits and claim recovery now write a durable intent in the same mutation and replay it exactly once. |
 | 7 | Audit chain or tamper-evident sealing | Medium–High | L | Presence is now stronger; integrity of the stored trail against edits/deletes is not. |
 | 8 | Unified retention policy for receipts and diagnostics | Medium–High | M | TTLs are currently per-collection and easy to miss; restore size and privacy depend on them. |
 | 9 | Versioned outbox event contract | Medium | S–M | The outbox stores free-form metadata; a later shape change can make old rows ambiguous. |
@@ -120,7 +125,7 @@ multiply.
 **Effort:** S. The plan and model barrel already exist; the main decision is the platform-only
 allowlist for genuinely non-tenant rows.
 
-### 5. Automated `FAILED` triage and escalation — **read-only triage done locally (§27LJ); named escalation remains**
+### 5. Automated `FAILED` triage and escalation — **read-only triage and ownership done locally (§27LJ, 2026-11-23)**
 
 **What:** Define an operator runbook and a bounded triage query for rows whose `FAILED` age or
 attempts exceed a threshold: inspect only `lastError` (a class, not an upstream message), fix the
@@ -138,7 +143,7 @@ deleting the row, which destroys the only durable evidence of the gap.
 **Effort:** M. The age index and status model exist; the work is ownership, thresholds and a safe
 operator surface.
 
-### 6. Outbox the remaining durable finalizers
+### 6. Outbox the remaining durable finalizers — **done locally (2026-11-23)**
 
 **What:** Bring PO create/update/issue/cancel, product/reference mutations and the remaining
 recovery paths onto the same outbox once each has a durable revision or event id. Do not key a

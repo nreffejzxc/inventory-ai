@@ -59,6 +59,9 @@ npm run lint             # silent when clean
 npm run test:unit        # fast, no database
 npm test                 # everything, including database tests
 npm run test:db          # database tests only
+npm run test:mongo:start # persistent local test MongoDB on 127.0.0.1:27018
+npm run test:mongo:status
+npm run test:mongo:stop  # keeps the test data
 npm run test:webauthn-e2e # real browser + MongoDB; TOTP/WebAuthn proof
 npm run check:extensions # half-finished file rename
 npm run check:specifiers # import pointing at nothing
@@ -97,9 +100,10 @@ npm run recover:integrity                              # one exact recovery pass
 npm run recover:movement-receipts                       # DRY RUN: abandoned receipts + completed-retention report
 npm run triage:integrity                               # read-only: attention journals + movement receipts + quarantine rows
 npm run triage:audit-outbox                            # read-only: FAILED audit-outbox rows crossing age/attempt thresholds
-npm run migrate:required-indexes                       # read-only preflight for the six required indexes
+npm run migrate:required-indexes                       # read-only preflight for the nine required indexes
+npm run predeploy:indexes                              # read-only production deployment gate for those indexes
 npm run migrate:transfer-ledger-index                  # read-only preflight for the unique ledger guard
-npm run test:audit-crash                               # child-process crash injection at four producer boundaries
+npm run test:audit-crash                               # child-process crash injection at four producer and four direct-ledger boundaries
 npm run ops:integrity -- --command=audit:failures      # scheduler-facing wrapper: lock, history, optional alert
 ```
 
@@ -121,18 +125,30 @@ dry run that found work, remaining attention or a failure, and **2** when it cou
 Its batch reserves stale unfinished receipts before attention rows, so a large old attention backlog
 cannot delay newer unfinished receipts; an apply that flags a row also exits **1**.
 
-`migrate:required-indexes` is the rollout for all six indexes readiness checks: the
-transfer-operation/location index, the DRAFT `(businessId, requestKey)` index and the audit
-`(businessId, dedupeKey)` index, plus the 30-day partial `DELIVERED` outbox TTL and the movement and
-PO receive audit-repair indexes. It is read-only until `--apply`. An apply refuses a unique target
+`migrate:required-indexes` is the rollout for all nine indexes readiness checks: the
+transfer-operation/location index, the DRAFT `(businessId, requestKey)` index, the audit
+`(businessId, dedupeKey)` index, the outbox `(businessId, dedupeKey)` index and the alert delivery
+`(eventKey, recipientKey)` index, plus the 30-day partial `DELIVERED` outbox TTL and the movement,
+PO receive and direct-ledger audit-repair indexes. It is
+read-only until `--apply`. An apply refuses a unique target
 with duplicate key groups before creating anything, uses targeted `createIndex`, never deletes
 documents and never calls `syncIndexes()`. Production apply additionally needs
 `REQUIRED_INDEXES_CONFIRM=ENSURE-REQUIRED-INDEXES`.
 
-`test:audit-crash` starts one child process per producer boundary, lets it commit durable state and
-exit **86** before the normal hand-off, then runs the real repair/delivery path in the parent. It
-refuses any database other than `inventoryai_test_db`; each case must leave exactly one audit and
-one `DELIVERED` outbox row.
+`predeploy:indexes` is the read-only release gate for those nine indexes. It always runs
+`migrate:required-indexes -- --with-production`, refuses any forwarded argument (so `--apply` can
+never reach it), and exits **0** when the production definitions are ready, **1** when any index is
+missing, wrong-shaped or failed verification, and **2** when the check could not run. No index is
+created, modified or dropped.
+Use it as Render's **Pre-Deploy Command** (root directory `server/`).
+
+`test:audit-crash` starts one child process per boundary, lets it commit durable state and exit
+**86**, then runs the real repair/delivery path in the parent. Four cases cover the producer
+hand-offs (each must leave exactly one audit and one `DELIVERED` outbox row) and four cover the
+direct-ledger path: before the ledger insert (nothing to recover), after the insert (repair inserts
+the missing audit), before confirmation (repair confirms the existing audit) and after confirmation
+(repair leaves it alone). Every recoverable direct case must leave exactly one keyed audit and a
+confirmed ledger marker. It refuses any database other than `inventoryai_test_db`.
 
 `migrate:transfer-ledger-index` remains the specialized transfer migration: it refuses ambiguous
 duplicates and quarantines exact copies before deleting them. Production apply additionally needs
@@ -141,7 +157,7 @@ commands as a child, preserves its `0/1/2` meaning, prevents duplicate runs with
 and with `--notify` maintains one GitHub issue per command. A failed GitHub create, comment or close
 is stored as an undelivered alert and retried by the next `--notify` run. The daily Windows task is
 registered by `scripts/register-integrity-ops-scheduler.ps1`; see [`MONITORING.md`](../MONITORING.md).
-`/api/health/ready` returns `503` when any of the six exact required indexes is missing or wrong;
+`/api/health/ready` returns `503` when any of the nine exact required indexes is missing or wrong;
 it checks `listIndexes` and never repairs an index.
 
 ### Label barcode — does it decode?
@@ -554,9 +570,10 @@ when the gate itself cannot be read, rather than treating that as deferred, and 
 dependency. Start it by hand with `gh workflow run typescript-7-watch.yml`; the exact issue title and
 the #32 ledger live in the workflow.
 
-The **production health watch** is primarily UptimeRobot's two five-minute probes, outside Render and
-this laptop. It probes `/api/health/ready` and `/api/health`; two consecutive failures open one GitHub
-issue when the GitHub fallback is dispatched, and recovery closes it. The same check can be run by hand:
+The **production health watch** is primarily UptimeRobot's three five-minute probes, outside Render
+and this laptop. They cover `/api/health/ready`, the `/api/health` database keyword and
+`/api/health/integrity` freshness; two consecutive failures open one GitHub issue when the GitHub
+fallback is dispatched, and recovery closes it. The same check can be run by hand:
 
 ```bash
 cd C:/Users/jeffe/inventory-ai
@@ -564,8 +581,10 @@ node scripts/check-production-health.mjs --attempts=2 --delay-ms=20000
 gh workflow run production-health-watch-v2.yml
 ```
 
-`/api/health/ready` answers 200 only when the database is reachable now **and** all six required indexes (three unique guards, the outbox TTL and two repair indexes) are ready; `/api/health` must also say
-`status: ok` and `db: connected`. The counters remain per process (reset on restart), public, and free
+`/api/health/ready` answers 200 only when the database is reachable now **and** all nine required
+indexes (five unique guards, the outbox TTL and three repair indexes) are ready; `/api/health` must
+also say `status: ok` and `db: connected`. The `check:monitoring` command below reports the same
+index readiness and the durable alert/outbox state in one read-only pass. The counters remain per process (reset on restart), public, and free
 of names, paths, users or messages. GitHub can delay scheduled runs, so this is detection rather than a
 five-minute SLA. GitHub has not emitted a scheduled run for v2 as of 2026-11-11, so dispatch
 `production-health-watch-v2.yml` by hand with the command above; it uses the same probe and alert
@@ -580,6 +599,18 @@ cd C:/Users/jeffe/inventory-ai
 node scripts/verify-production-deploy.mjs --sha="$(git rev-parse HEAD)"
 gh workflow run verify-production-deploy.yml -f sha="$(git rev-parse HEAD)"
 ```
+
+One read-only pass reports the public posture **and** the durable alert/outbox/5xx/AI/platform
+signals and all nine required indexes:
+
+```bash
+cd C:/Users/jeffe/inventory-ai/server
+npm run check:monitoring -- --with-db --with-production --brevo
+```
+
+It exits **0** clean, **1** when something needs attention and **2** when a check could not run. It
+never sends mail, writes a row or creates an index, and it prints no address or secret. Add
+`--expected-sha=<sha>` to make a stale deployment a finding.
 
 The `verify-production-deploy.yml` workflow also runs on every `server/`-scoped push to `main`
 (Render's auto-deploy scope). It exits non-zero on a SHA mismatch, a readiness/liveness failure or the
@@ -602,8 +633,12 @@ the trigger. See [`INVENTORY_INTEGRITY.md`](../INVENTORY_INTEGRITY.md) and
 |---|---|---|
 | `npm start` / `npm run dev` | backend on 4000 / restarting on edits | ✅ |
 | `npm run typecheck`, `lint`, `test:unit`, `test:db`, `test` | checks and tests | ✅ |
+| `test:mongo:start`, `test:mongo:status`, `test:mongo:stop`, `test:mongo:restart` | persistent local test MongoDB on 27018; data under `server/.local/mongodb-test` | ✅ test database only; stop keeps data |
 | `npm run test:webauthn-e2e` | real-browser TOTP/WebAuthn proof; needs Chrome/Edge, MongoDB and free ports | ✅ reads/writes only a disposable test admin |
 | `npm run check:extensions`, `check:specifiers` | module-graph plumbing | ✅ |
+| `npm run check:brevo` | read-only Brevo key, IP-or-permission refusal, active-sender and email-credit check; GET requests only, never a send; rotation procedure in `docs/BREVO_MAIL_OPERATIONS.md` | ✅ reads; no email |
+| `npm run check:monitoring` | one read-only status pass: public probes, alert routing, durable outbox/alert/5xx/AI/platform signals and nine required indexes; exits 0/1/2, never sends or writes | ✅ reads; optional `--with-db --with-production` database read |
+| `npm run predeploy:indexes` | read-only production gate for the nine required indexes; exit 0 ready, 1 not ready, 2 not checked; never applies | ✅ reads production indexes only |
 | `npm run audit:indexes` | are declared indexes really there | ✅ reads |
 | `npm run audit:duplicates` | suspected historical duplicate ledger rows | ✅ reads |
 | `npm run audit:integrity` | orphan STOCK_IN rows / unreceipted PO receipts | ✅ reads |
@@ -617,8 +652,8 @@ the trigger. See [`INVENTORY_INTEGRITY.md`](../INVENTORY_INTEGRITY.md) and
 | `npm run recover:movement-receipts` | abandoned movement receipts plus completed-receipt retention; dry-run by default | ⚠️ `--apply` writes only proven recovery/pruning |
 | `npm run triage:integrity` | `REQUIRES_ATTENTION` journals, movement receipts and quarantined ledger rows, with reasons and evidence | ✅ reads; exit 1 when rows need attention |
 | `npm run triage:audit-outbox` | FAILED audit-outbox rows crossing a 15-minute-or-3-attempt threshold, with safe event identity only | ✅ reads; exit 1 when rows need attention |
-| `npm run migrate:required-indexes` | six required indexes (three unique guards, outbox TTL, two repair indexes); read-only preflight, `--apply` after duplicate review | ⚠️ apply creates only exact missing indexes; never deletes or drops |
-| `npm run test:audit-crash` | kills a child at each of four producer boundaries, then runs real recovery and asserts exactly one audit | ✅ reads/writes only `inventoryai_test_db` |
+| `npm run migrate:required-indexes` | nine required indexes (five unique guards, outbox TTL, three repair indexes); read-only preflight, `--apply` after duplicate review | ⚠️ apply creates only exact missing indexes; never deletes or drops |
+| `npm run test:audit-crash` | kills a child at four producer and four direct-ledger boundaries, then runs real recovery and asserts the marker state and exactly one audit wherever recovery is possible | ✅ reads/writes only `inventoryai_test_db` |
 | `npm run migrate:transfer-ledger-index` | unique operation/location ledger guard; read-only preflight, `--apply` after review | ⚠️ apply quarantines/removes exact duplicates and builds the index |
 | `npm run ops:integrity -- --command=…` | scheduler wrapper: one lock, local history and optional per-command GitHub issue | ⚠️ recovery command writes only proven repairs |
 | `npm run verify:transfer-ui` | one device transfer run's six rows and final stock | ✅ reads |

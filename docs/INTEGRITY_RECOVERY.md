@@ -5,9 +5,9 @@
 migration, the cross-instance recovery lease, PO receive idempotency and request fingerprints,
 abandoned receive-claim recovery, the category archive policy, audit-failure monitoring, the
 read-only price-quality report, currency-safe AI price ranking, the scheduled operational runner
-for the three integrity commands, fail-closed readiness and rollout for the six required indexes
-(the three write guards plus the outbox TTL, movement audit-repair and PO receive audit-repair
-indexes), the read-only attention triage, receipt retention/recovery, replayable-audit
+for the three integrity commands, fail-closed readiness and rollout for the nine required indexes
+(the five write guards plus the outbox TTL and the movement and PO receive audit-repair indexes),
+the read-only attention triage, receipt retention/recovery, replayable-audit
 deduplication, the durable audit outbox used by Product Import, keyed movement completion and PO
 receive, and bounded outbox/repair health monitoring. This is the operator and design reference;
 §27KG, §27KH, §27KK, §27KZ, §27LE, §27LF, §27LG and §27LI in `DEVELOPMENT_ROADMAP.md` record this
@@ -205,6 +205,14 @@ cannot release a newer owner's lease. The lease reduces duplicate work and dupli
 audits; it is not the correctness boundary — the guarded inventory updates and the unique ledger
 index remain safe even if a lease is lost mid-pass.
 
+A reaper that does not settle within its deadline is aborted and given a **2-second** drain. If it
+settles, the pass reports `timed_out` and releases the lease. If it does not, the pass reports
+`abandoned`, skips later reapers and repairs, and **retains the lease until expiry** so the next
+pass cannot overlap the callback that may still write. Audit health exposes the retained fence as
+`recoveryFence` with the abandoned reaper, measured `drainMs`, lease owner, expiry and remaining
+milliseconds; the `[integrity-recovery] FENCED` log line carries the same fields. The operator
+procedure is [`RECOVERY_FENCE_RUNBOOK.md`](RECOVERY_FENCE_RUNBOOK.md).
+
 ## 4. Transfer and receive request identities
 
 - Receiving: `POST /api/purchase-orders/:id/receive` returns
@@ -276,7 +284,7 @@ npm run recover:movement-receipts -- --with-production --apply
 npm run triage:integrity
 npm run triage:integrity -- --business=<24-hex-id> --format=json
 
-# Six required indexes: read-only first; --apply after duplicate review.
+# Eight required indexes: read-only first; --apply after duplicate review.
 npm run migrate:required-indexes
 npm run migrate:required-indexes -- --with-production --apply
 
@@ -301,7 +309,7 @@ npm run ops:integrity -- --command=recover:integrity --with-production --notify
 | `recover:integrity` | pass ran, no row failed | at least one row failed to reconcile | not checked |
 | `recover:movement-receipts` | nothing to do, or an apply left no attention or failure | attention remains, a failure occurred, or a dry run found work | not checked |
 | `triage:integrity` | no attention journal, movement receipt or quarantine row | at least one attention/quarantine row | not checked |
-| `migrate:required-indexes` | all six required indexes ready, or created and verified | missing/wrong, duplicate-blocked, or failed | not checked |
+| `migrate:required-indexes` | all nine required indexes ready, or created and verified | missing/wrong, duplicate-blocked, or failed | not checked |
 | `migrate:transfer-ledger-index` | clean, or applied successfully | duplicates need review, or ambiguity blocked apply | not checked |
 | `ops:integrity` | command clean, or another run held the lock | finding/attention | NOT CHECKED or runner error |
 
@@ -414,28 +422,36 @@ least one row needs attention, not that the command repaired anything. Use the d
 
 ### 7.3 Fail-closed required-index readiness and rollout
 
-`GET /api/health/ready` checks the database connection **and** all three unique partial indexes that
-guard replayable writes. Each must have the exact key order, `unique: true` and partial filter below,
-or the endpoint answers `503`:
+`GET /api/health/ready` checks the database connection **and** all nine required indexes. Each must
+have the exact key order and the uniqueness, partial filter and TTL stated below, or the endpoint
+answers `503`:
 
 | Collection | Index | Key | Partial filter | Guards |
 | --- | --- | --- | --- | --- |
 | `inventory_transactions` | `uniq_transfer_operation_location` | `(businessId, transferOperationId, locationId)` | `{ transferOperationId: { $type: 'objectId' } }` | Two recoverers cannot write the same transfer leg twice. |
 | `purchase_orders` | `uniq_purchase_order_request_key` | `(businessId, requestKey)` | `{ requestKey: { $type: 'string' } }` | A crash-safe DRAFT retry cannot create a second order under one key. |
 | `audit_logs` | `uniq_audit_business_dedupe_key` | `(businessId, dedupeKey)` | `{ dedupeKey: { $type: 'string' } }` | Concurrent or replayed deliveries append at most one audit row. |
+| `audit_outbox` | `businessId_1_dedupeKey_1` | `(businessId, dedupeKey)` | none; `unique: true` | A concurrent enqueue cannot create a second durable event under one key. |
+| `audit_alert_deliveries` | `audit_alert_delivery_event_recipient` | `(eventKey, recipientKey)` | none; `unique: true` | One event cannot append a second delivery row for the same recipient. |
+| `audit_outbox` | `audit_outbox_delivered_ttl` | `(deliveredAt)` | `{ status: 'DELIVERED' }`, 30-day TTL | A DELIVERED outbox row does not grow forever. |
+| `stock_movement_operations` | `movement_audit_repair` | `(state, auditTracked, auditEnqueuedAt, updatedAt)` | none | Bounds the movement audit-repair scan. |
+| `purchase_orders` | `po_receive_audit_repair` | `(receipts.receiveId, receipts.auditEnqueuedAt, updatedAt)` | none | Bounds the PO receipt audit-repair scan. |
+| `inventory_transactions` | `ledger_direct_audit_repair` | `(auditEnqueuedAt, _id)` | `{ auditEnqueuedAt: { $type: 'date' } }` | Bounds the direct-ledger audit repair scan and its age sort. |
 
 A missing index, a non-unique index, a reordered key, an extra field or a different partial filter
 makes the process not ready. The checks run in parallel, each reading `listIndexes` with a
-2.5-second bound; they never create, drop or repair an index. The response includes a short `reason`
+3.5-second bound; they never create, drop or repair an index. A timed-out check reports that
+index's elapsed time and the limit in its `reason`. The response includes a short `reason`
 naming the broken requirement, never a connection string. A database that is down is reported by the
 existing connection branch without attempting an index read.
 
 `npm run migrate:required-indexes` is the write path. It is **read-only by default**; without
 `--apply` it reports `READY`, `MISSING`, `WRONG_SHAPE` or `FAILED` for each target and changes
-nothing. The six targets include the transfer-operation/location, DRAFT request-key and audit
-dedupe unique guards, the 30-day partial TTL on `audit_outbox.deliveredAt`, and the movement/PO
-receive repair indexes on `(state, auditTracked, auditEnqueuedAt, updatedAt)` and
-`(receipts.receiveId, receipts.auditEnqueuedAt, updatedAt)`. The outbox `(status, updatedAt)` triage
+nothing. The nine targets include the transfer-operation/location, DRAFT request-key, audit
+dedupe, outbox-dedupe and alert-delivery unique guards, the 30-day partial TTL on
+`audit_outbox.deliveredAt`, and the movement, PO receive and direct-ledger repair indexes on
+`(state, auditTracked, auditEnqueuedAt, updatedAt)`, `(receipts.receiveId, receipts.auditEnqueuedAt, updatedAt)`
+and `(auditEnqueuedAt, _id)`. The outbox `(status, updatedAt)` triage
 index stays declared but is not a readiness target. With `--apply`, each target is handled
 independently:
 
@@ -453,7 +469,7 @@ also requires `REQUIRED_INDEXES_CONFIRM=ENSURE-REQUIRED-INDEXES`; the test datab
 exit **2** means the run did not check anything.
 
 The specialized `migrate:transfer-ledger-index` remains the command for quarantining exact
-transfer-ledger duplicates. Use `migrate:required-indexes` when any of the other five required
+transfer-ledger duplicates. Use `migrate:required-indexes` when any of the other seven required
 indexes is the gap.
 On 2026-11-23 the read-only rollout against `inventoryai_dev_db` reported the transfer index
 `READY` and both newer indexes `MISSING`, with exit **1**; it wrote nothing.
@@ -463,7 +479,7 @@ On 2026-11-23 the read-only rollout against `inventoryai_dev_db` reported the tr
 - **No multi-document transactions.** A crash can still leave an ambiguous state; the transfer
   journal, movement receipt, claim reaper and their recovery paths make it visible and usually
   repairable, not impossible.
-- **The six required indexes must exist in every environment.** Application auto-index is not a
+- **The nine required indexes must exist in every environment.** Application auto-index is not a
   migration: a database holding duplicate rows will reject a unique build. Run
   `migrate:required-indexes` (read-only first) and resolve any duplicate group before deploying a
   server that expects the guards. The repair indexes are adopted under their existing auto-generated

@@ -34,6 +34,25 @@ export const MOVEMENT_LEDGER_INDEX = {
   partialFilterExpression: { movementOperationId: { $type: 'objectId' } },
 } as const;
 
+/**
+ * Bounds the direct-audit repair scan by its age fence and sort.
+ *
+ * `auditEnqueuedAt` is written with the ledger row before its audit insert; a
+ * confirmed insert adds `auditRecordedAt`. The repair scan reads rows older than
+ * a grace window in `auditEnqueuedAt` order, so the index is partial to the rows
+ * that actually carry a direct-audit marker. Ordinary, transfer and outbox-audited
+ * ledger rows have no marker and stay out of the index and its write cost.
+ */
+export const LEDGER_AUDIT_REPAIR_INDEX = {
+  key: { auditEnqueuedAt: 1, _id: 1 },
+  name: 'ledger_direct_audit_repair',
+  partialFilterExpression: { auditEnqueuedAt: { $type: 'date' } },
+  // Unlike the plain movement/PO repair indexes, the model declares this name.
+  // The rollout must create the same name or a later boot would build a second
+  // equivalent index under MongoDB's generated name.
+  namedInModel: true,
+} as const;
+
 const inventoryTransactionSchema = new Schema(
   {
     businessId: {
@@ -99,6 +118,14 @@ const inventoryTransactionSchema = new Schema(
       type: Schema.Types.ObjectId,
       ref: 'StockMovementOperation',
     },
+    // Direct-audit hand-off. `auditEnqueuedAt` is stamped with the ledger row,
+    // `auditRecordedAt` only after the audit insert was confirmed against this
+    // still-present row. A compensation marks `auditSuppressed` before it removes
+    // the row, so an audit that lands afterwards deletes itself instead of
+    // surviving an undone movement.
+    auditEnqueuedAt: Date,
+    auditRecordedAt: Date,
+    auditSuppressed: Boolean,
     userId: {
       type: Schema.Types.ObjectId,
       ref: 'User',
@@ -135,6 +162,10 @@ inventoryTransactionSchema.index(MOVEMENT_LEDGER_INDEX.key, {
   name: MOVEMENT_LEDGER_INDEX.name,
   unique: MOVEMENT_LEDGER_INDEX.unique,
   partialFilterExpression: MOVEMENT_LEDGER_INDEX.partialFilterExpression,
+});
+inventoryTransactionSchema.index(LEDGER_AUDIT_REPAIR_INDEX.key, {
+  name: LEDGER_AUDIT_REPAIR_INDEX.name,
+  partialFilterExpression: LEDGER_AUDIT_REPAIR_INDEX.partialFilterExpression,
 });
 
 const InventoryTransaction = mongoose.model(

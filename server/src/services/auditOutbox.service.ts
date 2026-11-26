@@ -2,10 +2,23 @@ import mongoose from 'mongoose';
 
 import AuditOutbox from '../models/auditOutbox.model.ts';
 import { recordAuditOnce } from './audit.service.ts';
+import {
+  assertRecoveryBudget,
+  createRecoveryBudget,
+  isRecoveryBudgetExhausted,
+  remainingMaxTimeMS,
+} from './recoveryBudget.service.ts';
 
 /** A crashed worker's claim is reclaimable after this window. */
 export const AUDIT_OUTBOX_CLAIM_STALE_MS = 60_000;
 export const AUDIT_OUTBOX_MAX_BACKOFF_MS = 5 * 60_000;
+
+/**
+ * Recovery deadline for one row delivery. A stalled database or audit write
+ * must not hold a recovery pass open past this budget; the remaining work is
+ * left to the next pass through the normal stale-claim reclaim.
+ */
+export const AUDIT_OUTBOX_DELIVERY_TIMEOUT_MS = 10_000;
 
 type IdLike = string | mongoose.Types.ObjectId;
 
@@ -32,9 +45,10 @@ type OutboxRow = {
   attempts: number;
   availableAt: Date;
   claimedAt?: Date;
+  failedAt?: Date;
 };
 
-type DeliveryResult = 'delivered' | 'failed' | 'pending' | 'missing';
+export type DeliveryResult = 'delivered' | 'failed' | 'pending' | 'missing';
 type EnqueuedOutboxRow = Pick<OutboxRow, '_id' | 'status'>;
 
 function oid(value: IdLike): mongoose.Types.ObjectId {
@@ -124,12 +138,75 @@ async function claimOne(options: {
   dedupeKey?: string;
   now: Date;
   staleSendingMs: number;
+  maxTimeMS?: number;
 }): Promise<OutboxRow | null> {
   return AuditOutbox.findOneAndUpdate(
     claimFilter(options),
     { $set: { status: 'SENDING', claimedAt: options.now }, $inc: { attempts: 1 } },
-    { returnDocument: 'after' },
+    {
+      returnDocument: 'after',
+      ...(options.maxTimeMS !== undefined ? { maxTimeMS: options.maxTimeMS } : {}),
+    },
   ).lean<OutboxRow>();
+}
+
+/** The audit insert, injectable so the deadline can be pinned with a stalled writer. */
+type AuditWriter = typeof recordAuditOnce;
+
+type DeliveryBudget = {
+  /** Aborted at the deadline so a step between writes starts no further work. */
+  signal: AbortSignal;
+  /** Server-side cap for every Mongo query and status write in this delivery. */
+  maxTimeMS: number;
+};
+
+class AuditDeliveryDeadlineExceeded extends Error {
+  readonly budgetMs: number;
+
+  constructor(budgetMs: number) {
+    super(`audit outbox delivery exceeded ${budgetMs}ms`);
+    this.name = 'AuditDeliveryDeadlineExceeded';
+    this.budgetMs = budgetMs;
+  }
+}
+
+/**
+ * Run one row delivery under a wall-clock deadline. The deadline is the
+ * guarantee: Mongo's `maxTimeMS` cancels a query that reaches the server, but a
+ * connection that never answers would otherwise hold the recovery pass — and
+ * its lease — open forever. A timeout aborts the budget and returns without
+ * writing FAILED; the row keeps its SENDING claim for the stale reclaim.
+ */
+async function runWithinDeliveryDeadline<T>(
+  run: (budget: DeliveryBudget) => Promise<T>,
+  timeoutMs: number,
+): Promise<{ timedOut: false; value: T } | { timedOut: true }> {
+  const budgetMs = Math.max(1, Math.floor(timeoutMs));
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const value = await Promise.race([
+      Promise.resolve().then(() =>
+        run({ signal: controller.signal, maxTimeMS: budgetMs }),
+      ),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new AuditDeliveryDeadlineExceeded(budgetMs)),
+          budgetMs,
+        );
+        timer.unref?.();
+      }),
+    ]);
+    return { timedOut: false, value };
+  } catch (err) {
+    if (err instanceof AuditDeliveryDeadlineExceeded) {
+      controller.abort(err);
+      return { timedOut: true };
+    }
+    throw err;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 /**
@@ -138,37 +215,59 @@ async function claimOne(options: {
  * is harmless: the reclaim repeats the insert as a no-op and then stores
  * DELIVERED. Only the error class is retained; upstream messages can contain
  * connection strings or customer data.
+ *
+ * The audit insert carries the budget too: `recordAuditOnce` forwards
+ * `maxTimeMS` to a direct collection insert because Mongoose's save path drops
+ * the option. A late or timed-out insert is harmless because the dedupe key
+ * makes the retry a no-op. Every read and write here carries the budget.
  */
-async function deliverClaimed(row: OutboxRow, now: Date): Promise<DeliveryResult> {
+async function deliverAuditOutboxRow(
+  row: OutboxRow,
+  now: Date,
+  { signal, maxTimeMS, writeAudit }: DeliveryBudget & { writeAudit: AuditWriter },
+): Promise<DeliveryResult> {
+  if (signal.aborted) return 'pending';
   try {
-    await recordAuditOnce({
-      businessId: row.businessId,
-      userId: row.userId ?? null,
-      action: row.action,
-      entityType: row.entityType,
-      entityId: row.entityId,
-      metadata: row.metadata,
-      dedupeKey: row.dedupeKey,
-    });
+    await writeAudit(
+      {
+        businessId: row.businessId,
+        userId: row.userId ?? null,
+        action: row.action,
+        entityType: row.entityType,
+        entityId: row.entityId,
+        metadata: row.metadata,
+        dedupeKey: row.dedupeKey,
+      },
+      { maxTimeMS },
+    );
+    // A delivery the deadline interrupted must not record success it did not
+    // observe; the claim is left for the next reclaim to finish.
+    if (signal.aborted) return 'pending';
     await AuditOutbox.updateOne(
       { _id: row._id, status: 'SENDING' },
       {
         $set: { status: 'DELIVERED', deliveredAt: now },
-        $unset: { lastError: 1 },
+        $unset: { lastError: 1, failedAt: 1 },
       },
+      { maxTimeMS },
     );
     return 'delivered';
   } catch (err) {
+    if (signal.aborted) return 'pending';
     const availableAt = new Date(Date.now() + backoffFor(row.attempts));
     await AuditOutbox.updateOne(
       { _id: row._id, status: 'SENDING' },
       {
         $set: {
           status: 'FAILED',
+          // Preserve the first failure in this streak. The claim carries it forward from a
+          // previous FAILED attempt; only a delivered row clears it.
+          failedAt: row.failedAt ?? now,
           lastError: errorCode(err),
           availableAt,
         },
       },
+      { maxTimeMS },
     ).catch(() => undefined);
     console.error(`[audit-outbox] ${row.action} could not be delivered (${errorCode(err)})`);
     return 'failed';
@@ -179,7 +278,8 @@ async function deliverClaimed(row: OutboxRow, now: Date): Promise<DeliveryResult
  * Attempt one event by its natural key. Used by the operation that just wrote
  * the business row; the caller has already enqueued it, so this only claims and
  * delivers. A missing or currently-claimed row is not an error: the flusher
- * owns it.
+ * owns it. The claim and the delivery share one deadline, so a wedged database
+ * costs one budget rather than one per operation.
  */
 export async function deliverAuditOutbox({
   id,
@@ -187,26 +287,43 @@ export async function deliverAuditOutbox({
   dedupeKey,
   now = new Date(),
   staleSendingMs = AUDIT_OUTBOX_CLAIM_STALE_MS,
+  timeoutMs = AUDIT_OUTBOX_DELIVERY_TIMEOUT_MS,
+  writeAudit = recordAuditOnce,
 }: {
   id?: IdLike;
   businessId?: IdLike;
   dedupeKey?: string;
   now?: Date;
   staleSendingMs?: number;
+  timeoutMs?: number;
+  writeAudit?: AuditWriter;
 } = {}): Promise<DeliveryResult> {
   if (!id && !dedupeKey) throw new Error('deliverAuditOutbox requires an id or dedupeKey');
-  const claimed = await claimOne({ id, businessId, dedupeKey, now, staleSendingMs });
-  if (claimed) return deliverClaimed(claimed, now);
+  const outcome = await runWithinDeliveryDeadline(async ({ signal, maxTimeMS }) => {
+    const claimed = await claimOne({
+      id,
+      businessId,
+      dedupeKey,
+      now,
+      staleSendingMs,
+      maxTimeMS,
+    });
+    if (claimed) {
+      return deliverAuditOutboxRow(claimed, now, { signal, maxTimeMS, writeAudit });
+    }
 
-  const existing = await AuditOutbox.findOne({
-    ...(id ? { _id: oid(id) } : {}),
-    ...(businessId ? { businessId: oid(businessId) } : {}),
-    ...(dedupeKey ? { dedupeKey: dedupeKey.trim() } : {}),
-  })
-    .select('status')
-    .lean<{ status?: string }>();
-  if (!existing) return 'missing';
-  return existing.status === 'DELIVERED' ? 'delivered' : 'pending';
+    const existing = await AuditOutbox.findOne({
+      ...(id ? { _id: oid(id) } : {}),
+      ...(businessId ? { businessId: oid(businessId) } : {}),
+      ...(dedupeKey ? { dedupeKey: dedupeKey.trim() } : {}),
+    })
+      .select('status')
+      .maxTimeMS(maxTimeMS)
+      .lean<{ status?: string }>();
+    if (!existing) return 'missing';
+    return existing.status === 'DELIVERED' ? 'delivered' : 'pending';
+  }, timeoutMs);
+  return outcome.timedOut ? 'pending' : outcome.value;
 }
 
 /**
@@ -218,7 +335,11 @@ export async function deliverAuditOutbox({
  */
 export async function enqueueAndDeliverAudit(
   event: AuditOutboxEvent,
-  options: { staleSendingMs?: number; onEnqueued?: (row: EnqueuedOutboxRow) => Promise<void> } = {},
+  options: {
+    staleSendingMs?: number;
+    timeoutMs?: number;
+    onEnqueued?: (row: EnqueuedOutboxRow) => Promise<void>;
+  } = {},
 ): Promise<DeliveryResult> {
   const row = await enqueueAuditOnce(event);
   if (options.onEnqueued) await options.onEnqueued(row);
@@ -232,6 +353,7 @@ export async function enqueueAndDeliverAudit(
     dedupeKey: event.dedupeKey,
     now: new Date(),
     staleSendingMs: options.staleSendingMs,
+    timeoutMs: options.timeoutMs,
   });
 }
 
@@ -245,33 +367,63 @@ export async function flushAuditOutbox({
   businessId,
   now = new Date(),
   staleSendingMs = AUDIT_OUTBOX_CLAIM_STALE_MS,
+  timeoutMs = AUDIT_OUTBOX_DELIVERY_TIMEOUT_MS,
+  signal,
+  deadlineAt,
+  maxTimeMS,
 }: {
   limit?: number;
   businessId?: IdLike;
   now?: Date;
   staleSendingMs?: number;
+  /** Per-row recovery budget; a timed-out row is retried by a later pass. */
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  deadlineAt?: number;
+  maxTimeMS?: number;
 } = {}): Promise<{ scanned: number; delivered: number; failed: number }> {
-  const candidates = await AuditOutbox.find(
+  const budget = createRecoveryBudget({ signal, deadlineAt, maxTimeMS: maxTimeMS ?? timeoutMs });
+  if (!budget || isRecoveryBudgetExhausted(budget)) return { scanned: 0, delivered: 0, failed: 0 };
+  assertRecoveryBudget(budget);
+  const query = AuditOutbox.find(
     claimFilter({ businessId, now, staleSendingMs }),
   )
     .sort({ availableAt: 1, _id: 1 })
     .limit(Math.max(0, limit))
-    .select('_id')
-    .lean<Array<{ _id: mongoose.Types.ObjectId }>>();
+    .select('_id');
+  const queryBudget = remainingMaxTimeMS(budget);
+  if (queryBudget !== undefined) query.maxTimeMS(queryBudget);
+  const candidates = await query.lean<Array<{ _id: mongoose.Types.ObjectId }>>();
 
   let delivered = 0;
   let failed = 0;
   for (const candidate of candidates) {
-    const claimed = await claimOne({
-      id: candidate._id,
-      businessId,
-      now,
-      staleSendingMs,
-    });
-    if (!claimed) continue;
-    const result = await deliverClaimed(claimed, now);
-    if (result === 'delivered') delivered += 1;
-    else failed += 1;
+    assertRecoveryBudget(budget);
+    const remainingMs = Math.max(1, budget.deadlineAt - Date.now());
+    const outcome = await runWithinDeliveryDeadline(async ({ signal, maxTimeMS }) => {
+      const claimed = await claimOne({
+        id: candidate._id,
+        businessId,
+        now,
+        staleSendingMs,
+        maxTimeMS,
+      });
+      if (!claimed) return null;
+      return deliverAuditOutboxRow(claimed, now, {
+        signal,
+        maxTimeMS,
+        writeAudit: recordAuditOnce,
+      });
+    }, Math.min(timeoutMs, remainingMs));
+    // A timed-out or still-pending row is retried on the next pass; counting it
+    // as failed keeps the pass summary honest without writing a status the pass
+    // did not observe.
+    if (outcome.timedOut) {
+      failed += 1;
+      continue;
+    }
+    if (outcome.value === 'delivered') delivered += 1;
+    else if (outcome.value === 'failed') failed += 1;
   }
   return { scanned: candidates.length, delivered, failed };
 }

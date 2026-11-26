@@ -54,7 +54,9 @@ import Inventory from '../src/models/inventory.model.ts';
 import InventoryTransaction from '../src/models/inventoryTransaction.model.ts';
 import AuditLog from '../src/models/auditLog.model.ts';
 import PurchaseOrder from '../src/models/purchaseOrder.model.ts';
-import { purchaseOrderService, releaseClaim } from '../src/services/purchase-orders.service.ts';
+import { purchaseOrderService, releaseClaim, claimRemaining } from '../src/services/purchase-orders.service.ts';
+import { recoverStalePurchaseOrderClaims } from '../src/services/purchaseOrderClaimRecovery.service.ts';
+import { inventoryService } from '../src/services/inventory.service.ts';
 
 const { ObjectId } = mongoose.Types;
 const oid = (id) => new ObjectId(id);
@@ -170,6 +172,40 @@ async function poDoc(id) {
   const doc = await PurchaseOrder.findById(oid(id));
   assert.ok(doc, 'expected PO to exist');
   return doc;
+}
+
+/**
+ * Hold the next direct INVENTORY_STOCK_IN audit BEFORE it is inserted, and
+ * signal when the stock-in reached it. The dangerous window is the audit that
+ * lands after the compensation, not one that already exists: this stub pins it
+ * without changing production code.
+ */
+function stubAuditInsertGateOnce() {
+  const original = AuditLog.create.bind(AuditLog);
+  let releaseGate;
+  const gate = new Promise((resolve) => {
+    releaseGate = resolve;
+  });
+  let markEntered;
+  const entered = new Promise((resolve) => {
+    markEntered = resolve;
+  });
+  let gated = false;
+  AuditLog.create = async function (doc, ...rest) {
+    if (!gated && doc && doc.action === 'INVENTORY_STOCK_IN') {
+      gated = true;
+      markEntered();
+      await gate;
+    }
+    return original(doc, ...rest);
+  };
+  return {
+    entered,
+    release: () => releaseGate(),
+    restore: () => {
+      AuditLog.create = original;
+    },
+  };
 }
 
 /** Replace a model static with `impl`; returns a restore function. */
@@ -386,6 +422,7 @@ dbSuite('Phase 13C — purchase-order receiving over real HTTP', dbOk, () => {
       quantityOrdered: 10,
       quantityReceived: 4,
       remainingQuantity: 6,
+      currency: 'PHP',
       estimatedCost: 0,
     });
   });
@@ -904,6 +941,95 @@ dbSuite('Phase 13C — purchase-order receiving over real HTTP', dbOk, () => {
     assert.equal(doc.items[0].quantityCommitted, 0, 'the claim was released after the precise undo');
     assert.equal((doc.claims || []).length, 0, 'no claim left outstanding');
     assert.equal(doc.receipts.length, 0, 'no receipt recorded');
+  });
+
+  it('★ a late movement audit removes itself when the claim reaper undoes its ledger row', async () => {
+    const p = await newProduct(main);
+    const po = await mkOpenPo(main, {
+      supplierId: sup.id,
+      locationId: loc.id,
+      items: [{ productId: p.id, quantityOrdered: 2 }],
+    });
+
+    // The receive has claimed, but has not finalized: exactly the state an
+    // abandoned request leaves behind. The claim is created by the same
+    // primitive the receive path uses, so its shape and timestamps are real.
+    const claimId = new ObjectId();
+    const claimed = await claimRemaining({
+      poId: po.id,
+      oidBiz: main.businessId,
+      productId: p.id,
+      quantity: 2,
+      remainingBound: 0,
+      userId: main.userId,
+      claimId,
+    });
+    assert.ok(claimed, 'the claim was reserved on the PO');
+
+    const gate = stubAuditInsertGateOnce();
+    try {
+      const stockIn = inventoryService.stockIn(main.businessId, main.userId, {
+        productId: p.id,
+        locationId: loc.id,
+        quantity: 2,
+        reason: 'PO receipt',
+        reference: po.number,
+        purchaseOrderClaimId: claimId,
+      });
+      await Promise.race([
+        gate.entered,
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(new Error('the stock-in never reached its audit insert')),
+            5_000,
+          ),
+        ),
+      ]);
+
+      const txn = await InventoryTransaction.findOne({
+        businessId: oid(main.businessId),
+        purchaseOrderClaimId: claimId,
+      }).lean();
+      assert.ok(txn, 'the ledger row is durable while its audit insert is stalled');
+
+      // The reaper's exact window: the shelf quantity and the ledger row exist,
+      // but the movement's audit has not been inserted yet. It compensates the
+      // movement and then removes the ledger row and the (still absent) audit.
+      const summary = await recoverStalePurchaseOrderClaims({
+        olderThanMs: 0,
+        now: new Date(Date.now() + 1_000),
+        limit: 100,
+      });
+      assert.ok(summary.undone >= 1, 'the reaper undid the abandoned stock-in');
+
+      // Only now does the stalled audit insert land. It must find no ledger row
+      // to confirm against and remove the row it just wrote.
+      gate.release();
+      await stockIn;
+    } finally {
+      gate.release();
+      gate.restore();
+    }
+
+    assert.equal(await rowQuantity(main.businessId, p.id, loc.id), 0, 'the shelf quantity was restored');
+    assert.equal(
+      await InventoryTransaction.countDocuments({
+        businessId: oid(main.businessId),
+        purchaseOrderClaimId: claimId,
+      }),
+      0,
+      'the ledger row was removed',
+    );
+    assert.equal(
+      await AuditLog.countDocuments({
+        businessId: oid(main.businessId),
+        action: 'INVENTORY_STOCK_IN',
+        'metadata.productId': String(p.id),
+      }),
+      0,
+      'the late audit removed itself instead of surviving an undone movement',
+    );
+    assert.equal((await poDoc(po.id)).claims.length, 0, 'the reaper released the claim');
   });
 
   it('★ a retry after a finalize that APPLIED then threw replays the durable receipt instead of adding stock twice', async () => {

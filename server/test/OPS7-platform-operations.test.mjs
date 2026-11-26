@@ -44,6 +44,7 @@ import PlatformAdmin from '../src/models/platformAdmin.model.ts';
 import OpsErrorEvent from '../src/models/opsErrorEvent.model.ts';
 import OpsFeatureUsage from '../src/models/opsFeatureUsage.model.ts';
 import AiFeedback from '../src/models/aiFeedback.model.ts';
+import AiTurnMetric from '../src/models/aiTurnMetric.model.ts';
 import {
   buildOpsErrorEvent,
   featureForPath,
@@ -62,7 +63,10 @@ import {
   PLATFORM_SESSION_IDLE_MS,
 } from '../src/services/platformSession.service.ts';
 import { validateProductionConfig } from '../src/config/validateConfig.ts';
-import { recordAiTurnMetric } from '../src/services/ai/aiMetrics.service.ts';
+import {
+  buildAiTurnMetricDocument,
+  recordAiTurnMetric,
+} from '../src/services/ai/aiMetrics.service.ts';
 
 const PASSWORD = 'PlatformPass123!x';
 const PLATFORM_PASSWORD = 'PlatformPass123!x';
@@ -841,11 +845,11 @@ dbSuite('PLAT-1 cross-tenant aggregation (fixed window)', dbOk, () => {
     );
   }
 
-  function fixtureUpsert(label, model, id, document, options = {}) {
+  function fixtureReplace(label, model, id, document, options = {}) {
     return fixtureWrite(label, () =>
-      model.updateOne(
+      model.replaceOne(
         { _id: id },
-        { $setOnInsert: document },
+        { _id: id, ...document },
         { upsert: true, ...options },
       ),
     );
@@ -859,9 +863,17 @@ dbSuite('PLAT-1 cross-tenant aggregation (fixed window)', dbOk, () => {
     memberA = new mongoose.Types.ObjectId(otherOwner.userId);
     memberB = new mongoose.Types.ObjectId();
 
-    // AI: two turns, one per tenant, in the fixed window.
-    await fixtureWrite('AI turn A', () =>
-      recordAiTurnMetric(
+    // AI: two turns, one per tenant, in the fixed window. Write the exact
+    // document directly rather than through the best-effort turn writer: this
+    // fixture must be present before the report, and a skipped/failed metrics
+    // write must not turn a correct aggregation into a false zero.
+    const aiTurnAId = new mongoose.Types.ObjectId();
+    const aiTurnBId = new mongoose.Types.ObjectId();
+    await fixtureReplace(
+      'AI turn A',
+      AiTurnMetric,
+      aiTurnAId,
+      buildAiTurnMetricDocument(
         metricInput({
           turnId: 'plat-fixed-a',
           businessId: String(businessA),
@@ -872,8 +884,11 @@ dbSuite('PLAT-1 cross-tenant aggregation (fixed window)', dbOk, () => {
         }),
       ),
     );
-    await fixtureWrite('AI turn B', () =>
-      recordAiTurnMetric(
+    await fixtureReplace(
+      'AI turn B',
+      AiTurnMetric,
+      aiTurnBId,
+      buildAiTurnMetricDocument(
         metricInput({
           turnId: 'plat-fixed-b',
           businessId: String(businessB),
@@ -886,9 +901,10 @@ dbSuite('PLAT-1 cross-tenant aggregation (fixed window)', dbOk, () => {
       ),
     );
 
-    // Feedback: one per tenant, one down reason each. Fixed ids make the upsert
-    // safe to retry if the insert commits but its acknowledgement is lost.
-    await fixtureUpsert(
+    // Feedback: one per tenant, one down reason each. Fixed ids and a
+    // replacement make a rerun use THIS run's rows, not a stale fixture from a
+    // previous run whose acknowledgement was lost.
+    await fixtureReplace(
       'feedback A',
       AiFeedback,
       feedbackAId,
@@ -905,7 +921,7 @@ dbSuite('PLAT-1 cross-tenant aggregation (fixed window)', dbOk, () => {
       },
       { timestamps: false },
     );
-    await fixtureUpsert(
+    await fixtureReplace(
       'feedback B',
       AiFeedback,
       feedbackBId,
@@ -923,31 +939,37 @@ dbSuite('PLAT-1 cross-tenant aggregation (fixed window)', dbOk, () => {
       { timestamps: false },
     );
 
-    // Feature presence: two members on one tenant and one on the other.
-    await fixtureWrite('feature A', () =>
-      recordFeatureUse({
-        businessId: String(businessA),
-        userId: String(memberA),
-        feature: 'products',
-        at: inside,
-      }),
-    );
-    await fixtureWrite('feature B', () =>
-      recordFeatureUse({
-        businessId: String(businessB),
-        userId: String(memberB),
-        feature: 'inventory',
-        at: inside,
-      }),
-    );
+    // Feature presence: two distinct members and two tenants. These rows carry
+    // a real future expiry; a 2019 fixture row would be immediately eligible for
+    // the TTL monitor and make a full-suite run depend on when that monitor last
+    // ran. The report's date window is still the fixed 2019 date below.
+    const featureExpiresAt = new Date('2999-01-01T00:00:00.000Z');
+    await fixtureReplace('feature A', OpsFeatureUsage, new mongoose.Types.ObjectId(), {
+      businessId: businessA,
+      date: inside.toISOString().slice(0, 10),
+      feature: 'products',
+      userId: memberA,
+      firstSeenAt: inside,
+      lastSeenAt: inside,
+      expiresAt: featureExpiresAt,
+    });
+    await fixtureReplace('feature B', OpsFeatureUsage, new mongoose.Types.ObjectId(), {
+      businessId: businessB,
+      date: inside.toISOString().slice(0, 10),
+      feature: 'inventory',
+      userId: memberB,
+      firstSeenAt: inside,
+      lastSeenAt: inside,
+      expiresAt: featureExpiresAt,
+    });
 
-    // Errors: one per tenant at a fixed instant. Build the same bounded row the
-    // writer would store, with a fixed id, so a retry is an idempotent upsert.
-    await fixtureUpsert(
-      'error A',
-      OpsErrorEvent,
-      errorAId,
-      buildOpsErrorEvent({
+    // Errors: one per tenant at a fixed instant. The production writer would
+    // expire these after 90 days; a 2019 expiry would let the TTL monitor remove
+    // the fixture mid-run, so keep the occurrence in the 2019 window and the
+    // retention date in the future.
+    const errorExpiresAt = new Date('2999-01-01T00:00:00.000Z');
+    await fixtureReplace('error A', OpsErrorEvent, errorAId, {
+      ...buildOpsErrorEvent({
         businessId: String(businessA),
         status: 503,
         code: 'AI_UNAVAILABLE',
@@ -955,12 +977,10 @@ dbSuite('PLAT-1 cross-tenant aggregation (fixed window)', dbOk, () => {
         path: '/api/ai/chat',
         now: inside,
       }),
-    );
-    await fixtureUpsert(
-      'error B',
-      OpsErrorEvent,
-      errorBId,
-      buildOpsErrorEvent({
+      expiresAt: errorExpiresAt,
+    });
+    await fixtureReplace('error B', OpsErrorEvent, errorBId, {
+      ...buildOpsErrorEvent({
         businessId: String(businessB),
         status: 500,
         code: 'INTERNAL_ERROR',
@@ -968,20 +988,33 @@ dbSuite('PLAT-1 cross-tenant aggregation (fixed window)', dbOk, () => {
         path: '/api/products/507f1f77bcf86cd799439011',
         now: inside,
       }),
-    );
+      expiresAt: errorExpiresAt,
+    });
     // A pre-authentication 5xx has no tenant. It must count in the platform
     // total and must NOT inflate the affected-tenant count.
-    await fixtureUpsert(
-      'error without tenant',
-      OpsErrorEvent,
-      errorNoTenantId,
-      buildOpsErrorEvent({
+    await fixtureReplace('error without tenant', OpsErrorEvent, errorNoTenantId, {
+      ...buildOpsErrorEvent({
         status: 500,
         code: 'INTERNAL_ERROR',
         method: 'GET',
         path: '/api/health',
         now: inside,
       }),
+      expiresAt: errorExpiresAt,
+    });
+
+    // Prove the fixture exists BEFORE asserting on an aggregate. This is the
+    // diagnosis a zero-turn failure previously lacked: if a write is dropped,
+    // the failure names the fixture instead of looking like a bad report.
+    assert.deepEqual(
+      await Promise.all([
+        AiTurnMetric.countDocuments({ _id: { $in: [aiTurnAId, aiTurnBId] } }),
+        AiFeedback.countDocuments({ _id: { $in: [feedbackAId, feedbackBId] } }),
+        OpsFeatureUsage.countDocuments({ businessId: { $in: [businessA, businessB] } }),
+        OpsErrorEvent.countDocuments({ _id: { $in: [errorAId, errorBId, errorNoTenantId] } }),
+      ]),
+      [2, 2, 2, 3],
+      'the fixed-window fixture must be present before the report runs',
     );
   });
 

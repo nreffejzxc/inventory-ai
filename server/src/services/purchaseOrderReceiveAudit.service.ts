@@ -7,6 +7,12 @@ import {
   enqueueAndDeliverAudit,
   type AuditOutboxEvent,
 } from './auditOutbox.service.ts';
+import {
+  assertRecoveryBudget,
+  createRecoveryBudget,
+  isRecoveryBudgetExhausted,
+  remainingMaxTimeMS,
+} from './recoveryBudget.service.ts';
 
 type IdLike = string | mongoose.Types.ObjectId;
 
@@ -161,12 +167,24 @@ export async function recoverPoReceiveAudits({
   now = new Date(),
   limit = 50,
   businessId,
+  signal,
+  deadlineAt,
+  maxTimeMS,
 }: {
   olderThanMs?: number;
   now?: Date;
   limit?: number;
   businessId?: IdLike;
+  signal?: AbortSignal;
+  deadlineAt?: number;
+  maxTimeMS?: number;
 } = {}): Promise<PoReceiveAuditRecoverySummary> {
+  const empty: PoReceiveAuditRecoverySummary = {
+    scanned: 0, groups: 0, enqueued: 0, delivered: 0, failed: 0, skipped: 0,
+  };
+  const budget = createRecoveryBudget({ signal, deadlineAt, maxTimeMS });
+  if (isRecoveryBudgetExhausted(budget)) return empty;
+  assertRecoveryBudget(budget);
   const filter: Record<string, unknown> = {
     receipts: {
       $elemMatch: {
@@ -178,10 +196,12 @@ export async function recoverPoReceiveAudits({
   };
   if (businessId) filter.businessId = oid(businessId);
 
-  const rows = await PurchaseOrder.find(filter)
+  const query = PurchaseOrder.find(filter)
     .sort({ updatedAt: 1, _id: 1 })
-    .limit(Math.max(0, limit))
-    .lean<PoReceiveAuditSource[]>();
+    .limit(Math.max(0, limit));
+  const queryBudget = remainingMaxTimeMS(budget);
+  if (queryBudget !== undefined) query.maxTimeMS(queryBudget);
+  const rows = await query.lean<PoReceiveAuditSource[]>();
 
   const summary: PoReceiveAuditRecoverySummary = {
     scanned: rows.length,
@@ -193,6 +213,7 @@ export async function recoverPoReceiveAudits({
   };
 
   for (const po of rows) {
+    assertRecoveryBudget(budget);
     const pending = (po.receipts ?? []).filter(
       (receipt) => receipt.receiveId && !receipt.auditEnqueuedAt,
     );
@@ -205,6 +226,7 @@ export async function recoverPoReceiveAudits({
     }
 
     for (const [receiveId, receipts] of byReceive) {
+      assertRecoveryBudget(budget);
       const applied = auditedLines(receipts);
       if (applied.length === 0) {
         summary.skipped += 1;

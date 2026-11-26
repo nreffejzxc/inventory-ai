@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 
 import { PRODUCT_CURRENCY_CODES } from '../constants/currencies.ts';
+import { auditIntentSchema } from './auditIntent.schema.ts';
 
 const { Schema } = mongoose;
 
@@ -93,6 +94,11 @@ const productSchema = new Schema(
       type: String,
       enum: productStatuses,
       default: 'ACTIVE',
+    },
+    // A durable audit hand-off written in the same update as the product change.
+    auditIntents: {
+      type: [auditIntentSchema],
+      default: [],
     },
   },
   { collection: 'products', timestamps: true }

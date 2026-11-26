@@ -29,6 +29,8 @@ export type AuditOutboxTriageRow = {
   attempts: number;
   status: 'FAILED';
   createdAt: string | null;
+  /** First failure in the current streak; null on a legacy row. */
+  failedAt: string | null;
   updatedAt: string | null;
   availableAt: string | null;
   lastError: string | null;
@@ -65,6 +67,7 @@ type TriageRowInput = {
   attempts?: unknown;
   status?: unknown;
   createdAt?: unknown;
+  failedAt?: unknown;
   updatedAt?: unknown;
   availableAt?: unknown;
   lastError?: unknown;
@@ -86,6 +89,8 @@ function positiveInteger(value: unknown): number | null {
 
 function rowView(row: TriageRowInput, now: Date): AuditOutboxTriageRow {
   const updatedAt = row.updatedAt instanceof Date ? row.updatedAt : null;
+  const failedAt = row.failedAt instanceof Date ? row.failedAt : null;
+  const ageFrom = failedAt ?? updatedAt;
   return {
     id: String(row._id),
     dedupeKey: typeof row.dedupeKey === 'string' ? row.dedupeKey : '',
@@ -95,10 +100,11 @@ function rowView(row: TriageRowInput, now: Date): AuditOutboxTriageRow {
     attempts: positiveInteger(row.attempts) ?? 0,
     status: 'FAILED',
     createdAt: iso(row.createdAt),
+    failedAt: iso(failedAt),
     updatedAt: iso(updatedAt),
     availableAt: iso(row.availableAt),
     lastError: safeError(row.lastError),
-    ageMs: updatedAt ? Math.max(0, now.getTime() - updatedAt.getTime()) : null,
+    ageMs: ageFrom ? Math.max(0, now.getTime() - ageFrom.getTime()) : null,
   };
 }
 
@@ -140,16 +146,20 @@ export async function readAuditOutboxTriage({
   const cutoff = new Date(now.getTime() - minAgeMs);
   const attention = {
     ...base,
-    $or: [{ updatedAt: { $lte: cutoff } }, { attempts: { $gte: minAttempts } }],
+    $or: [
+      { failedAt: { $lte: cutoff } },
+      { failedAt: null, updatedAt: { $lte: cutoff } },
+      { attempts: { $gte: minAttempts } },
+    ],
   };
 
   const [failed, matching, rows] = await Promise.all([
     AuditOutbox.countDocuments(base),
     AuditOutbox.countDocuments(attention),
     AuditOutbox.find(attention)
-      .sort({ updatedAt: 1, _id: 1 })
+      .sort({ failedAt: 1, updatedAt: 1, _id: 1 })
       .limit(limit)
-      .select('dedupeKey action entityType entityId attempts status createdAt updatedAt availableAt lastError')
+      .select('dedupeKey action entityType entityId attempts status createdAt failedAt updatedAt availableAt lastError')
       .lean<TriageRowInput[]>(),
   ]);
 

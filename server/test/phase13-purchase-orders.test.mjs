@@ -28,6 +28,8 @@ import {
 import { dbSuite } from './testEnv.mjs';
 import { ROLES } from '../src/constants/roles.ts';
 import InventoryTransaction from '../src/models/inventoryTransaction.model.ts';
+import PurchaseOrder from '../src/models/purchaseOrder.model.ts';
+import { assessPoCurrency } from '../src/services/purchaseOrderCurrencyAudit.service.ts';
 
 const { ObjectId } = mongoose.Types;
 
@@ -149,6 +151,7 @@ dbSuite('Phase 13B — purchase orders core over real HTTP', dbOk, () => {
       quantityOrdered: 2,
       quantityReceived: 0,
       remainingQuantity: 2,
+      currency: 'PHP',
       estimatedCost: 10,
     });
 
@@ -163,6 +166,73 @@ dbSuite('Phase 13B — purchase orders core over real HTTP', dbOk, () => {
     assert.equal(item.quantityReceived, 0, 'quantityReceived starts at 0');
     assert.equal(item.remainingQuantity, 2);
     assert.equal(item.unitCost, 5);
+  });
+
+  it('enforces one currency per order and leaves a legacy total unknown', async () => {
+    const usd = await newProduct(main, { currency: 'USD' });
+    const mixed = await api('POST', '/api/purchase-orders', {
+      token: main.token,
+      body: {
+        supplierId: supplierA.id,
+        locationId: locationA.id,
+        items: [
+          { productId: productA.id, quantityOrdered: 1, unitCost: 2 },
+          { productId: usd.id, quantityOrdered: 1, unitCost: 3 },
+        ],
+      },
+    });
+    assert.equal(mixed.status, 409, JSON.stringify(mixed.json));
+    assert.equal(mixed.json.code, 'PO_MIXED_CURRENCY');
+
+    const single = await api('POST', '/api/purchase-orders', {
+      token: main.token,
+      body: {
+        supplierId: supplierA.id,
+        locationId: locationA.id,
+        items: [{ productId: productA.id, quantityOrdered: 2, unitCost: 4 }],
+      },
+    });
+    assert.equal(single.status, 201, JSON.stringify(single.json));
+    assert.equal(single.json.totals.currency, 'PHP');
+    assert.equal(single.json.totals.estimatedCost, 8);
+
+    // A historical order created before the rule has no header currency. Its
+    // numeric total would silently add whatever the lines contain, so it is
+    // reported as unknown instead.
+    const legacyId = new ObjectId();
+    await PurchaseOrder.collection.insertOne({
+      _id: legacyId,
+      businessId: new ObjectId(main.businessId),
+      number: `LEGACY-${Date.now()}`,
+      supplierId: new ObjectId(supplierA.id),
+      locationId: new ObjectId(locationA.id),
+      status: 'DRAFT',
+      items: [
+        {
+          productId: new ObjectId(productA.id),
+          productName: productA.name,
+          quantityOrdered: 2,
+          quantityReceived: 0,
+          quantityCommitted: 0,
+          unitCost: 5,
+        },
+      ],
+    });
+    const legacy = await api('GET', poUrl(legacyId), { token: main.token });
+    assert.equal(legacy.status, 200, JSON.stringify(legacy.json));
+    assert.equal(legacy.json.totals.currency, null);
+    assert.equal(legacy.json.totals.estimatedCost, null);
+  });
+
+  it('classifies stored orders against the single-currency rule read-only', () => {
+    assert.deepEqual(assessPoCurrency('PHP', ['PHP', 'PHP']), {
+      verdict: 'OK',
+      currencies: ['PHP'],
+    });
+    assert.equal(assessPoCurrency(null, ['PHP']).verdict, 'MISSING_HEADER');
+    assert.equal(assessPoCurrency('PHP', ['PHP', 'USD']).verdict, 'MIXED');
+    assert.equal(assessPoCurrency('USD', ['PHP']).verdict, 'MISMATCH');
+    assert.equal(assessPoCurrency('PHP', [null]).verdict, 'PRODUCT_CURRENCY_MISSING');
   });
 
   it('numbers POs sequentially per business and independently across businesses', async () => {
@@ -441,6 +511,7 @@ dbSuite('Phase 13B — purchase orders core over real HTTP', dbOk, () => {
       quantityOrdered: 7,
       quantityReceived: 0,
       remainingQuantity: 7,
+      currency: 'PHP',
       estimatedCost: 10.5,
     });
 

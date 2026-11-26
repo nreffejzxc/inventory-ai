@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
 
+import { auditIntentSchema } from './auditIntent.schema.ts';
+
 const { Schema } = mongoose;
 
 export const PURCHASE_ORDER_STATUSES = ['DRAFT', 'OPEN', 'RECEIVED', 'CANCELED'];
@@ -44,6 +46,15 @@ const poItemSchema = new Schema(
     sku: {
       type: String,
       trim: true,
+    },
+    // Snapshot of the product's recorded tender at order time. A PO is
+    // single-currency, so every line on one order carries the same code; the
+    // header repeats it and the totals are meaningful only under that code.
+    currency: {
+      type: String,
+      uppercase: true,
+      trim: true,
+      match: [/^[A-Z]{3}$/, 'currency must be a valid ISO 4217 code'],
     },
     quantityOrdered: {
       type: Number,
@@ -256,6 +267,15 @@ const purchaseOrderSchema = new Schema(
       enum: PURCHASE_ORDER_STATUSES,
       default: 'DRAFT',
     },
+    // The one tender shared by every line. New orders must have it; historical
+    // orders created before the rule have none and are reported by
+    // `audit:po-currency` rather than silently summed as if they did.
+    currency: {
+      type: String,
+      uppercase: true,
+      trim: true,
+      match: [/^[A-Z]{3}$/, 'currency must be a valid ISO 4217 code'],
+    },
     // The client's Idempotency-Key for a create-from-restock. It is stored on
     // the DRAFT itself because the HTTP idempotency claim can be lost after the
     // document commits but before its response is recorded (process death, DB
@@ -295,6 +315,13 @@ const purchaseOrderSchema = new Schema(
     // detail endpoint's pendingClaims and recoverable by cancel + re-create.
     claims: {
       type: [poClaimSchema],
+      default: [],
+    },
+    // One durable audit intent per state change or claim-recovery outcome. It
+    // is written with the business change and cleared only after the outbox row
+    // exists; the recovery pass replays any entry a crash left behind.
+    auditIntents: {
+      type: [auditIntentSchema],
       default: [],
     },
   },

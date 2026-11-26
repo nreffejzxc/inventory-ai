@@ -8,6 +8,12 @@ import {
   enqueueAndDeliverAudit,
   type AuditOutboxEvent,
 } from './auditOutbox.service.ts';
+import {
+  assertRecoveryBudget,
+  createRecoveryBudget,
+  isRecoveryBudgetExhausted,
+  remainingMaxTimeMS,
+} from './recoveryBudget.service.ts';
 
 export const PRODUCT_IMPORT_AUDIT_STALE_MS = 60_000;
 
@@ -133,22 +139,34 @@ export async function recoverProductImportAudits({
   now = new Date(),
   limit = 50,
   businessId,
+  signal,
+  deadlineAt,
+  maxTimeMS,
 }: {
   olderThanMs?: number;
   now?: Date;
   limit?: number;
   businessId?: IdLike;
+  signal?: AbortSignal;
+  deadlineAt?: number;
+  maxTimeMS?: number;
 } = {}): Promise<{ scanned: number; enqueued: number; delivered: number; failed: number }> {
+  const empty = { scanned: 0, enqueued: 0, delivered: 0, failed: 0 };
+  const budget = createRecoveryBudget({ signal, deadlineAt, maxTimeMS });
+  if (isRecoveryBudgetExhausted(budget)) return empty;
+  assertRecoveryBudget(budget);
   const cutoff = new Date(now.getTime() - olderThanMs);
-  const rows = await ProductImport.find({
+  const query = ProductImport.find({
     ...(businessId ? { businessId: new mongoose.Types.ObjectId(String(businessId)) } : {}),
     status: 'COMPLETED',
     auditEnqueuedAt: null,
     updatedAt: { $lte: cutoff },
   })
     .sort({ updatedAt: 1, _id: 1 })
-    .limit(Math.max(0, limit))
-    .lean<ProductImportRecoveryRow[]>();
+    .limit(Math.max(0, limit));
+  const queryBudget = remainingMaxTimeMS(budget);
+  if (queryBudget !== undefined) query.maxTimeMS(queryBudget);
+  const rows = await query.lean<ProductImportRecoveryRow[]>();
 
   // Receipts completed before dedupe keys existed already have a legacy audit
   // row without a key. Fence those receipts without appending the same
@@ -171,6 +189,7 @@ export async function recoverProductImportAudits({
   let delivered = 0;
   let failed = 0;
   for (const row of rows) {
+    assertRecoveryBudget(budget);
     if (alreadyAudited.has(`${String(row.businessId)}:${String(row._id)}`)) {
       try {
         await markAuditEnqueued(row._id);

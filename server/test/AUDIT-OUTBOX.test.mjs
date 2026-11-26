@@ -35,6 +35,9 @@ import {
 } from '../src/services/stockMovementAudit.service.ts';
 import { recoverPoReceiveAudits } from '../src/services/purchaseOrderReceiveAudit.service.ts';
 import {
+  AUDIT_OUTBOX_CLAIM_STALE_MS,
+  AUDIT_OUTBOX_DELIVERY_TIMEOUT_MS,
+  deliverAuditOutbox,
   enqueueAuditOnce,
   enqueueAndDeliverAudit,
   flushAuditOutbox,
@@ -43,6 +46,7 @@ import {
   productImportAuditEvent,
   recoverProductImportAudits,
 } from '../src/services/productImportAudit.service.ts';
+import { recordAudit } from '../src/services/audit.service.ts';
 
 const { ObjectId } = mongoose.Types;
 
@@ -578,6 +582,156 @@ dbSuite('AUDIT OUTBOX — Product Import crash recovery and replay', dbOk, () =>
       1,
       'exactly one receive audit exists for the PO',
     );
+  });
+
+  it('★ keeps first failedAt across retries and clears it when the row is delivered', async () => {
+    const dedupeKey = uniqueName('failed-at');
+    const row = await enqueueAuditOnce({
+      businessId: owner.businessId,
+      action: 'PRODUCTS_IMPORTED',
+      entityType: 'PRODUCT_IMPORT',
+      dedupeKey,
+    });
+    // A value the AuditLog cast cannot accept makes the delivery deterministic without a network
+    // or a fake module. The outbox row itself is valid and is the document under test.
+    await AuditOutbox.collection.updateOne(
+      { _id: row._id },
+      { $set: { businessId: 'not-an-object-id', availableAt: new Date(0) } },
+    );
+
+    try {
+      const firstAt = new Date(Date.now() + 60_000);
+      assert.equal(await deliverAuditOutbox({ id: row._id, now: firstAt }), 'failed');
+      let stored = await AuditOutbox.findById(row._id).lean();
+      assert.ok(stored.failedAt instanceof Date, 'the first failure timestamp is persisted');
+      const firstFailedAt = stored.failedAt.getTime();
+
+      const secondAt = new Date(firstAt.getTime() + 60_000);
+      assert.equal(await deliverAuditOutbox({ id: row._id, now: secondAt }), 'failed');
+      stored = await AuditOutbox.findById(row._id).lean();
+      assert.equal(
+        stored.failedAt.getTime(),
+        firstFailedAt,
+        'a retry must not move the first-failure timestamp',
+      );
+
+      await AuditOutbox.collection.updateOne(
+        { _id: row._id },
+        { $set: { businessId: new ObjectId(owner.businessId) } },
+      );
+      assert.equal(
+        await deliverAuditOutbox({ id: row._id, now: new Date(secondAt.getTime() + 60_000) }),
+        'delivered',
+      );
+      stored = await AuditOutbox.findById(row._id).lean();
+      assert.equal(stored.status, 'DELIVERED');
+      assert.equal(stored.failedAt, undefined, 'delivery clears the failure streak');
+      assert.ok(stored.deliveredAt instanceof Date);
+    } finally {
+      await AuditOutbox.deleteMany({ dedupeKey });
+      await AuditLog.deleteMany({ dedupeKey });
+    }
+  });
+
+  it('★ a stalled audit insert cannot hold a delivery past the recovery deadline', async () => {
+    const dedupeKey = uniqueName('delivery-deadline');
+    const row = await enqueueAuditOnce({
+      businessId: owner.businessId,
+      action: 'PRODUCTS_IMPORTED',
+      entityType: 'PRODUCT_IMPORT',
+      dedupeKey,
+    });
+
+    try {
+      const timeoutMs = 60;
+      assert.ok(AUDIT_OUTBOX_DELIVERY_TIMEOUT_MS > timeoutMs);
+
+      const startedAt = Date.now();
+      const result = await deliverAuditOutbox({
+        id: row._id,
+        timeoutMs,
+        // The audit store never answers. Without the deadline this delivery —
+        // and the recovery pass awaiting it — would never finish.
+        writeAudit: () => new Promise(() => {}),
+      });
+      const elapsedMs = Date.now() - startedAt;
+
+      assert.equal(result, 'pending', 'an interrupted delivery is not reported as failed');
+      assert.ok(elapsedMs >= timeoutMs - 10, `returned before its budget: ${elapsedMs}ms`);
+      assert.ok(elapsedMs < 1_000, `delivery exceeded its deadline: ${elapsedMs}ms`);
+
+      const stalled = await AuditOutbox.findById(row._id).lean();
+      assert.equal(stalled.status, 'SENDING', 'the claim is left for the stale reclaim');
+      assert.equal(stalled.attempts, 1);
+      assert.equal(await AuditLog.countDocuments({ dedupeKey }), 0);
+
+      // A later pass reclaims the same claim and completes normally.
+      const reclaimedAt = new Date(Date.now() + AUDIT_OUTBOX_CLAIM_STALE_MS + 1_000);
+      assert.equal(
+        await deliverAuditOutbox({ id: row._id, now: reclaimedAt }),
+        'delivered',
+      );
+      assert.equal((await AuditOutbox.findById(row._id).lean()).status, 'DELIVERED');
+      assert.equal(await AuditLog.countDocuments({ dedupeKey }), 1);
+    } finally {
+      await AuditOutbox.deleteMany({ dedupeKey });
+      await AuditLog.deleteMany({ dedupeKey });
+    }
+  });
+
+  it('★ a delivery hands the remaining budget to the audit writer', async () => {
+    const dedupeKey = uniqueName('delivery-budget');
+    const row = await enqueueAuditOnce({
+      businessId: owner.businessId,
+      action: 'PRODUCTS_IMPORTED',
+      entityType: 'PRODUCT_IMPORT',
+      dedupeKey,
+    });
+
+    let seen;
+    try {
+      const result = await deliverAuditOutbox({
+        id: row._id,
+        timeoutMs: 500,
+        writeAudit: async (_event, options) => {
+          seen = options;
+          return { _id: new ObjectId() };
+        },
+      });
+
+      assert.equal(result, 'delivered');
+      assert.ok(Number.isInteger(seen?.maxTimeMS), 'the writer must receive an integer cap');
+      assert.ok(seen.maxTimeMS > 0 && seen.maxTimeMS <= 500);
+    } finally {
+      await AuditOutbox.deleteMany({ dedupeKey });
+      await AuditLog.deleteMany({ dedupeKey });
+    }
+  });
+
+  it('★ a bounded audit insert forwards maxTimeMS and writes both timestamps', async () => {
+    const businessId = new ObjectId(owner.businessId);
+    const original = AuditLog.collection.insertOne;
+    let seen;
+    AuditLog.collection.insertOne = async (doc, options) => {
+      seen = { doc, options };
+      return { acknowledged: true, insertedId: doc._id };
+    };
+
+    try {
+      const doc = await recordAudit(
+        { businessId, action: 'PRODUCTS_IMPORTED', entityType: 'PRODUCT_IMPORT' },
+        { maxTimeMS: 1_234 },
+      );
+
+      assert.equal(seen.options.maxTimeMS, 1_234);
+      assert.equal(String(seen.doc.businessId), String(businessId));
+      assert.ok(seen.doc.createdAt instanceof Date);
+      assert.ok(seen.doc.updatedAt instanceof Date);
+      assert.equal(seen.doc.dedupeKey, undefined);
+      assert.equal(String(doc._id), String(seen.doc._id));
+    } finally {
+      AuditLog.collection.insertOne = original;
+    }
   });
 
   it('★ DELIVERED rows have bounded retention while FAILED rows are never expired', async () => {

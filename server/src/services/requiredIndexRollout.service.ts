@@ -1,8 +1,13 @@
 import AuditLog, { AUDIT_DEDUPE_INDEX } from '../models/auditLog.model.ts';
+import AuditAlertDelivery, {
+  AUDIT_ALERT_DELIVERY_UNIQUE_INDEX,
+} from '../models/auditAlertDelivery.model.ts';
 import AuditOutbox, {
   AUDIT_OUTBOX_DELIVERED_TTL_INDEX,
+  AUDIT_OUTBOX_UNIQUE_INDEX,
 } from '../models/auditOutbox.model.ts';
 import InventoryTransaction, {
+  LEDGER_AUDIT_REPAIR_INDEX,
   TRANSFER_LEDGER_INDEX,
 } from '../models/inventoryTransaction.model.ts';
 import PurchaseOrder, {
@@ -18,10 +23,10 @@ import {
 } from '../config/indexReadiness.ts';
 
 /**
- * Deployment-side rollout for the six indexes that `/api/health/ready` and the
- * production boot log already require: the transfer-ledger, Draft PO request-key
- * and audit-dedupe unique guards, the DELIVERED outbox TTL, and the movement and
- * PO-receive audit-repair scans.
+ * Deployment-side rollout for the nine indexes that `/api/health/ready` and the
+ * production boot log already require: the transfer-ledger, Draft PO request-key,
+ * audit-dedupe, outbox-dedupe and alert-delivery unique guards, the DELIVERED
+ * outbox TTL, and the movement, PO-receive and direct-ledger audit-repair scans.
  *
  * The readiness checker only reads. This service is the matching write path for
  * an operator: it inspects the exact declared spec, performs a duplicate-key
@@ -79,9 +84,12 @@ export type RequiredIndexResult = {
   name: string;
   status: RequiredIndexRolloutStatus;
   reason: string | null;
+  /** Present when a unique target's duplicate diagnostic ran successfully. */
   duplicateGroups?: number;
   duplicateSample?: DuplicateGroup[];
   truncated?: boolean;
+  /** A safe error code when the read-only duplicate diagnostic could not run. */
+  duplicateError?: string;
 };
 
 export type RequiredIndexRolloutSummary = {
@@ -118,6 +126,11 @@ export const REQUIRED_INDEX_TARGETS: readonly RequiredIndexTarget[] = [
   },
   {
     label: 'audit_outbox',
+    spec: AUDIT_OUTBOX_UNIQUE_INDEX,
+    collection: AuditOutbox.collection as unknown as RequiredIndexCollection,
+  },
+  {
+    label: 'audit_outbox',
     spec: AUDIT_OUTBOX_DELIVERED_TTL_INDEX,
     collection: AuditOutbox.collection as unknown as RequiredIndexCollection,
   },
@@ -130,6 +143,16 @@ export const REQUIRED_INDEX_TARGETS: readonly RequiredIndexTarget[] = [
     label: 'purchase_orders',
     spec: PURCHASE_ORDER_RECEIVE_AUDIT_REPAIR_INDEX,
     collection: PurchaseOrder.collection as unknown as RequiredIndexCollection,
+  },
+  {
+    label: 'inventory_transactions',
+    spec: LEDGER_AUDIT_REPAIR_INDEX,
+    collection: InventoryTransaction.collection as unknown as RequiredIndexCollection,
+  },
+  {
+    label: 'audit_alert_deliveries',
+    spec: AUDIT_ALERT_DELIVERY_UNIQUE_INDEX,
+    collection: AuditAlertDelivery.collection as unknown as RequiredIndexCollection,
   },
 ];
 
@@ -197,7 +220,12 @@ export function duplicatePreflightPipeline(
     Object.keys(spec.key).map((field) => [field, `$${field}`]),
   );
   return [
-    { $match: spec.partialFilterExpression },
+    // A unique index WITHOUT a partial filter covers every document. Emitting
+    // `{ $match: undefined }` here made MongoDB reject the preflight
+    // (`Location15959`), so the alert-delivery ledger could never be created.
+    ...(spec.partialFilterExpression === undefined
+      ? []
+      : [{ $match: spec.partialFilterExpression }]),
     { $group: { _id: groupId, count: { $sum: 1 } } },
     { $match: { count: { $gt: 1 } } },
     {
@@ -242,10 +270,16 @@ function createIndexOptions(spec: RequiredIndexSpec): {
     partialFilterExpression?: Readonly<Record<string, unknown>>;
     expireAfterSeconds?: number;
   } = {};
-  // A plain repair index has no option worth naming it for. Letting MongoDB
-  // generate the name keeps this create path identical to the model's unnamed
-  // declaration, so a later boot adopts the index instead of conflicting.
-  if (spec.unique === true || spec.expireAfterSeconds !== undefined) {
+  // A plain repair index normally has no option worth naming it for. Letting
+  // MongoDB generate the name keeps that create path identical to the model's
+  // unnamed declaration, so a later boot adopts the index instead of conflicting.
+  // The direct-ledger repair index IS named in its model, so `namedInModel`
+  // keeps the rollout from creating an equivalent index under a generated name.
+  if (
+    spec.namedInModel === true ||
+    spec.unique === true ||
+    spec.expireAfterSeconds !== undefined
+  ) {
     options.name = spec.name;
   }
   if (spec.unique === true) options.unique = true;
@@ -318,42 +352,59 @@ export async function rolloutRequiredIndexes({
       continue;
     }
 
+    const status = hasExactKey(indexes, target.spec) ? 'WRONG_SHAPE' : 'MISSING';
+
+    // Read-only diagnostics are deliberately performed before the apply branch:
+    // the deployment preflight must tell an operator whether a missing unique
+    // index is blocked by existing duplicate keys, without creating anything.
+    // A failed diagnostic is reported separately and never turns a missing
+    // index into a misleading "ready" result; its exit code remains 1.
+    const duplicateFields: Partial<RequiredIndexResult> = {};
+    let duplicateDiagnosticError: string | null = null;
+    if (target.spec.unique === true) {
+      try {
+        const duplicates = await readDuplicates(
+          target.collection,
+          target.spec,
+          duplicateLimit,
+        );
+        duplicateFields.duplicateGroups = duplicates.total;
+        duplicateFields.duplicateSample = duplicates.sample;
+        if (duplicates.truncated) duplicateFields.truncated = true;
+      } catch (err) {
+        duplicateDiagnosticError = safeFailureCode(err);
+        duplicateFields.duplicateError = duplicateDiagnosticError;
+      }
+    }
+
     if (!apply) {
-      const status = hasExactKey(indexes, target.spec) ? 'WRONG_SHAPE' : 'MISSING';
-      results.push(baseResult(target, status, readiness.reason));
+      results.push(baseResult(target, status, readiness.reason, duplicateFields));
       continue;
     }
 
-    if (target.spec.unique === true) {
-      let duplicates: DuplicatePreflight;
-      try {
-        duplicates = await readDuplicates(target.collection, target.spec, duplicateLimit);
-      } catch (err) {
-        results.push(
-          baseResult(
-            target,
-            'FAILED',
-            `the duplicate preflight failed (${safeFailureCode(err)}); nothing was created`,
-          ),
-        );
-        continue;
-      }
+    if (duplicateDiagnosticError) {
+      results.push(
+        baseResult(
+          target,
+          'FAILED',
+          `the duplicate preflight failed (${duplicateDiagnosticError}); nothing was created`,
+          { duplicateError: duplicateDiagnosticError },
+        ),
+      );
+      continue;
+    }
 
-      if (duplicates.total > 0) {
-        results.push(
-          baseResult(
-            target,
-            'BLOCKED_DUPLICATES',
-            `${duplicates.total} duplicate key group(s) exist; resolve them before building the index`,
-            {
-              duplicateGroups: duplicates.total,
-              duplicateSample: duplicates.sample,
-              ...(duplicates.truncated ? { truncated: true } : {}),
-            },
-          ),
-        );
-        continue;
-      }
+    if ((duplicateFields.duplicateGroups ?? 0) > 0) {
+      const groups = duplicateFields.duplicateGroups ?? 0;
+      results.push(
+        baseResult(
+          target,
+          'BLOCKED_DUPLICATES',
+          `${groups} duplicate key group(s) exist; resolve them before building the index`,
+          duplicateFields,
+        ),
+      );
+      continue;
     }
 
     try {

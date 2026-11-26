@@ -90,7 +90,9 @@ async function main() {
   }
 
   try {
-    const totals = await runIntegrityRecoveryPass();
+    // One-shot operator recovery: the serving scheduler owns alert delivery. A CLI pass
+    // must not re-send an audit alert from a fresh process with no notification state.
+    const totals = await runIntegrityRecoveryPass({ dispatchAlerts: null });
     const payload = {
       command: 'recover:integrity',
       database,
@@ -131,12 +133,24 @@ async function main() {
       } else {
         console.log('movement receipts: not run');
       }
+      if (totals.auditRepair) {
+        const counts = { completed: 0, timed_out: 0, failed: 0, abandoned: 0 };
+        for (const outcome of totals.auditRepair.outcomes) counts[outcome.status] += 1;
+        console.log(
+          `audit repair: completed=${counts.completed} timed_out=${counts.timed_out} ` +
+            `failed=${counts.failed} abandoned=${counts.abandoned} ` +
+            `budgetMs=${totals.auditRepair.timeoutMs}`
+        );
+      }
       console.log('Anything flagged REQUIRES_ATTENTION must be reviewed by hand.');
     }
     const failed =
       (totals.transfers?.failed ?? 0) +
       (totals.claims?.failed ?? 0) +
-      (totals.movements?.failed ?? 0);
+      (totals.movements?.failed ?? 0) +
+      (totals.auditRepair?.outcomes.filter(
+        (outcome) => outcome.status !== 'completed'
+      ).length ?? 0);
     // A skipped pass is not a failed reconciliation: another instance owns the
     // lease and is doing the work. This is the duplicate-run prevention path.
     return failed > 0 ? 1 : 0;

@@ -5,6 +5,7 @@ import { buildInfo } from '../config/deploymentReadiness.ts';
 import { getDatabaseState, isDatabaseReady } from '../config/db.ts';
 import { operationalCounters } from '../config/operationalCounters.ts';
 import { readIntegrityHeartbeat } from '../services/integrityHeartbeat.service.ts';
+import { auditEmailHealth } from '../services/auditEmailHealth.service.ts';
 import { checkRequiredIndexes } from '../config/indexReadiness.ts';
 import { exchangeRateAvailability } from '../services/ai/exchangeRates.ts';
 
@@ -19,10 +20,13 @@ import { exchangeRateAvailability } from '../services/ai/exchangeRates.ts';
  *                          uptime.
  *   GET /api/health/live   200 always — process is alive. Never consults MongoDB.
  *   GET /api/health/ready  200 only when MongoDB is reachable right now AND the
- *                          six exact required indexes are present: the transfer
- *                          ledger, Draft PO request key and audit dedupe unique
- *                          guards, the DELIVERED outbox TTL, and the movement and
- *                          PO receive audit-repair indexes. Otherwise 503. This is
+ *                          nine exact required indexes are present: the transfer
+ *                          ledger, Draft PO request key, audit dedupe, outbox
+ *                          dedupe and alert delivery unique guards, the DELIVERED
+ *                          outbox TTL, and the movement and PO receive
+ *                          audit-repair indexes, and the direct-ledger audit
+ *                          repair index.
+ *                          Otherwise 503. This is
  *                          the operational readiness gate a load balancer /
  *                          orchestrator should poll.
  *
@@ -105,6 +109,9 @@ function timestamp() {
  * @param {() => ExchangeRateAvailability} [options.exchangeRates]
  *        Process-local exchange-rate availability. Published on the legacy
  *        endpoint as inert operational context; it is never a readiness input.
+ * @param {() => AuditEmailHealthSnapshot} [options.auditEmail]
+ *        Process-local audit-alert delivery health. Keyed by recipient role and
+ *        aggregate counts only, never an address; observation only.
  */
 export function createHealthHandlers({
   getState = getDatabaseState,
@@ -115,6 +122,7 @@ export function createHealthHandlers({
   readIntegrity = readIntegrityHeartbeat,
   checkIndexes = checkRequiredIndexes,
   exchangeRates = exchangeRateAvailability,
+  auditEmail = auditEmailHealth,
 } = {}) {
   return {
     // Legacy liveness + db state (kept for compatibility).
@@ -131,6 +139,7 @@ export function createHealthHandlers({
         // state, no tenant, request, URL or credential. An ECB failure must not
         // make /ready fail, so this is observation only.
         exchangeRates: exchangeRates(),
+        auditEmail: auditEmail(),
         timestamp: timestamp(),
       });
     },

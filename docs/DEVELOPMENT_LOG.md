@@ -40,9 +40,155 @@ at the end of every development session, newest entry first.
 
 ## Current position
 
-**Updated:** 2026-11-23
+**Updated:** 2026-11-25
 **Goal:** finish and harden Inventory AI **V1** through production testing. No Play Store or App
 Store release is being prepared.
+
+**Bounded recovery-fence writes and cross-process health proof (2026-11-25, local; §27LT correction):**
+durable fence persistence and clearing now have one **2 s** client deadline (`maxTimeMS` plus a
+race against the driver call), so a wedged write can no longer hold a recovery pass or the
+scheduler's `running` guard forever. Clearing is scoped to evidence present when the pass started,
+and persistence refuses to replace newer evidence, so a timed-out write cannot erase or move a
+fence backwards. A focused no-database test proves both bounds and filters; the TLI DB suite adds a
+hung-persistence-after-abandoned-audit case and a two-process writer/reader case where a fresh
+process reports `recoveryFenceSource: durable`. Typecheck, focused ESLint, the complete TLI suite
+(**18/18**), audit health (**7/7**) and the complete server suite (**3,552 tests / 571 suites, 0
+failed, 0 skipped, 0 todo, 160,021.9445 ms**) passed. No production or development database was
+changed, and no commit or deployment was made.
+
+**Bounded audit repair, durable fence evidence, real process death and disposable cleanup apply (2026-11-25, local; §27LT):**
+the six audit-repair/outbox stages after the reapers now share one absolute **60 s** deadline and
+one abort signal. A stage that drains is `timed_out` and ends the audit batch; one that ignores
+abort is `abandoned`, retains the lease and records durable evidence. `RecoveryFence`
+(`integrity_recovery_fences`) stores the abandoned stage, drain, owner, lease token and expiry;
+health reads it across restarts and instances, reports `durable`/`process`/`none`, and reconciles
+it as `fenced`/`expired`/`stale`. A real child worker was killed with `SIGKILL` mid-ledger-write;
+a second worker was `lease-held`, and after moving the stored expiry into the past a third worker
+completed exactly two ledger legs. The cleanup apply helper was exercised by the real CLI against
+the disposable `inventoryai_dev_db` on `127.0.0.1:27018`: the reviewed PAID20/ROLE fixtures were
+deleted, a genuine legacy PO survived, and a row changed after selection was excluded. Typecheck
+and focused ESLint passed; the combined focused DB set passed **49 tests / 10 suites** in
+**231,994.8622 ms** (TLI **16/16**, cleanup apply **2/2**, audit suites **31/31**; 0 failed, 0
+skipped). No production or development database was changed, and no commit or deployment was made.
+
+**Direct-ledger crash proof, read-only deployment preflight and MongoDB wrapper review (2026-11-25, local; §27LS):**
+the crash harness now kills a child at each of the four direct-ledger boundaries and runs the real
+`repairLedgerAudits`: before the insert leaves no ledger or audit, and the other three leave exactly
+one keyed audit with `auditRecordedAt` set. The harness passed **8/8** boundaries and the focused
+crash/repair/index set **46/46**. `npm run predeploy:indexes` runs the existing nine-index command
+with `--with-production`, refuses `--apply` and every other argument, and maps **0/1/2** without ever
+writing; its tests pass **5/5**. The MongoDB wrapper review removed one redundant `mkdir` and corrected
+the Guide 20 reboot wording; a marker survived stop/start and restart. Typecheck and focused ESLint
+are clean, the complete unit runner passed **2,441 tests / 487 suites (2,362 pass, 79 skipped,
+0 failed)**, documentation tests passed **31/31**, and `check-docs` indexed **95** active documents.
+No production preflight, database change, commit or deployment was made.
+
+**Recovery-fence review, PO cleanup safety and complete server verification (2026-11-25, local; §27LR):**
+the §27LP fencing path was re-reviewed and the successful-takeover case is now tested. The cleanup
+`--apply` filter was tightened to re-check the fixture marker, PAID20/ROLE number and ROLE tenant at
+delete time; pure selection and delete-filter helpers have **7** focused tests. The development
+dry run selected exactly **107** POs (**89 PAID20 + 18 ROLE TEST**), **0** excluded marker rows and
+**0** legacy rows, and the before/after content fingerprint was unchanged; nothing was deleted.
+The complete server suite passed **3,535 tests / 569 suites, 0 failed, 0 skipped, 0 todo,
+234,453.7181 ms**. Follow-ups remain planning only: bound the later audit repairs, persist fence
+evidence for cross-process health, add real OS/two-host proofs, and close the cleanup race/batch
+gaps. No production data was read or written.
+
+**Restart-safe local test MongoDB and audit follow-up assessment (2026-11-25, local; §27LQ):**
+the old `mongodb-memory-server` process used a temporary data directory. `server/scripts/test-mongo.mjs`
+now starts the cached MongoDB **7.0.28** binary on `127.0.0.1:27018` with a persistent, gitignored
+data directory at `server/.local/mongodb-test/data`; it refuses a non-7.x binary and an unmanaged
+listener. `test:mongo:start/status/stop/restart` were exercised. A marker row in
+`inventoryai_test_db` survived **stop → start** and **restart**; the data directory remained after
+stop. The DB-backed recovery, repair, crash-harness and index set passed **94/94 in 19 suites** in
+**18,622 ms** against the persistent instance. `docs/AUDIT_RECOVERY_FOLLOWUPS_2026-11-25.md` verifies
+and prioritizes LR-03, LR-04, the historical unkeyed-audit race, the missing complete-batch deadline
+and process-local repair counters. All are **unimplemented**; LR-03 and LR-04 remain open. Docker is
+still unavailable, the native path requires a cached/installed MongoDB 7 binary, and the full server
+suite was not rerun. No production or development data, configuration, commit or deployment was
+changed.
+
+**Fenced-lease visibility, DB-backed failpoints and PO fixture classification (2026-11-25, local;
+§27LP):** the requested TLI, INTEGRITY-RECOVERY, MOVEMENT-RECEIPT-RECOVERY and PO-claim suites plus
+the new health/PO tests passed **72/72 in 14 suites** on the temporary MongoDB **7.0.28** at
+`127.0.0.1:27018`; TLI alone passed **11/11** in 4 suites. Test-only failpoints hold a real transfer
+ledger insert, PO-claim release and movement-receipt ledger insert beyond a **1.5 s** deadline: each
+pass is `abandoned`, retains its lease, records a measured **~2.0 s** drain, skips later reapers, and
+a later pass is `lease-held`. Audit health/logs now expose `recoveryFence` (abandoned reaper,
+`drainMs`, owner, expiry, remaining milliseconds), with `docs/RECOVERY_FENCE_RUNBOOK.md`.
+`audit:po-currency` classifies only the seeder marker plus the PAID20/ROLE TEST number convention;
+the live read-only development run found **107 fixtures (89 PAID20 + 18 ROLE TEST), 0 legacy**, exit
+**0**. `cleanup:po-fixtures` is a reviewed dry-run-by-default, production-refusing path; it was not
+executed and no PO was modified. Typecheck **0**, focused ESLint **0**. The full suite was not rerun
+for this increment; the requested DB suites are the evidence. No production read/write, commit,
+push, merge or deployment was made.
+
+**Audit coverage, repair alerts and a restored DB suite (2026-11-25, local; §27LO):** the temporary
+MongoDB **7.0.28** restored `127.0.0.1:27018` (outside the repository, not a project dependency).
+The complete server suite passed **3,519 tests / 567 suites, 0 failed, 0 skipped, 0 todo** in
+**130,504.5644 ms (2 m 10.5 s)**; `phase-index-integrity` passed **14/14** across all nine required
+indexes. The first complete run exposed one test-isolation failure in `LEDGER-AUDIT-REPAIR`: its
+unscoped repair scan counted a parallel suite's pending ledger row. Every scan in that file is now
+tenant-scoped and the clean rerun is the result above. The review fixed a real late-audit adoption
+bug: repair now matches the expected action as well as the entity, so a transfer audit on the first
+ledger leg cannot satisfy that leg's movement repair. Audit health now reports a **15-minute**
+unconfirmed-ledger backlog (`pending`, `overdue`, oldest age and scanned/repaired/confirmed/failed
+counts) with a safe alert. A **43-entry** schema-derived matrix covers **11** models and all **40**
+actions, with explicit key shapes or `null`; 11 business models have written exclusions and the
+guard fails on synthetic new model/action inputs. Typecheck, focused ESLint and `git diff --check`
+pass. The temporary Mongo is not a Windows service and will not survive a reboot; LR-03 and LR-04
+remain open. No production read/write, commit, push, merge or deployment was made.
+
+**Bounded reaper fencing, PO fixture classification and follow-up ranking (2026-11-25, local;
+§27LN):** the watchdog review found that a timed-out reaper was abandoned while its lease was
+released, allowing a later pass to overlap work that could still write. Reapers now receive one
+absolute deadline; transfer, PO-claim and movement-receipt operations use the remaining `maxTimeMS`
+and check abort/deadline before each state change. A timeout drains for **2 s**: a callback that
+settles is `timed_out` and releases the lease; one that does not is `abandoned` and the pass retains
+the lease until expiry, skips later reapers and repairs, and returns `skipped:
+'reaper-abandoned'`. The old unsafe test was replaced with both cases. The 107 development PO
+findings are disposable fixtures: **89** in the `PAID20` performance tenant and **18** in the
+explicit `ROLE TEST` tenant, all seeded with the same note and no product currency; no data was
+modified. Pure watchdog/budget tests passed **8/8**; the non-DB suite passed **2,423 tests / 487
+suites, 2,343 passed, 79 skipped, 0 failed**. The local test MongoDB remained closed, so DB-backed
+fence/claim/movement suites were not rerun. Typecheck and focused ESLint passed. The next twelve
+items are in `docs/AUDIT_RECOVERY_PO_NEXT_2026-11-25.md`; none was implemented.
+
+**Direct-ledger audit repair and index verification (2026-11-25, local; §27LM):** the new
+`ledgerAuditRepair` scan selects marked ledger rows older than five minutes with no confirmed audit,
+confirms a late-arriving audit when present, otherwise inserts with `ledger:<txnId>:direct`, and
+deletes the audit if the row was suppressed or removed meanwhile. The normal direct path uses the
+same key. The scan is bounded by `limit` and a 10-second `maxTimeMS`; the scheduler and audit-health
+totals now include `ledger` counts. Because the old removed `ledger_audit_repair` index still exists
+in some databases with a different shape, the required new index is `ledger_direct_audit_repair`;
+readiness now covers **nine** indexes. The development preflight reported **7 READY / 2 MISSING**,
+`--apply` created both (`changed=2`), and a second preflight reported all **nine READY**. Repair
+suite **6/6**, compensation **16/16**, pure readiness/rollout **33/33**. The local test MongoDB became
+unreachable before the complete suite could be rerun; that is recorded as a limitation, not a pass.
+
+**Audit-recovery close-out (2026-11-25, local; §27LL):** the required-index review removed the last
+unused `createWithName` branch, and the new purchase-order tests caught a real restock projection
+that omitted `currency`; both are fixed. Purchase orders now snapshot one currency on the header and
+every line, refuse mixed or missing product currencies (`PO_MIXED_CURRENCY` /
+`PO_CURRENCY_REQUIRED`), and report `currency` with totals while a legacy order with lines but no
+recorded currency returns `estimatedCost: null`. `npm run audit:po-currency` is read-only; the
+development run read **107** orders, all **107** non-conforming (no resolvable product currency),
+and exited **1** without repairing anything. Each named reaper now runs under a **60 s** default
+deadline with `AbortSignal` and Mongo `maxTimeMS`, records `completed`/`timed_out`/`failed`, and the §27LL behavior was later corrected in §27LN: an abandoned reaper now retains the lease
+instead of releasing it, so a later pass cannot overlap it. The architecture verdict is **keep, with adjustments** — no replacement. The
+complete server suite passed **3,496 tests in 566 suites, 0 failed, 0 skipped, 0 todo**, in
+**124,272.3686 ms (2 m 04.3 s)**. No production read, index apply, commit, push, merge or deployment
+was made.
+
+**Audit-recovery hardening (2026-11-25, local):** the readiness gate and rollout require **eight**
+indexes — the outbox's unique `(businessId, dedupeKey)` key joins the existing seven — so exact-once
+audit delivery fails closed when it is missing. Outbox delivery runs under a **10 s** recovery
+deadline with `maxTimeMS` on every query, status write and the audit insert itself; a stalled insert
+returns `pending` instead of holding the recovery pass. A direct movement audit is now confirmed
+against its ledger row, and a compensation suppresses it first, closing the window where an audit
+landing after a PO claim reaper undo survived. A review removed the speculative
+`ledger_audit_repair` index: no code reads it and the confirmation addresses its row by `_id`. All
+results are local; **no index was applied and nothing was deployed.**
 
 **Schema-derived tenant coverage and read-only FAILED outbox triage (2026-11-23, local; §27LJ):**
 the new guard reads every registered `businessId` model and every `userId`-only model from the
@@ -1669,6 +1815,431 @@ Known limits, checked before spending one of them:
   bulk; a delivery failure is not a code regression until the provider log says so.
 
 ---
+
+## 2026-11-25 — Bounded audit repair, durable fence evidence, real process death and disposable cleanup apply (§27LT)
+
+**Goal.** Close the four audit-recovery follow-ups identified for this increment without changing the lease as the
+mutex, weakening a guarded write, or touching production/development data.
+
+**Bounded audit repairs.** `runAuditRepairStage` now runs each of the six stages under one shared
+`auditRepairTimeoutMs` deadline and one `AbortController`; each service receives the remaining
+`maxTimeMS` and absolute `deadlineAt` and rechecks the budget before its next row. A stage that
+settles during the 2 s drain is `timed_out`: later audit stages do not start and the lease is
+released. A stage that does not settle is `abandoned`: later stages do not start, the lease is
+retained and the fence is persisted. The outcomes are exposed as `auditRepair.outcomes` and the
+recovery CLI reports non-completed stages as a failure. Normal completed stages still record pass
+totals.
+
+**Durable fence evidence.** Added `server/src/models/recoveryFence.model.ts` and the singleton
+`integrity_recovery_fences` collection. `recoveryFence.service.ts` writes the abandoned stage,
+drain, lease owner, token and expiry; health prefers this durable record and labels its source.
+Reconciliation trusts it as `fenced` only when the same token/owner and a future current lease
+expiry still match. A different lease is `stale` (historical, not a pause), an expired lease is
+`expired`, and only a later pass that acquires the lease clears the record. A failed persistence
+write leaves process-local evidence and the retained lease in place.
+
+**Real process death.** `server/test/fixtures/recovery-crash-worker.mjs` is a real child process.
+The parent holds worker A at the first ledger write, starts worker B while the lease is live and
+observes `lease-held` with no transfer work, kills A with `SIGKILL`, moves the stored lease expiry
+into the past, then lets worker C take over. Exactly two ledger legs exist and B never overlapped
+A. The failpoint pauses a real write; the failure is an OS kill, not a Mongoose error injection.
+
+**Disposable cleanup apply.** `cleanup-po-fixtures.mjs` now exports
+`applyPoFixtureCleanup(selected, { beforeDelete, model })`. The CLI uses the default model; the
+hook/model are test seams. Failure is based on `stillEligible`, so a row changed after selection is
+reported as skipped/reclassified instead of failing the whole apply. The new DB suite starts the
+real CLI against `inventoryai_dev_db` on the disposable local MongoDB and verifies both reviewed
+fixture types are deleted and a genuine legacy PO remains; a second case changes a selected row in
+the hook and proves the delete-time filter excludes it. The database is dropped before and after;
+no development or production database is used.
+
+**Verification.** `npm run typecheck` exited **0**; focused ESLint exited **0**. The combined focused
+DB command passed **49 tests / 10 suites, 0 failed, 0 skipped** in **231,994.8622 ms**. TLI alone
+passed **16/16**, including the real two-worker kill/takeover and durable restart/stale/expiry
+cases; `CLEANUP-PO-FIXTURES-DB` passed **2/2**; the audit suites passed **31/31**.
+
+**Not done / risks.** The complete server suite was not rerun. The audit stages check the budget
+between rows, so one in-flight driver call can still be abandoned; the retained lease is the
+overlap guard and the next pass retries. If the durable fence write fails, a restart loses the
+explanatory record even though the lease remains retained. The takeover test moves the stored
+expiry rather than waiting the real 30 s minimum. The changed-row cleanup case uses the shared
+helper and test hook, while the CLI case covers the normal apply path. No commit, push, merge,
+deploy, production preflight or production/development cleanup was performed.
+
+## 2026-11-25 — Direct-ledger crash proof, read-only deployment index preflight and MongoDB wrapper review (§27LS)
+
+**Goal.** Review the local MongoDB wrapper and the audit-recovery assessment, implement the LR-04
+read-only deployment index preflight, and extend the child-process audit harness to the four
+direct-ledger boundaries (LR-03). No production database or configuration was touched.
+
+**Wrapper review.** The start/status/stop/restart state machine, stale-PID cleanup, unmanaged-listener
+refusal, clean admin shutdown and PID fallback are all load-bearing and were kept. One redundant
+`mkdirSync(stateRoot)` was removed because `mkdirSync(dataDir, { recursive: true })` already creates
+the parent. Guide 20 now states correctly that the **data** survives a reboot while the process must
+be restarted. On the persistent instance, `stop` ended PID 15972, `start` brought up PID 856, and a
+marker row survived stop → start; `restart` moved to PID 8248 and the marker survived again. The
+marker was removed and the database left running.
+
+**LR-03.** Added `direct-ledger-before-insert`, `direct-ledger-after-insert`,
+`direct-ledger-before-confirmation` and `direct-ledger-after-confirmation` to
+`server/scripts/audit-crash-harness.mjs`. Each child exits **86** after committing its boundary
+state; the parent invokes the real `repairLedgerAudits`. Before the insert, repair creates no ledger
+row and no audit. After the insert, repair inserts one audit with the deterministic direct key.
+Before confirmation, repair adopts the existing audit and sets `auditRecordedAt`. After
+confirmation, repair scans nothing and leaves exactly one audit. `AUDIT-CRASH-HARNESS` now asserts
+all eight cases and the marker states; the focused run passed **46/46 in 7 suites**.
+
+**LR-04.** Added `server/scripts/deploy-index-preflight.mjs` and `npm run predeploy:indexes`. It
+always invokes `migrate:required-indexes -- --with-production`, accepts no arguments, and refuses
+any forwarded `--apply` before spawning. The exit contract is **0** ready, **1** not ready
+(missing, wrong-shaped or failed verification), **2** not checked; no index is created, modified or
+dropped. `deploy-index-preflight`
+passed **5/5**, including the exact invocation, both blocking statuses and the `--apply` refusal with
+no child process. A command-level `--apply` attempt exited **2** without connecting. README and Guide
+6 document using it as Render's Pre-Deploy Command; that dashboard setting is external and was not
+changed. The existing read-only rollout tests still prove no writes on READY/MISSING/WRONG reports.
+
+**Verification.** `npm run test:audit-crash` printed **8/8 boundaries passed**; focused
+`node --test` passed **46 tests / 7 suites, 0 failed, 0 skipped**; `tsc --noEmit` exited **0**;
+focused ESLint exited **0**; the complete unit runner passed **2,441 tests / 487 suites (2,362
+passed, 79 skipped, 0 failed)** and included the new preflight test; the five documentation suites
+passed **31/31** and `node scripts/check-docs.mjs` indexed **95** active documents and exited **0**.
+The complete server suite was not rerun. No production preflight was run because it targets
+the production database and needs owner authorization.
+
+**Limitations.** The crash harness uses a child `process.exit(86)`, not an external OS kill. The
+LR-04 test proves the wrapper contract and relies on the existing read-only rollout tests for index
+inspection; it does not read production. LR-03 and LR-04 are closed. The unkeyed-audit race, the
+20-row batch deadline and durable repair counters remain unimplemented P2/P3 follow-ups.
+
+## 2026-11-25 — Recovery-fence review, PO cleanup safety and complete server verification (§27LR)
+
+**Goal.** Review the §27LP fencing and fixture work, verify the cleanup utility against the
+development database in dry-run mode, add focused selection/guard tests, and run the complete server
+suite. No production database was read or written and no PO was deleted or modified.
+
+**Review and fixes.** The abandoned/expired/takeover lease path and failpoint isolation were re-read;
+no production correctness defect was found there. One concrete cleanup deletion gap was fixed: the
+`--apply` filter now re-checks the seeder marker, PAID20/ROLE number and the selected ROLE tenant ids
+instead of relying only on the earlier `_id`/notes selection. `selectPoFixtures` and
+`buildPoFixtureDeleteFilter` are exported for testing; selection is unchanged, and importing the
+module no longer runs the command. A successful-takeover test proves an expired retained fence is
+cleared when a later pass acquires the lease. `docs/RECOVERY_FENCE_RUNBOOK.md` now states that the
+fence is process-local, does not prove the abandoned callback stopped, and that guarded writes remain
+the correctness boundary after expiry.
+
+**PO cleanup verification.** The development dry run selected **107** rows (**89 PAID20 + 18 ROLE
+TEST**), with **0** excluded marker rows and **0** legacy rows. The database contained **107** POs,
+all selected; the pre/post fingerprint over every order's `_id`, business, number, notes and
+`updatedAt` was identical (**8b6ac13f…a8ffe17b**), and the command reported nothing deleted. Negative
+guard runs refused before connecting for no `CLEANUP_CONFIRM`, the test database, production, and
+missing/wrong `CLEANUP_DB_CONFIRM` on `--apply`. The only `--apply` invocations were those refusal
+checks; no valid apply was run. New cleanup tests passed **7/7**.
+
+**Complete suite.** `npm test -- --test-concurrency=4` against `127.0.0.1:27018` /
+`inventoryai_test_db` passed **3,535 tests / 569 suites, 3,535 passed, 0 failed, 0 skipped, 0
+cancelled, 0 todo, 234,453.7181 ms (3 m 54.5 s)** across **239 files**. TLI passed **12/12**;
+typecheck **0**, focused ESLint **0**, docs **20/20** and `check-docs` **95** active documents / exit 0.
+
+**Follow-ups (planning only).** Bound the audit-repair stages under a total deadline (P1); persist
+fence evidence and expose it across processes/restarts (P2); add a real OS/driver crash and two-host
+takeover proof (P2); make cleanup apply transactional or staged with a bounded batch (P2); persist
+repair counters and a cleanup plan fingerprint (P3). No follow-up was implemented.
+
+## 2026-11-25 — Restart-safe local test MongoDB and audit follow-up assessment (§27LQ)
+
+**Goal.** Replace the temporary test-Mongo process with a restart-safe local setup, document startup
+and shutdown, and reassess the remaining audit-recovery follow-ups without implementing them.
+
+**Test MongoDB.** Docker and a system `mongod` are absent. The cached MongoDB **7.0.28** binary was
+available at `~/.cache/mongodb-binaries/mongod-x64-win32-7.0.28.exe`. Added
+`server/scripts/test-mongo.mjs` and the `test:mongo:*` scripts. It runs on `127.0.0.1:27018`, keeps
+data under `server/.local/mongodb-test/data`, logs to `mongod.log`, and records a managed PID. It
+starts detached, accepts an already-running managed instance, refuses a non-7.x binary or a port
+with no matching pid file, and shuts down through the MongoDB admin command before falling back to
+the PID. The data directory is gitignored; no Compose or production configuration changed.
+
+**Verification.** `start` reported pid **6892**; `status` matched; a marker row written in
+`inventoryai_test_db` was found after `stop`/`start` and again after `restart`; `stop` kept the data
+directory and `status` reported stopped. Guide 20 now documents the native path and Guide 6 lists the
+commands. The DB-backed set — TLI, INTEGRITY-RECOVERY, MOVEMENT-RECEIPT-RECOVERY, Phase 13 receiving,
+mutation intents, AUDIT-HEALTH, PO fixtures, LEDGER-AUDIT-REPAIR, AUDIT-CRASH-HARNESS and index
+integrity — passed **94 tests / 19 suites, 94 passed, 0 failed, 0 skipped, 18,622 ms**.
+
+**Assessment.** `docs/AUDIT_RECOVERY_FOLLOWUPS_2026-11-25.md` rechecks LR-03, LR-04, the unkeyed
+audit race, the missing absolute 20-row ledger-repair deadline, and process-local counters. It names
+the exact code and existing tests, proposes verification, and ranks the work P1/P1/P2/P2/P3. No
+follow-up was implemented; no index was applied and no production preflight was run.
+
+**Limitations.** The native path is a detached process, not a service, and depends on the cached or
+installed MongoDB 7 binary. Docker remains unverified here because it is not installed. The full
+server suite was not rerun; the 94 DB tests above are the evidence. LR-03, LR-04 and the other three
+items remain open. No production read/write, commit, push, merge or deployment was made.
+
+## 2026-11-25 — Fenced-lease visibility, DB-backed recovery failpoints and PO fixture classification (§27LP)
+
+**Goal.** Complete four ordered follow-ups: run the DB-backed recovery suites, add failpoints that
+hold transfer/PO-claim/movement writes past the reaper deadline, expose the retained lease in audit
+health/logs with a runbook, and classify PO currency fixtures without modifying any PO.
+
+**DB-backed recovery.** The temporary MongoDB 7.0.28 on `127.0.0.1:27018` remained available. The
+TLI, `INTEGRITY-RECOVERY`, `MOVEMENT-RECEIPT-RECOVERY`, `phase13-receiving` and
+`AUDIT-MUTATION-INTENTS` suites passed, together with `AUDIT-HEALTH` and
+`PO-CURRENCY-FIXTURES`: **72 tests / 14 suites, 72 passed, 0 failed, 0 skipped, 16,815.895 ms**.
+TLI alone passed **11/11** in 4 suites. The retained-lease test proves later reapers do not start and
+a later owner cannot acquire the lease; the drain test proves a settling reaper releases it.
+
+**Failpoints.** The cases live in `test/fixtures/recovery-fencing-cases.mjs`, imported by the TLI
+file so the single `integrity-recovery` lease is not raced by two test files. Each seeds the real
+intermediate row and holds one Mongoose write with `test/helpers/modelWriteFailpoint.mjs`:
+`InventoryTransaction.create` for the transfer ledger, `PurchaseOrder.updateOne` for claim release,
+and `InventoryTransaction.create` for movement replay. Every case reports `abandoned`, retains the
+lease, records `drainMs` (~2.0 s), skips later reapers, and confirms a second pass is `lease-held`.
+An expired per-operation budget writes nothing and leaves all three row states unchanged.
+
+**Fence visibility.** `recoveryFence.service.ts` and `AuditHealthSnapshot.recoveryFence` expose
+`state`, `active`, `abandonedReaper`, `abandonedAt`, `drainMs`, `leaseOwner`, `leaseExpiresAt` and
+`leaseRemainingMs`; an active fence adds a safe pause alert and monitor fields. The scheduler emits
+`[integrity-recovery] FENCED ...`; `runReaper` reports measured drain. The next successful lease
+acquisition clears the process-local state. `docs/RECOVERY_FENCE_RUNBOOK.md` documents recognition
+and the no-forced-takeover procedure.
+
+**PO fixtures.** Classification requires both the seeder marker and the fixture number convention
+(`PO-PAID20-`, or `PO-ROLE-` in the named ROLE TEST tenant). The report separates fixture/legacy
+counts and samples; a genuine order in a fixture tenant remains legacy. The live read-only run read
+**107** orders, classified **89 PAID20 + 18 ROLE TEST**, **0 legacy**, exit **0**. The new
+`cleanup:po-fixtures` command is development-only, dry-run by default, requires `CLEANUP_CONFIRM`,
+refuses production/test, and requires the named database on `--apply`. Only `--help` was executed.
+
+**Verification.** Typecheck **0**, focused ESLint **0**, focused DB **72/72** in **14 suites**, new
+failpoint cases **4/4**, TLI **11/11**, initial health/PO focused set **14/14**. The development audit
+was read-only; no cleanup was applied and no PO was modified. Production was not read or written.
+
+**Limitations.** The temporary Mongo is not a service. Fence evidence is process-local; the durable
+truth is the lease row. The 2 s drain and 10-minute TTL are constants. The cleanup removes fixture
+PO rows only; full tenant teardown remains `cleanup:roles` / `cleanup:perf-tenant`, and neither was
+run. The full server suite was not rerun for this increment.
+
+## 2026-11-25 — Audit repair review, coverage guard, repair alerts and a restored DB suite (§27LO)
+
+**Completed.** The local test MongoDB was unavailable (no Docker, no `mongod`), so a temporary
+`mongodb-memory-server@10` installed under the OS temp directory downloaded MongoDB 7.0.28 and
+served `inventoryai_test_db` on `127.0.0.1:27018`. No project manifest or dependency changed.
+
+The complete server suite passed **3,519 tests / 567 suites, 3,519 passed, 0 failed, 0 skipped, 0
+todo**, in **130,504.5644 ms (2 m 10.5 s)**. The DB-backed `phase-index-integrity` suite passed
+**14/14** in 3 suites, including all nine live required indexes. A first full run failed one
+`LEDGER-AUDIT-REPAIR` isolation assertion because its repair scan had no `businessId`; a parallel
+suite's pending row was counted. All repair calls in that file are tenant-scoped; the clean rerun is
+the result above. The focused audit-health file passed **6/6** and ledger repair **8/8**.
+
+**Review.** The repair's late-audit lookup was scoped only by business, entity type and entity id.
+It now also requires the expected action, because a transfer audit names the first ledger leg and
+could otherwise confirm that leg without its own movement audit. A regression test proves both rows
+coexist. The suppression ordering (mark suppressed before delete; confirm only a present row; delete
+an audit whose row was suppressed/removed) was re-read and left unchanged. Stale "eight required
+indexes" comments in the readiness route and index test were corrected to nine. No speculative
+refactor was made.
+
+**Repair alerts.** `auditHealth` now has `AUDIT_LEDGER_UNCONFIRMED_OVERDUE_MS` (15 minutes) and a
+`ledgerRepair` snapshot: pending/overdue rows, oldest marked age, threshold, and process-local
+scanned/repaired/confirmed/failed totals. The aggregate excludes suppressed or confirmed rows; an
+overdue backlog emits one aggregate-only alert and the monitor log now carries the pending count and
+oldest age.
+
+**Coverage guard.** `audit-coverage-matrix.mjs` declares 43 mutations across 11 models and all 40
+`AUDIT_ACTIONS`, each with an expected action and exact key shape or `dedupeKey: null`. Eleven
+business-owned non-mutation models have explicit exclusion reasons. `AUDIT-COVERAGE.test.mjs`
+derives the live model/action sets from Mongoose and the constants, fails on an undeclared new
+business model or action, and includes a synthetic negative control; it is registered in
+`run-tests.mjs` under `PURE_UNIT`.
+
+**Verification.** Server typecheck exited 0, focused ESLint exited 0, and `git diff --check` was
+clean apart from line-ending notices. The 43-entry matrix is a declaration/guard, not a claim that
+historical audit rows were replayed.
+
+**Limitations and next priority.** The temporary MongoDB is a temp-directory background process,
+not a Windows service; it will not survive its process ending or a reboot. LR-03 (direct-ledger
+crash-injection boundaries) and LR-04 (read-only deployment index preflight) remain unimplemented.
+The narrow historical unkeyed-late-audit race after the repair lookup remains possible in principle;
+the normal path is keyed, so it cannot produce that duplicate. No production read/write, commit,
+push, merge or deployment was made.
+
+## 2026-11-25 — Bounded reaper fencing, PO fixture classification and the next ranking (§27LN)
+
+**Goal.** The four ordered follow-ups: review the PO-currency and recovery-watchdog changes, bound
+individual reaper work by the watchdog deadline, classify the 107 development POs read-only, and
+rank the next audit-recovery/PO work. No production read/write, index apply, commit, push, merge or
+deployment.
+
+**Review.** `runReaper` bounded the batch with `AbortSignal` and `maxTimeMS`, but raced the callback
+against a timer and returned while it could still be running; the pass then released its lease and
+the next pass could overlap it. The existing test expected that release. The individual transfer,
+PO-claim and movement-receipt operations did not receive the signal or cap. No PO-currency
+write-path defect was found; the legacy issue and line/header audit gaps are ranked instead of
+changed without a product decision.
+
+**Implementation.** Added `recoveryBudget.service.ts` with an absolute `deadlineAt`, remaining
+`maxTimeMS`, abort/deadline assertion and `RecoveryBudgetExceeded`. The scheduler passes the absolute
+deadline to all three reapers; each operation uses the remaining cap on reads and writes and checks
+before its next transition. A timeout now aborts, drains for `REAPER_ABORT_DRAIN_MS` (2 s), then
+either continues/releases (`timed_out`) or retains the lease and skips the rest of the pass
+(`abandoned`). `recoverMovementReceiptById`/`assessMovementReceiptById` and
+`recoverTransferOperation` accept the shared budget; the ordinary movement path still uses
+`create(doc)` unchanged.
+
+**Fixture classification.** The read-only development audit reported **107** orders / **0**
+conforming, all `PRODUCT_CURRENCY_MISSING`, exit **1**. A second read-only query classified them:
+**89** in `PAID20`/`rak gears` (`6aee0e2c451a92d902af1190`) and **18** in `ROLE TEST — role boundary
+fixture (do not use)` (`6af9a5f260411adea021eebe`); all carry `Seeded purchase order for AI scale
+testing`, none has any header/line currency, and all **192** referenced products have no recorded
+currency. They are disposable fixtures, not legacy business data. Nothing was repaired or deleted.
+
+**Verification.** Typecheck and focused ESLint passed. Pure watchdog/budget tests **8/8**. The
+non-DB suite passed **2,423 tests / 487 suites, 2,343 passed, 79 skipped, 0 failed**; its first run
+failed only the module-count documentation guard, which was corrected from **266** to **267**.
+DB-backed suites could not rerun because the local test MongoDB at `127.0.0.1:27018` remained
+closed; no DB result is claimed.
+
+**Ranking.** `docs/AUDIT_RECOVERY_PO_NEXT_2026-11-25.md` ranks twelve items: fenced-reaper
+observability/runbook; complete audit/outbox budget propagation; schema-derived audit coverage;
+fixture-aware PO audit/cleanup; legacy DRAFT currency gate; line/header currency consistency;
+repair-backlog observability; crash-injection boundaries; deployment index preflight; safe replay;
+orphan-index cleanup; two-host lease/restore drill. None was implemented.
+
+## 2026-11-25 — Ledger audit repair, development indexes and ranked next work
+
+**Scope.** The four ordered follow-ups to §27LK: restore the missing §27LK record and citation,
+implement the bounded direct-ledger audit-repair scan with its index, apply the two missing required
+indexes to development and verify readiness, and rank the next work without implementing it. No
+production read or write, commit, push, merge or deployment.
+
+**Completed.**
+
+- **Records.** Added §27LK for the ledger-index removal and bounded audit insert; renumbered the
+  earlier close-out record to §27LL and added §27LM for this slice. `CLAUDE.md` now cites all three
+  and lists them in its index; the module and record counts were updated for the documentation
+  guards.
+- **Repair scan.** `ledgerAuditRepair.service.ts` scans `inventory_transactions` with an
+  `auditEnqueuedAt` older than five minutes, `auditRecordedAt` absent/null and `auditSuppressed` not
+  true, sorted by marker age and bounded by `limit`/`maxTimeMS`. It adopts a late unkeyed audit if one
+  exists; otherwise it inserts through `recordAuditOnce` with `ledger:<txnId>:direct`, then confirms
+  against the still-present row and deletes the audit if the row was suppressed or removed. The
+  normal direct movement path now uses the same deterministic key, making a concurrent repair and
+  insert idempotent.
+- **Index and scheduler.** The scan index is the partial `{ auditEnqueuedAt: 1, _id: 1 }`
+  `ledger_direct_audit_repair`; the old `ledger_audit_repair` name was not reused because an existing
+  index with that name has a different shape. Readiness, rollout and the scheduler now include the
+  scan; audit-health totals and logs carry `ledger` counts.
+- **Development indexes.** Read-only preflight: **7 READY, 2 MISSING**
+  (`ledger_direct_audit_repair`, `audit_alert_delivery_event_recipient`), `changed=0`, exit **1**.
+  `--apply`: both created, `ready=true`, `changed=2`, `attention=0`, exit **0**. Verification preflight:
+  all **nine READY**, `changed=0`, exit **0**. The original eight requested indexes are ready and the
+  ninth is the scan's index.
+- **Ranking.** `docs/AUDIT_RECOVERY_NEXT_2026-11-25.md` ranks twelve follow-ups. The top four are a
+  schema-derived audit coverage matrix, repair-backlog observability/alerting, direct-ledger
+  crash-injection boundaries and a read-only deployment index preflight. None was implemented.
+
+**Verification.** Typecheck and focused ESLint passed. `LEDGER-AUDIT-REPAIR` **6/6** (failed insert,
+late unkeyed audit, suppressed row, concurrent scans, grace window and normal key), compensation
+**16/16**, pure readiness/rollout **33/33**. The documentation checks are rerun after this edit.
+
+**Remaining.** The local test MongoDB at `127.0.0.1:27018` became unreachable after the focused tests,
+so the complete server suite and the DB-backed index-integrity rerun could not be made in this
+session. The old `ledger_audit_repair` index remains in databases that already had it; it is listed
+for the orphan-index cleanup in the ranking. No production database was read or changed.
+
+## 2026-11-25 — Audit-recovery close-out: review, single-currency POs and reaper deadlines
+
+**Scope.** The five ordered tasks for §27LL: documentation plus the complete server suite; a review
+and simplification pass; an architecture keep/adjust/replace evaluation; single-currency purchase
+orders with a legacy audit and focused tests; and per-reaper deadlines/outcomes for the transfer,
+PO-claim and movement-receipt recovery work. No production read or write, index `--apply`,
+database repair, commit, push, merge or deployment.
+
+**Completed.**
+
+- **Review.** Removed the unused `createWithName` field from `RequiredIndexSpec` and its only branch
+  in the rollout service; no spec set it after the ledger index removal. The new purchase-order
+  currency test then found that `createFromRestock` did not project `currency`, which made every
+  restock draft fail the new rule; the projection now includes it. No other dead audit-recovery
+  path was found, and no broad refactor was made.
+- **Architecture.** The durable-outbox/confirmation design is kept with adjustments, not replaced.
+  The verdict, rejected alternatives and revisit triggers are in
+  `docs/AUDIT_RECOVERY_REVIEW_2026-11-25.md` §7; no code changed for the evaluation itself.
+- **Purchase orders.** The model stores a validated three-letter code on the header and each line.
+  Create, restock and DRAFT edit collect the referenced products' currencies and refuse a missing
+  one (`409 PO_CURRENCY_REQUIRED`) or more than one (`409 PO_MIXED_CURRENCY`). Totals include
+  `currency`; a legacy order with lines but no code returns `estimatedCost: null`, while an empty
+  order returns `0`. `purchaseOrderCurrencyReport` plus `npm run audit:po-currency` are read-only,
+  bounded, refuse the test database unless explicitly production is selected, and exit `0` clean /
+  `1` findings / `2` NOT CHECKED. The development run read **107** orders, found **0** conforming
+  and **107** with no resolvable product currency, and exited **1**; nothing was repaired.
+- **Watchdog.** `runIntegrityRecoveryPass` takes `reaperTimeoutMs` (default **60 s**). Each reaper
+  runs against a wall-clock timer, receives an `AbortSignal` and the same budget as Mongo
+  `maxTimeMS`, and the three batch selectors apply it. The pass records a duration and
+  `completed`/`timed_out`/`failed` per reaper. A stuck promise is abandoned before the existing
+  `finally` releases the lease, so it cannot renew indefinitely. The TLI test supplies a
+  never-settling transfer reaper with a **50 ms** deadline and proves `timed_out`, an aborted
+  signal, a fast return and a lease the next owner can acquire.
+
+**Verification.** Server typecheck and focused ESLint passed. Purchase-order core **13/13**,
+receiving **18/18**, Restock → Draft PO **6/6**, TLI **6/6**, and the recovery/outbox/index set
+**102/102**. `audit:po-currency --help` exited **0**; the development audit was read-only and exited
+**1** with 107 findings. The first complete run failed only the two documentation-fact guards
+(module count 258 vs 265 and record count 320 vs 321); both were corrected, the guard file passed
+**9/9**, and the clean complete run passed **3,496 tests in 566 suites, 0 failed, 0 skipped, 0 todo**
+in **124,272.3686 ms (2 m 04.3 s)**.
+
+**Remaining.** The 107 development findings are legacy test data and have no resolution recorded;
+production was not read. The watchdog cannot kill a native driver call — it abandons the promise
+and relies on `maxTimeMS` plus the released lease. No deployment or mobile runtime check was made.
+
+## 2026-11-25 — Audit recovery: exact-once indexes, bounded delivery and the PO undo race (§27LK)
+
+**Complete locally. No commit, push, deployment or production data/index change.**
+
+- **Eight required indexes.** `audit_outbox (businessId, dedupeKey)` (unique, under MongoDB's
+generated name) joined `indexReadiness.ts`, the rollout targets and `migrate:required-indexes`.
+Readiness and rollout share one spec and one order; `/api/health/ready` answers `503` when it is
+missing or wrong-shaped. Review removed the speculative `ledger_audit_repair` index: the
+confirmation and suppression paths address one row by `_id`, no repair scan reads the marker pair,
+and the index would have taxed every ledger insert for no read. The marker fields stay; a future
+repair scan should add its own partial index with the scan.
+- **Bounded delivery.** `deliverAuditOutbox` claims and delivers one row under a 10-second
+`AUDIT_OUTBOX_DELIVERY_TIMEOUT_MS` budget; every query and status write carries `maxTimeMS`, and a
+timeout returns `pending` with the SENDING claim intact for the stale reclaim. The audit insert now
+carries the same cap through a direct collection insert — Mongoose's save path copies only
+writeConcern/checkKeys/session into the driver options, so `save({ maxTimeMS })` would look bounded
+and not be — and `flushAuditOutbox`'s candidate scan is bounded too. The ordinary audit path stays on
+`AuditLog.create`, preserving the failure-injection seam the H3 suites use. The dedupe key makes a
+timed-out or late insert harmless.
+- **PO undo race.** A directly audited movement now stamps `auditEnqueuedAt` on its ledger row and is
+confirmed against that row (`auditRecordedAt`). A compensation writes `auditSuppressed` and removes
+the audit before deleting the row; the confirmation refuses a suppressed or deleted row and removes
+the audit it just inserted. Both compensators — the receive undo and the claim reaper — use the
+shared `suppressMovementAudit`. The reaper previously deleted the ledger row before the audit, so an
+audit landing in that window survived an undone movement.
+
+**Docs.** `AUDIT_OUTBOX_RUNBOOK.md` opens with the index-first deployment sequence (read-only
+preflight, guarded apply, a second read requiring `ready=yes changed=0 attention=0`); the
+operational references state eight indexes, and the removed ledger row is gone. The review record is
+`AUDIT_RECOVERY_REVIEW_2026-11-25.md`.
+
+**Verification.** Typecheck passed; focused ESLint passed; readiness/rollout **33/33**;
+`phase-index-integrity` **14/14** against `127.0.0.1:27018/inventoryai_test_db`; `AUDIT-OUTBOX` +
+`AUDIT-HEALTH` **19/19** (including the forwarded-budget, bounded-insert and stalled-writer cases);
+`phase13-receiving` + `phase07a-inventory-compensation` **28/28** (including the late-audit race);
+`INTEGRITY-RECOVERY` and `phase04-inventory` passed in the combined 73-test run — the three failures
+were the audit-failure injection suites, fixed by restoring the `AuditLog.create` seam and rerun
+**28/28**; `test:audit-crash` **4/4 boundaries** with exactly one audit per case. Read-only dev
+preflight (`inventoryai_dev_db`): **7 READY, 1 MISSING** (`audit_alert_delivery_event_recipient`),
+`changed=0`, exit **1**; `inventory_transactions` has no `ledger_audit_repair` index, so the removal
+loses nothing. **Remaining risk:** the code is not deployed and the alert-delivery index is missing
+in dev, so a readiness-gated boot there would answer `503` until it is applied; the outbox unique
+build can fail if a database already holds duplicate `(businessId, dedupeKey)` rows, which the
+rollout refuses rather than resolves. A direct audit that never lands still has no automatic repair
+scan; it raises `monitorAuditFailure` and the ledger marker, not a replay.
 
 ## 2026-11-22 — Overview stock filters: review, route tests and PR #364
 

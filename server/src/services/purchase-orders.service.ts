@@ -6,11 +6,11 @@ import Product from '../models/product.model.ts';
 import Supplier from '../models/supplier.model.ts';
 import Inventory from '../models/inventory.model.ts';
 import InventoryTransaction from '../models/inventoryTransaction.model.ts';
-import AuditLog from '../models/auditLog.model.ts';
-import { inventoryService } from './inventory.service.ts';
+import { inventoryService, suppressMovementAudit } from './inventory.service.ts';
 import ApiError from '../utils/ApiError.ts';
-import { recordAudit } from './audit.service.ts';
 import { monitorAuditFailure } from './auditFailure.service.ts';
+import { createAuditIntent, deliverAuditIntent } from './auditIntent.service.ts';
+import type { AuditIntent } from '../models/auditIntent.schema.ts';
 import { enqueueAndDeliverPoReceiveAudit } from './purchaseOrderReceiveAudit.service.ts';
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES } from '../constants/audit.ts';
 
@@ -77,6 +77,7 @@ type PoItemSource = {
   productId?: unknown;
   productName?: unknown;
   sku?: unknown;
+  currency?: string;
   quantityOrdered: number;
   quantityReceived?: number;
   quantityCommitted?: number;
@@ -138,6 +139,7 @@ type PurchaseOrderSource = {
   locationId?: unknown;
   expectedAt?: unknown;
   notes?: unknown;
+  currency?: unknown;
   items: PoItemSource[];
   receipts?: ReceiptSource[];
   claims?: ClaimSource[];
@@ -154,6 +156,7 @@ type PoItemWrite = {
   productId: IdLike;
   productName: string;
   sku: string | undefined;
+  currency: string;
   quantityOrdered: number;
   quantityReceived: number;
   quantityCommitted: number;
@@ -171,6 +174,7 @@ type PoUpdateSet = {
   expectedAt?: Date;
   notes?: string;
   items?: PoItemWrite[];
+  currency?: string;
 };
 
 /** One validated order line (`parsePoLine`), asserted at the controller. */
@@ -288,33 +292,52 @@ async function assertOperationalSupplier(businessId: IdLike, supplierId: IdLike)
   return supplier;
 }
 
-/** A PO's own audit event; the PO document is authoritative, so a logging
- * failure is reported but never rolls a durable state change back. */
-async function recordPoAudit(
-  businessId: IdLike,
-  userId: IdLike,
-  action: string,
-  entityId: IdLike,
-  metadata: unknown
-) {
+/**
+ * Build the audit intent that is written in the same PO update as the state
+ * change. Once the update commits, a process death can no longer lose it; the
+ * recovery pass hands it to the outbox using the same event id.
+ */
+function poAuditIntent(userId: IdLike, action: string, metadata: unknown): AuditIntent {
+  return createAuditIntent({ action, userId, metadata });
+}
+
+async function deliverPoAudit({
+  businessId,
+  entityId,
+  intent,
+}: {
+  businessId: IdLike;
+  entityId: IdLike;
+  intent: AuditIntent;
+}) {
   try {
-    await recordAudit({
+    const result = await deliverAuditIntent({
       businessId,
-      userId,
-      action,
-      entityType: AUDIT_ENTITY_TYPES.PURCHASE_ORDER,
       entityId,
-      metadata,
+      entityType: AUDIT_ENTITY_TYPES.PURCHASE_ORDER,
+      intent,
+      clearIntent: () =>
+        PurchaseOrder.updateOne(
+          { _id: entityId, businessId, 'auditIntents.eventId': intent.eventId },
+          { $pull: { auditIntents: { eventId: intent.eventId } } },
+        ),
     });
+    if (result === 'failed') {
+      await monitorAuditFailure({
+        businessId,
+        action: intent.action,
+        entityType: AUDIT_ENTITY_TYPES.PURCHASE_ORDER,
+        entityId,
+        error: new Error('AUDIT_OUTBOX_DELIVERY_FAILED'),
+      });
+    }
   } catch (err) {
-    // `${err.message}`, narrowed. The template interpolation is left exactly as it
-    // was rather than wrapped in `String()`: interpolation performs the same
-    // ToString for every value the original could hold, and keeping it bare means
-    // the emitted JavaScript is unchanged.
-    console.error(`[purchase-orders] audit record failed for ${action} ${String(entityId)}: ${(err as { message?: unknown }).message}`);
+    console.error(
+      `[purchase-orders] audit hand-off failed for ${intent.action} ${String(entityId)}: ${(err as { message?: unknown }).message}`,
+    );
     await monitorAuditFailure({
       businessId,
-      action,
+      action: intent.action,
       entityType: AUDIT_ENTITY_TYPES.PURCHASE_ORDER,
       entityId,
       error: err,
@@ -347,11 +370,16 @@ function itemPublic(item: PoItemSource) {
   };
 }
 
-/** Totals are computed (never stored) so they cannot drift from the lines. */
-function totalsOf(items: PoItemSource[]) {
+/**
+ * Totals are computed (never stored) so they cannot drift from the lines.
+ * `estimatedCost` is meaningful only with a recorded single currency: a
+ * historical order with lines but no currency returns `null` rather than one
+ * number silently adding different tenders.
+ */
+function totalsOf(items: PoItemSource[], currency?: string) {
   const quantityOrdered = items.reduce((sum, i) => sum + (i.quantityOrdered || 0), 0);
   const quantityReceived = items.reduce((sum, i) => sum + (i.quantityReceived || 0), 0);
-  const estimatedCost = items.reduce(
+  const cost = items.reduce(
     (sum, i) => sum + (i.quantityOrdered || 0) * (i.unitCost ?? 0),
     0
   );
@@ -359,7 +387,8 @@ function totalsOf(items: PoItemSource[]) {
     quantityOrdered,
     quantityReceived,
     remainingQuantity: quantityOrdered - quantityReceived,
-    estimatedCost,
+    currency: currency ?? null,
+    estimatedCost: items.length === 0 ? 0 : currency ? cost : null,
   };
 }
 
@@ -375,7 +404,10 @@ function headerPublic(po: PurchaseOrderSource) {
     location: locationRef(po),
     expectedAt: po.expectedAt ?? undefined,
     notes: po.notes ?? undefined,
-    totals: totalsOf(items),
+    totals: totalsOf(
+      items,
+      typeof po.currency === 'string' ? po.currency : undefined
+    ),
     itemCount: items.length,
     createdAt: po.createdAt,
     updatedAt: po.updatedAt,
@@ -452,19 +484,37 @@ async function resolveOperational(
   const supplier = await assertOperationalSupplier(businessId, supplierId);
   const location = await inventoryService.assertOperationalLocation(businessId, locationId);
   const items: PoItemWrite[] = [];
+  const currencies = new Set<string>();
   for (const line of lines) {
     const product = await inventoryService.assertOperationalProduct(businessId, line.productId);
+    const currency = typeof product.currency === 'string' ? product.currency : null;
+    if (!currency) {
+      throw new ApiError(
+        409,
+        'Every purchase-order line needs a product with a recorded currency',
+        'PO_CURRENCY_REQUIRED'
+      );
+    }
+    currencies.add(currency);
     items.push({
       productId: product._id,
       productName: product.name,
       sku: product.sku || undefined,
+      currency,
       quantityOrdered: line.quantityOrdered,
       quantityReceived: 0,
       quantityCommitted: 0,
       unitCost: line.unitCost,
     });
   }
-  return { supplier, location, items };
+  if (currencies.size > 1) {
+    throw new ApiError(
+      409,
+      'A purchase order cannot mix currencies; create one order per currency',
+      'PO_MIXED_CURRENCY'
+    );
+  }
+  return { supplier, location, items, currency: [...currencies][0] };
 }
 
 /** Stable hash of the restock selection, used to reject a reused key with a new body. */
@@ -529,6 +579,7 @@ async function createDraft(
     expectedAt,
     notes,
     items,
+    currency,
     source,
     requestKey,
     requestFingerprint,
@@ -538,6 +589,7 @@ async function createDraft(
     expectedAt?: Date;
     notes?: string;
     items: PoItemWrite[];
+    currency?: string;
     source?: 'RESTOCK';
     requestKey?: string;
     requestFingerprint?: string;
@@ -545,6 +597,12 @@ async function createDraft(
 ) {
   for (let attempt = 0; attempt < PO_NUMBER_MAX_ATTEMPTS; attempt += 1) {
     const number = await nextPurchaseOrderNumber(businessId);
+    const intent = poAuditIntent(userId, AUDIT_ACTIONS.PURCHASE_ORDER_CREATED, {
+      number,
+      supplierId: String(supplierId),
+      locationId: String(locationId),
+      ...(source ? { source } : {}),
+    });
     let po;
     try {
       po = await PurchaseOrder.create({
@@ -555,7 +613,9 @@ async function createDraft(
         expectedAt,
         notes,
         status: 'DRAFT',
+        currency,
         items,
+        auditIntents: [intent],
         ...(requestKey ? { requestKey, requestFingerprint } : {}),
       });
     } catch (err) {
@@ -570,12 +630,7 @@ async function createDraft(
       }
       throw err;
     }
-    await recordPoAudit(businessId, userId, AUDIT_ACTIONS.PURCHASE_ORDER_CREATED, po._id, {
-      number: po.number,
-      supplierId: String(supplierId),
-      locationId: String(locationId),
-      ...(source ? { source } : {}),
-    });
+    await deliverPoAudit({ businessId, entityId: po._id, intent });
     return detailPublic(await fetchPo(businessId, String(po._id)));
   }
 
@@ -590,6 +645,7 @@ async function create(businessId: IdLike, userId: IdLike, payload: PoCreatePaylo
     expectedAt: payload.expectedAt,
     notes: payload.notes,
     items: refs.items,
+    currency: refs.currency,
   });
 }
 
@@ -622,7 +678,7 @@ async function createFromRestock(
     businessId: oid(businessId),
     _id: { $in: productIds.map((id) => oid(id)) },
   })
-    .select('name sku costPrice minimumStock status')
+    .select('name sku currency costPrice minimumStock status')
     .lean();
   const productById = new Map(products.map((product) => [String(product._id), product]));
 
@@ -684,8 +740,10 @@ async function createFromRestock(
     reason: 'CHANGED' | 'NO_LONGER_BELOW_MINIMUM';
   }> = [];
   const items: PoItemWrite[] = [];
+  const currencies = new Set<string>();
   payload.items.forEach((line, index) => {
     const product = productById.get(line.productId)!;
+    const currency = typeof product.currency === 'string' ? product.currency : null;
     const row = stockById.get(line.productId);
     const currentAvailableQuantity = (row?.quantity ?? 0) - (row?.reservedQuantity ?? 0);
     const currentMinimumStock = product.minimumStock ?? 0;
@@ -716,10 +774,19 @@ async function createFromRestock(
       });
       return;
     }
+    if (!currency) {
+      throw new ApiError(
+        409,
+        'Every restock line needs a product with a recorded currency',
+        'PO_CURRENCY_REQUIRED'
+      );
+    }
+    currencies.add(currency);
     items.push({
       productId: product._id,
       productName: product.name,
       sku: product.sku || undefined,
+      currency,
       quantityOrdered: Math.max(currentMinimumStock - currentAvailableQuantity, 1),
       quantityReceived: 0,
       quantityCommitted: 0,
@@ -743,12 +810,20 @@ async function createFromRestock(
     throw err;
   }
 
+  if (currencies.size > 1) {
+    throw new ApiError(
+      409,
+      'A purchase order cannot mix currencies; create one order per currency',
+      'PO_MIXED_CURRENCY'
+    );
+  }
   return createDraft(businessId, userId, {
     supplierId: supplier._id as IdLike,
     locationId: location._id as IdLike,
     expectedAt: payload.expectedAt,
     notes: payload.notes,
     items,
+    currency: [...currencies][0],
     source: 'RESTOCK',
     requestKey: idempotencyKey,
     requestFingerprint,
@@ -823,30 +898,32 @@ async function update(businessId: IdLike, id: IdLike, userId: IdLike, payload: P
     // The PO being edited was fetched with both references populated, so the
     // `_id` read off each is the referenced document's own id; the cast is the
     // boundary that says so, exactly as `supplierRef`/`locationRef` do above.
-    const { items } = await resolveOperational(
+    const { items, currency } = await resolveOperational(
       businessId,
       (existing.supplierId as SupplierRefSource)._id as IdLike,
       (existing.locationId as LocationRefSource)._id as IdLike,
       payload.items
     );
     set.items = items;
+    if (currency) set.currency = currency;
   }
 
   const changed = Object.keys(set);
   if (changed.length === 0) return detailPublic(existing);
 
+  const intent = poAuditIntent(userId, AUDIT_ACTIONS.PURCHASE_ORDER_UPDATED, {
+    number: existing.number,
+    updated: changed,
+  });
   const updated = await PurchaseOrder.findOneAndUpdate(
     { _id: oid(id), businessId: oid(businessId), status: 'DRAFT' },
-    { $set: set },
+    { $set: set, $push: { auditIntents: intent } },
     { returnDocument: 'after', runValidators: true }
   );
   if (!updated) {
     throw new ApiError(409, 'Purchase order changed concurrently; refresh and retry', 'PO_STATE_CONFLICT');
   }
-  await recordPoAudit(businessId, userId, AUDIT_ACTIONS.PURCHASE_ORDER_UPDATED, updated._id, {
-    number: updated.number,
-    updated: changed,
-  });
+  await deliverPoAudit({ businessId, entityId: updated._id, intent });
   return detailPublic(await fetchPo(businessId, id));
 }
 
@@ -863,18 +940,19 @@ async function issue(businessId: IdLike, id: IdLike, userId: IdLike) {
     throw new ApiError(409, 'This purchase order is already open', 'PO_ALREADY_OPEN');
   }
 
+  const intent = poAuditIntent(userId, AUDIT_ACTIONS.PURCHASE_ORDER_ISSUED, {
+    number: existing.number,
+    status: 'OPEN',
+  });
   const updated = await PurchaseOrder.findOneAndUpdate(
     { _id: existing._id, businessId: oid(businessId), status: 'DRAFT' },
-    { $set: { status: 'OPEN' } },
+    { $set: { status: 'OPEN' }, $push: { auditIntents: intent } },
     { returnDocument: 'after' }
   );
   if (!updated) {
     throw new ApiError(409, 'Purchase order changed concurrently; refresh and retry', 'PO_STATE_CONFLICT');
   }
-  await recordPoAudit(businessId, userId, AUDIT_ACTIONS.PURCHASE_ORDER_ISSUED, updated._id, {
-    number: updated.number,
-    status: 'OPEN',
-  });
+  await deliverPoAudit({ businessId, entityId: updated._id, intent });
   return detailPublic(await fetchPo(businessId, id));
 }
 
@@ -888,18 +966,19 @@ async function cancel(businessId: IdLike, id: IdLike, userId: IdLike) {
     throw new ApiError(409, 'A received purchase order cannot be canceled', 'PO_ALREADY_RECEIVED');
   }
 
+  const intent = poAuditIntent(userId, AUDIT_ACTIONS.PURCHASE_ORDER_CANCELED, {
+    number: existing.number,
+    status: 'CANCELED',
+  });
   const updated = await PurchaseOrder.findOneAndUpdate(
     { _id: existing._id, businessId: oid(businessId), status: { $in: ['DRAFT', 'OPEN'] } },
-    { $set: { status: 'CANCELED' } },
+    { $set: { status: 'CANCELED' }, $push: { auditIntents: intent } },
     { returnDocument: 'after' }
   );
   if (!updated) {
     throw new ApiError(409, 'Purchase order changed concurrently; refresh and retry', 'PO_STATE_CONFLICT');
   }
-  await recordPoAudit(businessId, userId, AUDIT_ACTIONS.PURCHASE_ORDER_CANCELED, updated._id, {
-    number: updated.number,
-    status: 'CANCELED',
-  });
+  await deliverPoAudit({ businessId, entityId: updated._id, intent });
   return detailPublic(await fetchPo(businessId, id));
 }
 
@@ -953,19 +1032,15 @@ async function undoStockInMovement(businessId: IdLike, move: StockInMovement) {
     return false;
   }
 
+  // Suppress and remove the audit while the ledger row still exists: a
+  // `recordMovement` that is inserting its audit right now then refuses its own
+  // row. Only afterwards is the ledger row deleted, so an insert that lands even
+  // later also finds no row to confirm against.
+  await suppressMovementAudit(businessId, txnId);
   try {
     await InventoryTransaction.deleteOne({ _id: txnId, businessId: oidBiz });
   } catch (err) {
     console.error(`[purchase-orders] receive undo: transaction delete failed for txn ${String(txnId)}:`, (err as { message?: unknown }).message);
-  }
-  try {
-    await AuditLog.deleteOne({
-      businessId: oidBiz,
-      action: AUDIT_ACTIONS.INVENTORY_STOCK_IN,
-      'metadata.inventoryTransactionId': move.transaction.id,
-    });
-  } catch (err) {
-    console.error(`[purchase-orders] receive undo: audit delete failed for txn ${String(txnId)}:`, (err as { message?: unknown }).message);
   }
   return true;
 }
@@ -1093,9 +1168,21 @@ type ReleaseClaimArgs = {
   productId: IdLike;
   quantity: number;
   claimId: mongoose.Types.ObjectId;
+  /** Optional recovery audit written atomically with the claim release. */
+  auditIntent?: AuditIntent;
+  /** Remaining reaper budget; the claim release is one bounded write. */
+  maxTimeMS?: number;
 };
 
-async function releaseClaim({ poId, oidBiz, productId, quantity, claimId }: ReleaseClaimArgs) {
+async function releaseClaim({
+  poId,
+  oidBiz,
+  productId,
+  quantity,
+  claimId,
+  auditIntent,
+  maxTimeMS,
+}: ReleaseClaimArgs) {
   return PurchaseOrder.updateOne(
     {
       _id: poId,
@@ -1105,9 +1192,11 @@ async function releaseClaim({ poId, oidBiz, productId, quantity, claimId }: Rele
     {
       $pull: { claims: { _id: claimId } },
       $inc: { 'items.$[l].quantityCommitted': -quantity },
+      ...(auditIntent ? { $push: { auditIntents: auditIntent } } : {}),
     },
     {
       arrayFilters: [{ 'l.productId': productId }],
+      ...(maxTimeMS === undefined ? {} : { maxTimeMS }),
     }
   );
 }

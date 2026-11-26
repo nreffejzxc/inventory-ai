@@ -17,6 +17,13 @@ const { Schema } = mongoose;
  *   FAILED     the last attempt failed; retained and retried after backoff, so
  *              this is a visible retry state rather than a terminal gap
  *
+ * `failedAt` is the first failure in the current failure streak, not the last
+ * retry. A row that retries every five minutes otherwise advances `updatedAt`
+ * forever and never looks old to an age-based alert. The timestamp is cleared
+ * only when the row is delivered, so a later retry cannot hide the age. The
+ * attempt count is the independent second signal: three attempts is P3 and six
+ * is P2 even when the last retry is fresh.
+ *
  * RETENTION. Only DELIVERED rows expire, through a partial TTL index on
  * `deliveredAt`. The AuditLog row is the durable governance record; the outbox
  * row is its delivery receipt and is no longer needed after the retention
@@ -25,6 +32,21 @@ const { Schema } = mongoose;
  * one would destroy the only evidence that an audit is still missing.
  */
 export const AUDIT_OUTBOX_DELIVERED_RETENTION_SECONDS = 30 * 24 * 60 * 60;
+
+/**
+ * One durable event per tenant and key: the arbiter behind `enqueueAuditOnce`
+ * and `recordAuditOnce`. Without it a concurrent enqueue appends a second row
+ * and the same audit can be delivered twice.
+ *
+ * The schema declaration stays unnamed, so a database that already carries
+ * MongoDB's generated name is adopted instead of receiving a second, equivalent
+ * index. The spec names the generated name for readiness and the rollout.
+ */
+export const AUDIT_OUTBOX_UNIQUE_INDEX = {
+  name: 'businessId_1_dedupeKey_1',
+  key: { businessId: 1, dedupeKey: 1 },
+  unique: true,
+} as const;
 
 /**
  * The single definitions used by the schema, readiness and the rollout command.
@@ -41,6 +63,12 @@ export const AUDIT_OUTBOX_DELIVERED_TTL_INDEX = {
 export const AUDIT_OUTBOX_STATUS_TRIAGE_INDEX = {
   name: 'audit_outbox_status_updated',
   key: { status: 1, updatedAt: 1 },
+} as const;
+
+/** Bounded age scan for the first-failure timestamp, not the last retry. */
+export const AUDIT_OUTBOX_FAILED_AGE_INDEX = {
+  name: 'audit_outbox_status_failed_at',
+  key: { status: 1, failedAt: 1 },
 } as const;
 
 const auditOutboxSchema = new Schema(
@@ -99,6 +127,7 @@ const auditOutboxSchema = new Schema(
     },
     claimedAt: Date,
     deliveredAt: Date,
+    failedAt: Date,
     lastError: {
       type: String,
       trim: true,
@@ -109,8 +138,9 @@ const auditOutboxSchema = new Schema(
 );
 
 // One durable event per tenant and key. A retry of the same business operation
-// finds the existing row instead of enqueueing a second copy.
-auditOutboxSchema.index({ businessId: 1, dedupeKey: 1 }, { unique: true });
+// finds the existing row instead of enqueueing a second copy. Unnamed for the
+// reason stated on `AUDIT_OUTBOX_UNIQUE_INDEX`.
+auditOutboxSchema.index(AUDIT_OUTBOX_UNIQUE_INDEX.key, { unique: true });
 // The flusher reads due work and reclaims abandoned SENDING rows.
 auditOutboxSchema.index({ status: 1, availableAt: 1 });
 auditOutboxSchema.index({ status: 1, claimedAt: 1 });
@@ -119,6 +149,8 @@ auditOutboxSchema.index({ status: 1, claimedAt: 1 });
 // Unnamed for the same reason as the movement repair key: an existing database
 // may already carry this key under Mongoose's generated name.
 auditOutboxSchema.index(AUDIT_OUTBOX_STATUS_TRIAGE_INDEX.key);
+// Age is read from the first failure, not `updatedAt`, which every retry advances.
+auditOutboxSchema.index(AUDIT_OUTBOX_FAILED_AGE_INDEX.key);
 // Bounded DELIVERED retention. The partial filter is explicit even though only
 // delivered rows carry `deliveredAt`; it states that FAILED/PENDING/SENDING rows
 // are outside the TTL boundary and cannot be removed by the TTL monitor.

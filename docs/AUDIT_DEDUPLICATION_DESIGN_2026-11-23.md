@@ -270,8 +270,10 @@ The model exports three index specifications beside the unique dedupe index: a 3
 Movement and PO receipts export their own repair indexes, on
 `(state, auditTracked, auditEnqueuedAt, updatedAt)` and
 `(receipts.receiveId, receipts.auditEnqueuedAt, updatedAt)`. The readiness gate and
-`migrate:required-indexes` check all six required indexes: the three unique guards, the TTL and both
-producer repair indexes. The status triage index remains declared but is not a readiness target.
+`migrate:required-indexes` check all nine required indexes: the five unique guards (including the
+alert-delivery ledger and the outbox's own `(businessId, dedupeKey)` key), the TTL and the
+movement and PO-receive repair indexes. The status triage index remains declared but is not a
+readiness target.
 Non-unique specifications skip duplicate preflight in the rollout. The scheduled
 recovery pass records cumulative repair totals and logs a bounded `auditHealth` snapshot: counts and
 oldest age by outbox status, unmarked completed receipts by producer, `FAILED` rows older than 15

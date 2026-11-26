@@ -149,8 +149,15 @@ dbSuite('Index integrity — declared indexes exist in the database', dbOk, () =
     assert.deepEqual(report, [], `declaration/database disagreements:\n  - ${report.join('\n  - ')}`);
   });
 
-  it('★ the readiness gate accepts all six live required indexes', async () => {
-    for (const name of ['InventoryTransaction', 'PurchaseOrder', 'AuditLog']) {
+  it('★ the readiness gate accepts all nine live required indexes', async () => {
+    for (const name of [
+      'InventoryTransaction',
+      'PurchaseOrder',
+      'AuditLog',
+      'AuditOutbox',
+      'StockMovementOperation',
+      'AuditAlertDelivery',
+    ]) {
       const model = models.find((candidate) => candidate.modelName === name);
       assert.ok(model, `${name} must be exported by the barrel`);
       await model.init();

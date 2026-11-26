@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
 
+import { auditIntentSchema } from './auditIntent.schema.ts';
+
 const { Schema } = mongoose;
 
 const supplierStatuses = ['ACTIVE', 'ARCHIVED'];
@@ -37,6 +39,10 @@ const supplierSchema = new Schema(
       type: String,
       enum: supplierStatuses,
       default: 'ACTIVE',
+    },
+    auditIntents: {
+      type: [auditIntentSchema],
+      default: [],
     },
   },
   { collection: 'suppliers', timestamps: true }

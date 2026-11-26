@@ -9,6 +9,9 @@ node_modules/
 # Logs
 logs/
 *.log
+
+# Persistent local test MongoDB data started by server/scripts/test-mongo.mjs.
+server/.local/
 npm-debug.log*
 yarn-debug.log*
 pnpm-debug.log*

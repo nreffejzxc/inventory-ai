@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import type { PipelineStage } from 'mongoose';
 
+import AuditLog from '../models/auditLog.model.ts';
 import Inventory from '../models/inventory.model.ts';
 import InventoryTransaction from '../models/inventoryTransaction.model.ts';
 import StockTransferOperation from '../models/stockTransferOperation.model.ts';
@@ -10,12 +11,18 @@ import StockMovementOperation from '../models/stockMovementOperation.model.ts';
 import Product from '../models/product.model.ts';
 import Location from '../models/location.model.ts';
 import ApiError from '../utils/ApiError.ts';
-import { recordAudit, recordAuditOnce } from './audit.service.ts';
+import { recordAuditOnce } from './audit.service.ts';
 import { monitorAuditFailure } from './auditFailure.service.ts';
 import { enqueueAndDeliverMovementAudit } from './stockMovementAudit.service.ts';
 import { recoverTransferOperation } from './stockTransferRecovery.service.ts';
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES } from '../constants/audit.ts';
 import { normaliseLookupText } from '../utils/lookupText.ts';
+import {
+  assertRecoveryBudget,
+  isRecoveryBudgetExhausted,
+  remainingMaxTimeMS,
+  type RecoveryBudget,
+} from './recoveryBudget.service.ts';
 
 const { ObjectId } = mongoose.Types;
 
@@ -30,6 +37,19 @@ const { ObjectId } = mongoose.Types;
 type IdLike = string | mongoose.Types.ObjectId;
 
 const oid = (id: IdLike) => new ObjectId(id);
+
+function boundedRecoveryQuery<T extends { maxTimeMS(ms: number): T }>(
+  query: T,
+  budget?: RecoveryBudget,
+): T {
+  const maxTimeMS = remainingMaxTimeMS(budget);
+  return maxTimeMS === undefined ? query : query.maxTimeMS(maxTimeMS);
+}
+
+function recoveryWriteOptions(budget?: RecoveryBudget): { maxTimeMS?: number } {
+  const maxTimeMS = remainingMaxTimeMS(budget);
+  return maxTimeMS === undefined ? {} : { maxTimeMS };
+}
 
 /**
  * Canonical fingerprint of one transfer request. Ids are compared in their
@@ -138,6 +158,8 @@ type MovementRecord = {
    * same event through the outbox. Historical receipts keep the direct insert.
    */
   auditViaOutbox?: boolean;
+  /** Present only on a recovery replay; bounds each query and write. */
+  budget?: RecoveryBudget;
 };
 
 /**
@@ -358,8 +380,14 @@ async function recordMovement({
   purchaseOrderClaimId,
   movementOperationId,
   auditViaOutbox = false,
+  budget,
 }: MovementRecord) {
-  const txn = await InventoryTransaction.create({
+  assertRecoveryBudget(budget);
+  const boundedOptions = (): { maxTimeMS?: number } => {
+    const maxTimeMS = remainingMaxTimeMS(budget);
+    return maxTimeMS === undefined ? {} : { maxTimeMS };
+  };
+  const doc = {
     businessId,
     productId,
     locationId,
@@ -371,16 +399,34 @@ async function recordMovement({
     reference: reference || undefined,
     purchaseOrderClaimId,
     movementOperationId,
+    // Direct audits stamp the hand-off before the insert. A row that carries
+    // this marker but no `auditRecordedAt` is exactly what the ledger repair
+    // scan looks for; an outbox-audited movement is tracked by its receipt.
+    auditEnqueuedAt: auditViaOutbox ? undefined : new Date(),
     userId,
-  });
-  if (!auditViaOutbox) {
+  };
+  // Keep the ordinary path byte-for-byte on `create(doc)`. Only a recovery
+  // replay has a budget, and Mongoose's create options expose maxTimeMS only
+  // through the array overload, so that path alone uses the one-document array.
+  const txn = budget
+    ? (await InventoryTransaction.create(
+        [doc],
+        boundedOptions() as unknown as mongoose.CreateOptions,
+      ))[0]
+    : await InventoryTransaction.create(doc);
+  if (!txn) throw new Error('inventory transaction insert returned no row');
+  if (!auditViaOutbox && !isRecoveryBudgetExhausted(budget)) {
     try {
-      await recordAudit({
+      // The key is deterministic so the repair scan and a retried insert name
+      // the same audit: whichever runs second is a duplicate-key no-op rather
+      // than a second row.
+      const audit = await recordAuditOnce({
         businessId,
         userId,
         action: AUDIT_ACTION_BY_TYPE[type],
         entityType: AUDIT_ENTITY_TYPES.INVENTORY_TRANSACTION,
         entityId: txn._id,
+        dedupeKey: `ledger:${String(txn._id)}:direct`,
         metadata: {
           productId: String(productId),
           locationId: String(locationId),
@@ -392,7 +438,21 @@ async function recordMovement({
           previousQuantity,
           newQuantity,
         },
-      });
+      }, boundedOptions());
+      // The audit is kept only while the ledger row it describes is still there.
+      // A compensation (a lost PO receive, the claim reaper) marks the row
+      // `auditSuppressed` and then removes it. This confirmation closes both
+      // orders: a suppressed or already-deleted row refuses the mark, and the
+      // audit that landed anyway deletes itself, so a compensated movement
+      // cannot leave an audit behind.
+      const confirmed = await InventoryTransaction.findOneAndUpdate(
+        { _id: txn._id, businessId, auditSuppressed: { $ne: true } },
+        { $set: { auditRecordedAt: new Date() } },
+        { returnDocument: 'after', ...boundedOptions() }
+      ).lean();
+      if (!confirmed) {
+        await AuditLog.deleteOne({ _id: audit._id, businessId });
+      }
     } catch (err) {
       // `${err.message}`, narrowed: a caught value is `unknown`, and the template
       // stringifies it exactly as the untyped code did. `String()` is what the
@@ -410,6 +470,57 @@ async function recordMovement({
     }
   }
   return txn;
+}
+
+/**
+ * Remove a movement's direct audit as part of a precise compensation.
+ *
+ * The ledger row is the arbiter, so the suppression marker is written FIRST,
+ * while the row still exists. `recordMovement`'s confirmation refuses a marked
+ * row and deletes the audit it just inserted; an audit that was already
+ * confirmed is deleted here. The caller may then delete the ledger row: a late
+ * insert finds it gone and removes itself for the same reason.
+ *
+ * Never throws. The compensation that calls it must still remove the ledger row
+ * even when the audit cleanup fails; the failure is logged, never hidden.
+ */
+export async function suppressMovementAudit(
+  businessId: IdLike,
+  transactionId: IdLike,
+  maxTimeMS?: number,
+): Promise<boolean> {
+  const oidBiz = oid(businessId);
+  const oidTxn = oid(transactionId);
+  const options = maxTimeMS === undefined ? {} : { maxTimeMS };
+  try {
+    await InventoryTransaction.updateOne(
+      { _id: oidTxn, businessId: oidBiz, auditRecordedAt: null },
+      { $set: { auditSuppressed: true } },
+      options,
+    );
+  } catch (err) {
+    console.error(
+      `[inventory] could not suppress the audit for txn ${String(oidTxn)}: ${String((err as { message?: unknown }).message)}`
+    );
+  }
+  try {
+    const removed = await AuditLog.deleteMany(
+      {
+        businessId: oidBiz,
+        entityType: AUDIT_ENTITY_TYPES.INVENTORY_TRANSACTION,
+        entityId: String(oidTxn),
+      },
+      options,
+    );
+    return (removed.deletedCount ?? 0) > 0;
+  } catch (err) {
+    // The ledger compensation still proceeds; this leaves a visible audit row
+    // rather than blocking the undo of the shelf quantity.
+    console.error(
+      `[inventory] could not remove the audit for txn ${String(oidTxn)}: ${String((err as { message?: unknown }).message)}`
+    );
+    return false;
+  }
 }
 
 /**
@@ -619,11 +730,12 @@ function movementFingerprint(input: MovementReceiptRequest): string {
 async function findMovementLedgerRow(
   businessId: IdLike,
   receiptId: mongoose.Types.ObjectId,
+  budget?: RecoveryBudget,
 ): Promise<TransactionSource | null> {
-  const row = await InventoryTransaction.findOne({
+  const row = await boundedRecoveryQuery(InventoryTransaction.findOne({
     businessId: oid(businessId),
     movementOperationId: receiptId,
-  }).lean();
+  }), budget).lean();
   // The narrow public shape is what this recovery path reads; the lean document
   // itself carries more fields than any caller needs.
   return row as unknown as TransactionSource | null;
@@ -681,6 +793,7 @@ export async function completeMovementReceipt(
   receiptId: mongoose.Types.ObjectId | null,
   response: MovementResult,
   transactionId: unknown,
+  budget?: RecoveryBudget,
 ): Promise<void> {
   if (!receiptId) return;
   try {
@@ -690,6 +803,7 @@ export async function completeMovementReceipt(
     await StockMovementOperation.updateOne(
       { _id: receiptId, state: { $ne: 'COMPLETED' } },
       { $set: { state: 'COMPLETED', response, inventoryTransactionId: transactionId } },
+      recoveryWriteOptions(budget),
     );
   } catch (err) {
     // The ledger row is already durable, so the outcome stands. The next retry
@@ -701,7 +815,10 @@ export async function completeMovementReceipt(
   // A tracked receipt hands its INVENTORY_* audit to the durable outbox. The
   // helper reads the completed receipt, so a failed completion above simply
   // leaves the recovery pass to finish it. It never throws into the caller: the
-  // movement and ledger row are already durable.
+  // movement and ledger row are already durable. If this recovery pass is out
+  // of budget, leave the hand-off to the movement-audit repair scan instead of
+  // starting a new delivery after the watchdog fired.
+  if (isRecoveryBudgetExhausted(budget)) return;
   await enqueueAndDeliverMovementAudit(receiptId, response, transactionId);
 }
 
@@ -745,11 +862,15 @@ async function failMovementReceipt(
   receiptId: mongoose.Types.ObjectId | null,
   compensated: boolean,
   err: unknown,
+  budget?: RecoveryBudget,
 ): Promise<void> {
   if (!receiptId) return;
   try {
     if (compensated) {
-      await StockMovementOperation.deleteOne({ _id: receiptId, state: { $ne: 'COMPLETED' } });
+      await StockMovementOperation.deleteOne(
+        { _id: receiptId, state: { $ne: 'COMPLETED' } },
+        recoveryWriteOptions(budget),
+      );
       return;
     }
     await StockMovementOperation.updateOne(
@@ -760,6 +881,7 @@ async function failMovementReceipt(
           failure: String((err as { message?: unknown })?.message ?? 'movement failed').slice(0, 1000),
         },
       },
+      recoveryWriteOptions(budget),
     );
   } catch (updateErr) {
     console.error(
@@ -782,10 +904,15 @@ async function failMovementReceipt(
  *      two recoverers safe);
  *   4. anything else is ambiguous and is refused for a human, never re-applied.
  */
-async function replayMovementReceipt(receipt: MovementReceiptRecord): Promise<MovementResult> {
+async function replayMovementReceipt(
+  receipt: MovementReceiptRecord,
+  budget?: RecoveryBudget,
+): Promise<MovementResult> {
+  assertRecoveryBudget(budget);
   if (receipt.state === 'COMPLETED' && receipt.response) {
     // A retry after a crash between completion and the audit hand-off repairs
     // the same dedupe key instead of returning a success with a missing audit.
+    if (isRecoveryBudgetExhausted(budget)) return receipt.response as MovementResult;
     await enqueueAndDeliverMovementAudit(
       receipt._id,
       receipt.response as MovementResult,
@@ -795,15 +922,15 @@ async function replayMovementReceipt(receipt: MovementReceiptRecord): Promise<Mo
   }
 
   const txn = receipt.inventoryTransactionId
-    ? ((await InventoryTransaction.findOne({
+    ? ((await boundedRecoveryQuery(InventoryTransaction.findOne({
         _id: receipt.inventoryTransactionId,
         businessId: receipt.businessId,
-      }).lean()) as unknown as TransactionSource | null)
-    : await findMovementLedgerRow(receipt.businessId, receipt._id);
+      }), budget).lean()) as unknown as TransactionSource | null)
+    : await findMovementLedgerRow(receipt.businessId, receipt._id, budget);
 
   if (txn) {
     const response = receiptResponse(receipt, txn);
-    await completeMovementReceipt(receipt._id, response, txn._id);
+    await completeMovementReceipt(receipt._id, response, txn._id, budget);
     return response;
   }
 
@@ -813,12 +940,12 @@ async function replayMovementReceipt(receipt: MovementReceiptRecord): Promise<Mo
     typeof receipt.previousQuantity === 'number' &&
     typeof receipt.newQuantity === 'number'
   ) {
-    const row = await Inventory.findOne({
+    const row = await boundedRecoveryQuery(Inventory.findOne({
       _id: receipt.inventoryRowId,
       businessId: receipt.businessId,
       productId: receipt.productId,
       locationId: receipt.locationId,
-    }).lean();
+    }), budget).lean();
     if (row && row.quantity === receipt.newQuantity) {
       // An adjustment's ledger quantity is the magnitude of the change; the
       // receipt stores the target it was asked for.
@@ -827,6 +954,7 @@ async function replayMovementReceipt(receipt: MovementReceiptRecord): Promise<Mo
           ? Math.abs(receipt.newQuantity - receipt.previousQuantity)
           : receipt.quantity;
       let recovered: TransactionSource | null;
+      assertRecoveryBudget(budget);
       try {
         recovered = (await recordMovement({
           businessId: receipt.businessId,
@@ -841,14 +969,15 @@ async function replayMovementReceipt(receipt: MovementReceiptRecord): Promise<Mo
           reference: receipt.reference ?? undefined,
           movementOperationId: receipt._id,
           auditViaOutbox: receipt.auditTracked === true,
+          budget,
         })) as unknown as TransactionSource;
       } catch (err) {
         if (!isDuplicateKey(err)) throw err;
-        recovered = await findMovementLedgerRow(receipt.businessId, receipt._id);
+        recovered = await findMovementLedgerRow(receipt.businessId, receipt._id, budget);
       }
       if (recovered) {
         const response = receiptResponse(receipt, recovered);
-        await completeMovementReceipt(receipt._id, response, recovered._id);
+        await completeMovementReceipt(receipt._id, response, recovered._id, budget);
         return response;
       }
     }
@@ -862,6 +991,7 @@ async function replayMovementReceipt(receipt: MovementReceiptRecord): Promise<Mo
         failure: 'the inventory write could not be proven or safely finished',
       },
     },
+    recoveryWriteOptions(budget),
   ).catch(() => undefined);
   throw new ApiError(
     409,
@@ -887,13 +1017,17 @@ export type MovementReceiptAssessment = {
  * current row exactly, proves this receipt's movement happened. A later movement
  * can leave a row at the same number without this receipt having applied.
  */
-export async function assessMovementReceiptById(id: unknown): Promise<MovementReceiptAssessment | null> {
-  const receipt = (await StockMovementOperation.findById(id).lean()) as unknown as MovementReceiptRecord | null;
+export async function assessMovementReceiptById(
+  id: unknown,
+  { budget }: { budget?: RecoveryBudget } = {},
+): Promise<MovementReceiptAssessment | null> {
+  const receipt = (await boundedRecoveryQuery(StockMovementOperation.findById(id), budget).lean()) as unknown as MovementReceiptRecord | null;
   if (!receipt) return null;
+  assertRecoveryBudget(budget);
 
   const txn = receipt.inventoryTransactionId
-    ? await InventoryTransaction.findOne({ _id: receipt.inventoryTransactionId, businessId: receipt.businessId }).lean()
-    : await findMovementLedgerRow(receipt.businessId, receipt._id);
+    ? await boundedRecoveryQuery(InventoryTransaction.findOne({ _id: receipt.inventoryTransactionId, businessId: receipt.businessId }), budget).lean()
+    : await findMovementLedgerRow(receipt.businessId, receipt._id, budget);
   if (receipt.state === 'COMPLETED') {
     if (!txn || !ledgerMatchesReceipt(receipt, txn)) {
       return { receipt, action: 'flag', evidence: 'ambiguous', ledgerId: txn ? String(txn._id) : null };
@@ -912,13 +1046,13 @@ export async function assessMovementReceiptById(id: unknown): Promise<MovementRe
     receipt.inventoryRowId != null &&
     receiptQuantitiesAreConsistent(receipt)
   ) {
-    const row = await Inventory.findOne({
+    const row = await boundedRecoveryQuery(Inventory.findOne({
       _id: receipt.inventoryRowId,
       businessId: receipt.businessId,
       productId: receipt.productId,
       locationId: receipt.locationId,
     })
-      .select('quantity')
+      .select('quantity'), budget)
       .lean();
     if (row && row.quantity === receipt.newQuantity) {
       return { receipt, action: 'recover', evidence: 'inventory-exact', ledgerId: null };
@@ -938,13 +1072,16 @@ export async function assessMovementReceiptById(id: unknown): Promise<MovementRe
  * snapshot rolls the missing row forward; anything ambiguous is flagged, never
  * guessed. The caller audits a successful recovery.
  */
-export async function recoverMovementReceiptById(id: unknown): Promise<{
+export async function recoverMovementReceiptById(
+  id: unknown,
+  { budget }: { budget?: RecoveryBudget } = {},
+): Promise<{
   state: 'COMPLETED' | 'REQUIRES_ATTENTION';
   action: 'completed' | 'flagged' | 'noop';
   transactionId?: string;
   evidence: MovementReceiptAssessment['evidence'] | 'already-completed';
 } | null> {
-  const assessment = await assessMovementReceiptById(id);
+  const assessment = await assessMovementReceiptById(id, { budget });
   if (!assessment) return null;
   if (assessment.receipt.state === 'COMPLETED') {
     return {
@@ -961,16 +1098,18 @@ export async function recoverMovementReceiptById(id: unknown): Promise<{
     // A ledger row exists but contradicts the receipt's product, location,
     // quantities or kind. That is evidence of a data problem, not permission to
     // complete the receipt; make it visible instead of replaying it.
+    assertRecoveryBudget(budget);
     await failMovementReceipt(
       assessment.receipt._id,
       false,
       new Error('the ledger row does not match the receipt snapshots'),
+      budget,
     );
     return { state: 'REQUIRES_ATTENTION', action: 'flagged', evidence: 'ambiguous' };
   }
 
   try {
-    const result = await replayMovementReceipt(assessment.receipt);
+    const result = await replayMovementReceipt(assessment.receipt, budget);
     return {
       state: 'COMPLETED',
       action: 'completed',

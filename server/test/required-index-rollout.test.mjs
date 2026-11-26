@@ -17,13 +17,20 @@ import {
   rolloutRequiredIndexes,
 } from '../src/services/requiredIndexRollout.service.ts';
 import { AUDIT_DEDUPE_INDEX } from '../src/models/auditLog.model.ts';
-import { AUDIT_OUTBOX_DELIVERED_TTL_INDEX } from '../src/models/auditOutbox.model.ts';
+import {
+  AUDIT_OUTBOX_DELIVERED_TTL_INDEX,
+  AUDIT_OUTBOX_UNIQUE_INDEX,
+} from '../src/models/auditOutbox.model.ts';
 import {
   PURCHASE_ORDER_RECEIVE_AUDIT_REPAIR_INDEX,
   PURCHASE_ORDER_REQUEST_KEY_INDEX,
 } from '../src/models/purchaseOrder.model.ts';
-import { TRANSFER_LEDGER_INDEX } from '../src/models/inventoryTransaction.model.ts';
+import {
+  LEDGER_AUDIT_REPAIR_INDEX,
+  TRANSFER_LEDGER_INDEX,
+} from '../src/models/inventoryTransaction.model.ts';
 import { MOVEMENT_AUDIT_REPAIR_INDEX } from '../src/models/stockMovementOperation.model.ts';
+import { AUDIT_ALERT_DELIVERY_UNIQUE_INDEX } from '../src/models/auditAlertDelivery.model.ts';
 
 function indexFromSpec(spec) {
   return {
@@ -100,6 +107,25 @@ describe('required-index rollout — duplicate preflight', () => {
     }
   });
 
+  it('★ omits $match when a unique index has no partial filter', () => {
+    const pipeline = duplicatePreflightPipeline(AUDIT_ALERT_DELIVERY_UNIQUE_INDEX);
+    assert.equal(pipeline.some((stage) => '$match' in stage && stage.$match == null), false);
+    assert.deepEqual(pipeline[0].$group._id, {
+      eventKey: '$eventKey',
+      recipientKey: '$recipientKey',
+    });
+  });
+
+  it('applies a unique index with no partial filter after an empty preflight', async () => {
+    const { target, calls } = fakeTarget({ spec: AUDIT_ALERT_DELIVERY_UNIQUE_INDEX });
+    const summary = await rolloutRequiredIndexes({ apply: true, targets: [target] });
+    assert.equal(summary.ready, true);
+    assert.equal(summary.changed, 1);
+    assert.equal(calls.aggregates, 1);
+    assert.equal(calls.creates, 1);
+    assert.equal('partialFilterExpression' in calls.options[0], false);
+  });
+
   it('bounds the sample and rejects an unusable limit', () => {
     const pipeline = duplicatePreflightPipeline(AUDIT_DEDUPE_INDEX, 7);
     assert.deepEqual(pipeline[3].$facet.sample, [{ $limit: 7 }]);
@@ -109,16 +135,19 @@ describe('required-index rollout — duplicate preflight', () => {
     }
   });
 
-  it('lists the six live targets in readiness order', () => {
+  it('lists the nine live targets in readiness order', () => {
     assert.deepEqual(
       REQUIRED_INDEX_TARGETS.map((target) => target.spec.name),
       [
         TRANSFER_LEDGER_INDEX.name,
         PURCHASE_ORDER_REQUEST_KEY_INDEX.name,
         AUDIT_DEDUPE_INDEX.name,
+        AUDIT_OUTBOX_UNIQUE_INDEX.name,
         AUDIT_OUTBOX_DELIVERED_TTL_INDEX.name,
         MOVEMENT_AUDIT_REPAIR_INDEX.name,
         PURCHASE_ORDER_RECEIVE_AUDIT_REPAIR_INDEX.name,
+        LEDGER_AUDIT_REPAIR_INDEX.name,
+        AUDIT_ALERT_DELIVERY_UNIQUE_INDEX.name,
       ],
     );
   });
@@ -170,6 +199,65 @@ describe('required-index rollout — read-only report', () => {
     assert.equal(summary.results[0].status, 'FAILED');
     assert.doesNotMatch(summary.results[0].reason, /connection details/);
   });
+
+  it('★ reports duplicate keys for a missing unique index without applying', async () => {
+    const sample = [
+      {
+        _id: { businessId: 'business-1', requestKey: 'same-key' },
+        count: 2,
+      },
+    ];
+    const { target, calls } = fakeTarget({
+      duplicates: { total: 2, sample },
+    });
+
+    const summary = await rolloutRequiredIndexes({ targets: [target] });
+
+    assert.equal(summary.ready, false);
+    assert.equal(summary.changed, 0);
+    assert.equal(summary.results[0].status, 'MISSING');
+    assert.equal(summary.results[0].duplicateGroups, 2);
+    assert.deepEqual(summary.results[0].duplicateSample, sample);
+    assert.equal(summary.results[0].truncated, true);
+    assert.equal(calls.aggregates, 1, 'the diagnostic is read-only but still runs');
+    assert.equal(calls.creates, 0, 'preflight must never create an index');
+  });
+
+  it('★ reports an explicit clean duplicate diagnostic for a missing unique index', async () => {
+    const { target, calls } = fakeTarget();
+
+    const summary = await rolloutRequiredIndexes({ targets: [target] });
+
+    assert.equal(summary.results[0].status, 'MISSING');
+    assert.equal(summary.results[0].duplicateGroups, 0);
+    assert.deepEqual(summary.results[0].duplicateSample, []);
+    assert.equal(summary.results[0].truncated, undefined);
+    assert.equal(calls.aggregates, 1);
+    assert.equal(calls.creates, 0);
+  });
+
+  it('does not duplicate-scan a missing non-unique index', async () => {
+    const { target, calls } = fakeTarget({ spec: LEDGER_AUDIT_REPAIR_INDEX });
+
+    const summary = await rolloutRequiredIndexes({ targets: [target] });
+
+    assert.equal(summary.results[0].status, 'MISSING');
+    assert.equal(summary.results[0].duplicateGroups, undefined);
+    assert.equal(calls.aggregates, 0);
+    assert.equal(calls.creates, 0);
+  });
+
+  it('keeps a missing unique index missing when its duplicate diagnostic fails', async () => {
+    const { target, calls } = fakeTarget({ aggregateError: new Error('aggregation failed') });
+
+    const summary = await rolloutRequiredIndexes({ targets: [target] });
+
+    assert.equal(summary.ready, false);
+    assert.equal(summary.results[0].status, 'MISSING');
+    assert.equal(summary.results[0].duplicateError, 'unknown error');
+    assert.equal(calls.aggregates, 1);
+    assert.equal(calls.creates, 0);
+  });
 });
 
 describe('required-index rollout — apply', () => {
@@ -212,6 +300,38 @@ describe('required-index rollout — apply', () => {
         partialFilterExpression:
           AUDIT_OUTBOX_DELIVERED_TTL_INDEX.partialFilterExpression,
       },
+    });
+  });
+
+  it('★ creates the named direct-ledger repair index instead of a generated name', async () => {
+    const spec = LEDGER_AUDIT_REPAIR_INDEX;
+    const { target, calls } = fakeTarget({ spec });
+
+    const summary = await rolloutRequiredIndexes({ targets: [target], apply: true });
+
+    assert.equal(summary.ready, true);
+    assert.equal(summary.results[0].status, 'CREATED');
+    assert.equal(calls.aggregates, 0, 'a plain repair index has no duplicate constraint');
+    assert.deepEqual(calls.created[0], {
+      key: spec.key,
+      options: {
+        name: spec.name,
+        partialFilterExpression: spec.partialFilterExpression,
+      },
+    });
+  });
+
+  it('★ preflights and creates the unique outbox key with its generated name', async () => {
+    const { target, calls } = fakeTarget({ spec: AUDIT_OUTBOX_UNIQUE_INDEX });
+
+    const summary = await rolloutRequiredIndexes({ targets: [target], apply: true });
+
+    assert.equal(summary.ready, true);
+    assert.equal(summary.results[0].status, 'CREATED');
+    assert.equal(calls.aggregates, 1, 'a unique target always runs the duplicate preflight');
+    assert.deepEqual(calls.created[0], {
+      key: { businessId: 1, dedupeKey: 1 },
+      options: { name: 'businessId_1_dedupeKey_1', unique: true },
     });
   });
 

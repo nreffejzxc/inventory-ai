@@ -71,8 +71,19 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * AuditLog. Must never include sensitive values (no credentials, no prices of
  * unrelated data, no internal errors).
  */
-export async function recordAudit({ businessId, userId, action, entityType, entityId, metadata, dedupeKey }: AuditEvent) {
-  return AuditLog.create({
+/** A server-side cap for a recovery-path insert; the default save path has none. */
+export type AuditWriteOptions = { maxTimeMS?: number };
+
+function auditDocument({
+  businessId,
+  userId,
+  action,
+  entityType,
+  entityId,
+  metadata,
+  dedupeKey,
+}: AuditEvent) {
+  return new AuditLog({
     businessId,
     userId: userId || null,
     action,
@@ -83,6 +94,39 @@ export async function recordAudit({ businessId, userId, action, entityType, enti
   });
 }
 
+export async function recordAudit(event: AuditEvent, options: AuditWriteOptions = {}) {
+  // The ordinary path stays on `create` unchanged: callers and tests inject an
+  // audit failure at that seam, and `save()` bypasses it.
+  if (options.maxTimeMS === undefined) {
+    return AuditLog.create({
+      businessId: event.businessId,
+      userId: event.userId || null,
+      action: event.action,
+      entityType: event.entityType,
+      entityId: event.entityId == null ? undefined : String(event.entityId),
+      metadata: event.metadata,
+      dedupeKey: event.dedupeKey?.trim() || undefined,
+    });
+  }
+  const doc = auditDocument(event);
+  // Mongoose's save path copies only writeConcern/checkKeys/session into the
+  // driver options, so `save({ maxTimeMS })` would look bounded and not be.
+  // A recovery insert therefore validates the document, stamps the two
+  // timestamp fields itself, and writes through the collection with the cap.
+  // AuditLog declares no save middleware, so this is the same document `save`
+  // would send.
+  await doc.validate();
+  const now = new Date();
+  doc.set('createdAt', now);
+  doc.set('updatedAt', now);
+  const raw = doc.toObject({ versionKey: false }) as Record<string, unknown>;
+  await AuditLog.collection.insertOne(
+    raw as unknown as Parameters<typeof AuditLog.collection.insertOne>[0],
+    { maxTimeMS: options.maxTimeMS },
+  );
+  return doc;
+}
+
 /**
  * Records a replayable event at most once per business. The unique partial index
  * on `{ businessId, dedupeKey }` is the arbiter, so two concurrent deliveries
@@ -90,14 +134,19 @@ export async function recordAudit({ businessId, userId, action, entityType, enti
  * error whose row cannot be found is rethrown rather than hidden, because that
  * means the index refused something this helper does not understand.
  */
-export async function recordAuditOnce(event: AuditEvent & { dedupeKey: string }) {
+export async function recordAuditOnce(
+  event: AuditEvent & { dedupeKey: string },
+  options: AuditWriteOptions = {},
+) {
   const dedupeKey = event.dedupeKey.trim();
   if (!dedupeKey) throw new Error('recordAuditOnce requires a non-empty dedupeKey');
   try {
-    return await recordAudit({ ...event, dedupeKey });
+    return await recordAudit({ ...event, dedupeKey }, options);
   } catch (err) {
     if ((err as { code?: unknown } | null | undefined)?.code !== 11000) throw err;
-    const existing = await AuditLog.findOne({ businessId: event.businessId, dedupeKey }).lean();
+    const query = AuditLog.findOne({ businessId: event.businessId, dedupeKey });
+    if (options.maxTimeMS !== undefined) query.maxTimeMS(options.maxTimeMS);
+    const existing = await query.lean();
     if (!existing) throw err;
     return existing;
   }

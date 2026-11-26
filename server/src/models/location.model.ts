@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
 
+import { auditIntentSchema } from './auditIntent.schema.ts';
+
 const { Schema } = mongoose;
 
 const locationStatuses = ['ACTIVE', 'ARCHIVED'];
@@ -25,6 +27,10 @@ const locationSchema = new Schema(
       type: String,
       enum: locationStatuses,
       default: 'ACTIVE',
+    },
+    auditIntents: {
+      type: [auditIntentSchema],
+      default: [],
     },
   },
   { collection: 'locations', timestamps: true }

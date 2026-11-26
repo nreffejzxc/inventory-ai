@@ -105,6 +105,7 @@ try {
   await PlatformAdmin.updateOne({ _id: second._id }, { $set: { status: 'ACTIVE' } });
 
   let refusedDisables = 0;
+  let leaseRefusals = 0;
   for (let round = 1; round <= DISABLE_ROUNDS; round += 1) {
     await PlatformAdmin.updateMany(
       { _id: { $in: [first._id, second._id] } },
@@ -134,11 +135,32 @@ try {
       `round ${round}: expected exactly one disable to commit, got ${fulfilled.length}`,
     );
     assert.equal(rejected.length, 1, `round ${round}: expected exactly one refusal`);
-    assert.equal(
-      rejected[0].reason && rejected[0].reason.code,
-      'PLATFORM_ADMIN_LAST_SUPERADMIN',
-      `round ${round}: the refusal must name the last-SUPERADMIN rule`,
+    const refusalCode = rejected[0].reason && rejected[0].reason.code;
+    assert.ok(
+      refusalCode === 'PLATFORM_ADMIN_LAST_SUPERADMIN' ||
+        refusalCode === 'PLATFORM_ADMIN_MUTATION_IN_PROGRESS',
+      `round ${round}: expected a safe refusal, got ${String(refusalCode)}`,
     );
+    if (refusalCode === 'PLATFORM_ADMIN_MUTATION_IN_PROGRESS') {
+      // The lease is a second, independent guard: losing the race to acquire it
+      // is a safe refusal. Once the winner has committed, a retry of the same
+      // target must reach the actual last-SUPERADMIN rule, so this test still
+      // proves that rule rather than merely accepting a lock conflict. The
+      // retry is bounded to one attempt and uses the same target that lost.
+      leaseRefusals += 1;
+      const loserTarget =
+        outcomes[0].status === 'rejected' ? String(first._id) : String(second._id);
+      await assert.rejects(
+        () =>
+          setPlatformAdminStatus({
+            actorId,
+            targetId: loserTarget,
+            status: 'DISABLED',
+          }),
+        (err) => err && err.code === 'PLATFORM_ADMIN_LAST_SUPERADMIN',
+        `round ${round}: a retry after the lease refusal must name the last-SUPERADMIN rule`,
+      );
+    }
 
     const active = await PlatformAdmin.countDocuments({
       role: PLATFORM_ROLES.SUPERADMIN,
@@ -178,6 +200,7 @@ try {
     JSON.stringify({
       disableRounds: DISABLE_ROUNDS,
       refusedDisables,
+      leaseRefusals,
       activeAfterDisableRaces: 1,
       deleteRaceFulfilled: mixedFulfilled.length,
       activeAfterDeleteRace: activeAfterMixed,

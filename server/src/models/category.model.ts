@@ -1,5 +1,7 @@
 import mongoose from 'mongoose';
 
+import { auditIntentSchema } from './auditIntent.schema.ts';
+
 const { Schema } = mongoose;
 
 const categoryStatuses = ['ACTIVE', 'ARCHIVED'];
@@ -25,6 +27,10 @@ const categorySchema = new Schema(
       type: String,
       enum: categoryStatuses,
       default: 'ACTIVE',
+    },
+    auditIntents: {
+      type: [auditIntentSchema],
+      default: [],
     },
   },
   { collection: 'categories', timestamps: true }

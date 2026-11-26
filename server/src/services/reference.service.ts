@@ -4,8 +4,9 @@ import Category from '../models/category.model.ts';
 import Location from '../models/location.model.ts';
 import Supplier from '../models/supplier.model.ts';
 import Product from '../models/product.model.ts';
-import { recordAudit } from './audit.service.ts';
 import { monitorAuditFailure } from './auditFailure.service.ts';
+import { createAuditIntent, deliverAuditIntent } from './auditIntent.service.ts';
+import type { AuditIntent } from '../models/auditIntent.schema.ts';
 import { notFound } from '../utils/errors.ts';
 import ApiError from '../utils/ApiError.ts';
 import {
@@ -71,20 +72,51 @@ type ReferenceListFilters = {
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * Reference creates/updates are committed before this audit write. A failed trail
- * insert must not turn a saved category/location/supplier into a 500 and invite a
- * duplicate retry; log the gap instead.
+ * The intent is part of the reference write, not a second best-effort write.
+ * Clearing it is safe only after the outbox row exists; replay uses the same
+ * event id and the audit log's dedupe key.
  */
-async function safeRecordReferenceAudit(payload: Parameters<typeof recordAudit>[0]) {
+async function deliverReferenceAudit<Doc>({
+  Model,
+  businessId,
+  entityId,
+  entityType,
+  intent,
+}: {
+  Model: Model<Doc>;
+  businessId: string;
+  entityId: string;
+  entityType: string;
+  intent: AuditIntent;
+}) {
   try {
-    await recordAudit(payload);
+    const result = await deliverAuditIntent({
+      businessId,
+      entityId,
+      entityType,
+      intent,
+      clearIntent: () =>
+        Model.updateOne(
+          { _id: entityId, businessId, 'auditIntents.eventId': intent.eventId } as QueryFilter<Doc>,
+          { $pull: { auditIntents: { eventId: intent.eventId } } } as never,
+        ),
+    });
+    if (result === 'failed') {
+      await monitorAuditFailure({
+        businessId,
+        action: intent.action,
+        entityType,
+        entityId,
+        error: new Error('AUDIT_OUTBOX_DELIVERY_FAILED'),
+      });
+    }
   } catch (err) {
-    console.error(`[reference] audit write failed after commit: ${String((err as { message?: unknown }).message)}`);
+    console.error(`[reference] audit hand-off failed after commit: ${String((err as { message?: unknown }).message)}`);
     await monitorAuditFailure({
-      businessId: payload.businessId,
-      action: payload.action,
-      entityType: payload.entityType,
-      entityId: payload.entityId,
+      businessId,
+      action: intent.action,
+      entityType,
+      entityId,
       error: err,
     });
   }
@@ -141,18 +173,17 @@ export function createReferenceService<Doc extends ReferenceDocShape>({
       for (const field of fields) {
         if (payload[field] != null) data[field] = payload[field];
       }
+      const intent = createAuditIntent({
+        action: actions.create,
+        userId,
+        metadata: { name: payload.name },
+      });
+      data.auditIntents = [intent];
       // `data` carries the resource's own extra fields by name, which no schema
       // type declares, so its static type is a record. It IS the object the
       // untyped code passed, and the schema casts and validates it identically.
-      const doc = await Model.create(data as Partial<Doc>);
-      await safeRecordReferenceAudit({
-        businessId,
-        userId,
-        action: actions.create,
-        entityType,
-        entityId: doc._id,
-        metadata: { name: doc.name },
-      });
+      const doc = await Model.create(data as unknown as Partial<Doc>);
+      await deliverReferenceAudit({ Model, businessId, entityId: String(doc._id), entityType, intent });
       return doc;
     },
 
@@ -214,15 +245,14 @@ export function createReferenceService<Doc extends ReferenceDocShape>({
         }
       }
       if (updatedFields.length > 0) {
-        await doc.save();
-        await safeRecordReferenceAudit({
-          businessId,
-          userId,
+        const intent = createAuditIntent({
           action: actions.update,
-          entityType,
-          entityId: doc._id,
+          userId,
           metadata: { updated: updatedFields },
         });
+        (doc as unknown as { auditIntents: AuditIntent[] }).auditIntents.push(intent);
+        await doc.save();
+        await deliverReferenceAudit({ Model, businessId, entityId: String(doc._id), entityType, intent });
       }
       return doc;
     },
@@ -237,16 +267,15 @@ export function createReferenceService<Doc extends ReferenceDocShape>({
         await beforeArchive(businessId, id);
       }
 
-      doc.status = status;
-      await doc.save();
-      await safeRecordReferenceAudit({
-        businessId,
-        userId,
+      const intent = createAuditIntent({
         action: status === 'ARCHIVED' ? actions.archive : actions.update,
-        entityType,
-        entityId: doc._id,
+        userId,
         metadata: { status },
       });
+      doc.status = status;
+      (doc as unknown as { auditIntents: AuditIntent[] }).auditIntents.push(intent);
+      await doc.save();
+      await deliverReferenceAudit({ Model, businessId, entityId: String(doc._id), entityType, intent });
       return doc;
     },
   };

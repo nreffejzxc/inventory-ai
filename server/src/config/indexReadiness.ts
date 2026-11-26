@@ -1,8 +1,13 @@
 import AuditLog, { AUDIT_DEDUPE_INDEX } from '../models/auditLog.model.ts';
+import AuditAlertDelivery, {
+  AUDIT_ALERT_DELIVERY_UNIQUE_INDEX,
+} from '../models/auditAlertDelivery.model.ts';
 import AuditOutbox, {
   AUDIT_OUTBOX_DELIVERED_TTL_INDEX,
+  AUDIT_OUTBOX_UNIQUE_INDEX,
 } from '../models/auditOutbox.model.ts';
 import InventoryTransaction, {
+  LEDGER_AUDIT_REPAIR_INDEX,
   TRANSFER_LEDGER_INDEX,
 } from '../models/inventoryTransaction.model.ts';
 import PurchaseOrder, {
@@ -51,6 +56,8 @@ export type RequiredIndexSpec = {
   readonly unique?: true;
   readonly partialFilterExpression?: Readonly<Record<string, unknown>>;
   readonly expireAfterSeconds?: number;
+  /** The model declares this name, so the rollout must create it with that name. */
+  readonly namedInModel?: true;
 };
 
 /** Used by the boot line so the count cannot drift from the checks below. */
@@ -58,20 +65,28 @@ export const REQUIRED_INDEX_SPECS: readonly RequiredIndexSpec[] = [
   TRANSFER_LEDGER_INDEX,
   PURCHASE_ORDER_REQUEST_KEY_INDEX,
   AUDIT_DEDUPE_INDEX,
+  AUDIT_OUTBOX_UNIQUE_INDEX,
   AUDIT_OUTBOX_DELIVERED_TTL_INDEX,
   MOVEMENT_AUDIT_REPAIR_INDEX,
   PURCHASE_ORDER_RECEIVE_AUDIT_REPAIR_INDEX,
+  LEDGER_AUDIT_REPAIR_INDEX,
+  AUDIT_ALERT_DELIVERY_UNIQUE_INDEX,
 ];
 
 /** A readiness probe must not wait indefinitely on a wedged database. */
-export const INDEX_INSPECTION_TIMEOUT_MS = 2_500;
+export const INDEX_INSPECTION_TIMEOUT_MS = 3_500;
+
+const INDEX_INSPECTION_TIMEOUT_CODE = 'INDEX_INSPECTION_TIMED_OUT';
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error('index inspection timed out')),
-      timeoutMs
-    );
+    const timer = setTimeout(() => {
+      reject(
+        Object.assign(new Error('index inspection timed out'), {
+          code: INDEX_INSPECTION_TIMEOUT_CODE,
+        })
+      );
+    }, timeoutMs);
     timer.unref?.();
     promise.then(
       (value) => {
@@ -236,15 +251,26 @@ export function evaluateTransferLedgerIndex(indexes: unknown[]): IndexReadiness 
 /** Inspect one model's live index list. Any inspection failure is not ready. */
 export async function checkRequiredIndex(
   model: IndexModel,
-  spec: RequiredIndexSpec
+  spec: RequiredIndexSpec,
+  { timeoutMs = INDEX_INSPECTION_TIMEOUT_MS }: { timeoutMs?: number } = {}
 ): Promise<IndexReadiness> {
+  const startedAt = Date.now();
   try {
-    const indexes = await withTimeout(
-      model.collection.indexes(),
-      INDEX_INSPECTION_TIMEOUT_MS
-    );
+    const indexes = await withTimeout(model.collection.indexes(), timeoutMs);
     return evaluateRequiredIndex(indexes, spec);
   } catch (err) {
+    if (
+      (err as { code?: unknown } | null)?.code === INDEX_INSPECTION_TIMEOUT_CODE
+    ) {
+      const elapsedMs = Math.max(0, Date.now() - startedAt);
+      return {
+        ready: false,
+        name: spec.name,
+        reason:
+          `the ${spec.name} index inspection timed out after ${elapsedMs}ms ` +
+          `(limit ${timeoutMs}ms)`,
+      };
+    }
     if ((err as { codeName?: unknown } | null)?.codeName === 'NamespaceNotFound') {
       return {
         ready: false,
@@ -284,6 +310,19 @@ export async function checkAuditDedupeIndex({
   return checkRequiredIndex(model, AUDIT_DEDUPE_INDEX);
 }
 
+/**
+ * The outbox's unique `(businessId, dedupeKey)` row is the exactly-once boundary
+ * for a durable audit hand-off. Readiness fails closed when it is missing or not
+ * unique, because a concurrent enqueue would otherwise append a second event.
+ */
+export async function checkAuditOutboxUniqueIndex({
+  model = AuditOutbox,
+}: {
+  model?: IndexModel;
+} = {}): Promise<IndexReadiness> {
+  return checkRequiredIndex(model, AUDIT_OUTBOX_UNIQUE_INDEX);
+}
+
 export async function checkAuditOutboxTtlIndex({
   model = AuditOutbox,
 }: {
@@ -308,6 +347,28 @@ export async function checkPoReceiveAuditRepairIndex({
   return checkRequiredIndex(model, PURCHASE_ORDER_RECEIVE_AUDIT_REPAIR_INDEX);
 }
 
+/** Bounds the direct-ledger audit repair scan by its age fence and sort. */
+export async function checkLedgerAuditRepairIndex({
+  model = InventoryTransaction,
+}: {
+  model?: IndexModel;
+} = {}): Promise<IndexReadiness> {
+  return checkRequiredIndex(model, LEDGER_AUDIT_REPAIR_INDEX);
+}
+
+/**
+ * The alert delivery ledger's unique `(eventKey, recipientKey)` row is the
+ * idempotency boundary for operator email. Readiness must fail closed when it is
+ * missing, because a retry would otherwise append a duplicate recipient row.
+ */
+export async function checkAuditAlertDeliveryIndex({
+  model = AuditAlertDelivery,
+}: {
+  model?: IndexModel;
+} = {}): Promise<IndexReadiness> {
+  return checkRequiredIndex(model, AUDIT_ALERT_DELIVERY_UNIQUE_INDEX);
+}
+
 type RequiredIndexCheck = {
   spec: RequiredIndexSpec;
   check: () => Promise<IndexReadiness>;
@@ -321,24 +382,33 @@ export async function checkRequiredIndexes({
   checkTransferLedger = checkTransferLedgerIndex,
   checkPurchaseOrderRequestKey = checkPurchaseOrderRequestKeyIndex,
   checkAuditDedupe = checkAuditDedupeIndex,
+  checkAuditOutboxUnique = checkAuditOutboxUniqueIndex,
   checkAuditOutboxTtl = checkAuditOutboxTtlIndex,
   checkMovementAuditRepair = checkMovementAuditRepairIndex,
   checkPoReceiveAuditRepair = checkPoReceiveAuditRepairIndex,
+  checkLedgerAuditRepair = checkLedgerAuditRepairIndex,
+  checkAuditAlertDelivery = checkAuditAlertDeliveryIndex,
 }: {
   checkTransferLedger?: () => Promise<IndexReadiness>;
   checkPurchaseOrderRequestKey?: () => Promise<IndexReadiness>;
   checkAuditDedupe?: () => Promise<IndexReadiness>;
+  checkAuditOutboxUnique?: () => Promise<IndexReadiness>;
   checkAuditOutboxTtl?: () => Promise<IndexReadiness>;
   checkMovementAuditRepair?: () => Promise<IndexReadiness>;
   checkPoReceiveAuditRepair?: () => Promise<IndexReadiness>;
+  checkLedgerAuditRepair?: () => Promise<IndexReadiness>;
+  checkAuditAlertDelivery?: () => Promise<IndexReadiness>;
 } = {}): Promise<RequiredIndexesReadiness> {
   const checks: RequiredIndexCheck[] = [
     { spec: TRANSFER_LEDGER_INDEX, check: checkTransferLedger },
     { spec: PURCHASE_ORDER_REQUEST_KEY_INDEX, check: checkPurchaseOrderRequestKey },
     { spec: AUDIT_DEDUPE_INDEX, check: checkAuditDedupe },
+    { spec: AUDIT_OUTBOX_UNIQUE_INDEX, check: checkAuditOutboxUnique },
     { spec: AUDIT_OUTBOX_DELIVERED_TTL_INDEX, check: checkAuditOutboxTtl },
     { spec: MOVEMENT_AUDIT_REPAIR_INDEX, check: checkMovementAuditRepair },
     { spec: PURCHASE_ORDER_RECEIVE_AUDIT_REPAIR_INDEX, check: checkPoReceiveAuditRepair },
+    { spec: LEDGER_AUDIT_REPAIR_INDEX, check: checkLedgerAuditRepair },
+    { spec: AUDIT_ALERT_DELIVERY_UNIQUE_INDEX, check: checkAuditAlertDelivery },
   ];
   const results = await Promise.all(
     checks.map(async ({ spec, check }): Promise<{ name: string; reason: string } | null> => {

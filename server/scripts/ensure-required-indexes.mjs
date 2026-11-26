@@ -1,18 +1,22 @@
 // `npm run migrate:required-indexes [-- --with-production --apply]`
 //
-// Preflight or apply the six indexes that `/api/health/ready` requires:
+// Preflight or apply the nine indexes that `/api/health/ready` requires:
 //   - inventory_transactions (businessId, transferOperationId, locationId) — transfer ledger
 //   - purchase_orders      (businessId, requestKey)         — DRAFT replay
 //   - audit_logs           (businessId, dedupeKey)          — audit dedupe
+//   - audit_outbox         (businessId, dedupeKey)          — exactly-once delivery
 //   - audit_outbox         (deliveredAt)                    — bounded DELIVERED retention
 //   - stock_movement_operations (state, auditTracked, auditEnqueuedAt, updatedAt)
 //   - purchase_orders      (receipts.receiveId, receipts.auditEnqueuedAt, updatedAt)
+//   - inventory_transactions (auditEnqueuedAt, _id)          — direct-ledger audit repair
+//   - audit_alert_deliveries (eventKey, recipientKey)          — alert idempotency
 //
-// READ-ONLY BY DEFAULT. Without --apply it reports whether each exact unique
-// partial index exists. With --apply it first runs a duplicate-key preflight
-// using the index's own partial filter; a target with ANY duplicate group is
-// refused and no index is created. It then calls createIndex for that one
-// exact definition and re-inspects it.
+// READ-ONLY BY DEFAULT. Without --apply it reports whether each exact required
+// index exists. For a non-ready unique target it also runs a bounded duplicate
+// diagnostic using the index's own partial filter, so an operator can see
+// whether --apply would be blocked before running it. With --apply it runs the
+// same duplicate preflight, refuses a target with ANY duplicate group, then
+// calls createIndex for that one exact definition and re-inspects it.
 //
 // It never calls syncIndexes(), never drops an index and never removes a
 // document. Existing duplicates must be resolved by hand before applying.
@@ -39,7 +43,7 @@ import { databasesToCheck } from './seed/lib.mjs';
 
 class NotChecked extends Error {}
 
-const USAGE = `Preflight or apply the six indexes required for readiness.
+const USAGE = `Preflight or apply the nine indexes required for readiness.
 
 Usage:
   npm run migrate:required-indexes [options]
@@ -47,12 +51,14 @@ Usage:
 Options:
   --with-production    inspect/apply the production database
   --apply              create each missing exact index after a clean preflight
-  --limit=<n>          maximum duplicate groups shown per index (default ${DEFAULT_DUPLICATE_LIMIT}, max ${MAX_DUPLICATE_LIMIT})
+  --limit=<n>          maximum duplicate groups shown per non-ready unique index (default ${DEFAULT_DUPLICATE_LIMIT}, max ${MAX_DUPLICATE_LIMIT})
   --format=<text|json> output shape (default text)
   --help               this text
 
-The default is READ-ONLY. --apply refuses a target with duplicate key groups
-before creating anything; it never deletes documents or drops indexes.
+The default is READ-ONLY. It also reports duplicate keys for every non-ready
+unique index; that diagnostic never writes. --apply refuses a target with
+duplicate key groups before creating anything; it never deletes documents or
+drops indexes.
 
 Production apply additionally requires:
   REQUIRED_INDEXES_CONFIRM=ENSURE-REQUIRED-INDEXES
@@ -100,13 +106,20 @@ function textReport(summary, database) {
       `${result.status.padEnd(19)} ${result.label}.${result.name}` +
         (result.reason ? ` — ${result.reason}` : ''),
     );
-    if (result.duplicateSample?.length) {
-      for (const group of result.duplicateSample) {
+    if (result.duplicateError) {
+      lines.push(`  duplicate check: could not run (${result.duplicateError})`);
+    } else if (result.duplicateGroups !== undefined) {
+      lines.push(
+        result.duplicateGroups === 0
+          ? '  duplicate check: none'
+          : `  duplicate check: ${result.duplicateGroups} duplicate key group(s)`,
+      );
+      for (const group of result.duplicateSample ?? []) {
         lines.push(`  duplicate ${JSON.stringify(group._id)} count=${group.count ?? '?'}`);
       }
-      if (result.duplicateGroups > result.duplicateSample.length) {
+      if (result.duplicateGroups > (result.duplicateSample?.length ?? 0)) {
         lines.push(
-          `  …and ${result.duplicateGroups - result.duplicateSample.length} more group(s)`,
+          `  …and ${result.duplicateGroups - (result.duplicateSample?.length ?? 0)} more group(s)`,
         );
       }
     }

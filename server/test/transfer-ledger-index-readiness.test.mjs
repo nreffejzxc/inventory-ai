@@ -10,13 +10,18 @@ import assert from 'node:assert/strict';
 import express from 'express';
 
 import {
+  INDEX_INSPECTION_TIMEOUT_MS,
+  checkRequiredIndex,
   checkRequiredIndexes,
   checkTransferLedgerIndex,
   evaluateRequiredIndex,
   evaluateTransferLedgerIndex,
 } from '../src/config/indexReadiness.ts';
 import { AUDIT_DEDUPE_INDEX } from '../src/models/auditLog.model.ts';
-import { AUDIT_OUTBOX_DELIVERED_TTL_INDEX } from '../src/models/auditOutbox.model.ts';
+import {
+  AUDIT_OUTBOX_DELIVERED_TTL_INDEX,
+  AUDIT_OUTBOX_UNIQUE_INDEX,
+} from '../src/models/auditOutbox.model.ts';
 import {
   PURCHASE_ORDER_RECEIVE_AUDIT_REPAIR_INDEX,
   PURCHASE_ORDER_REQUEST_KEY_INDEX,
@@ -115,6 +120,22 @@ describe('transfer-ledger index readiness — evaluation', () => {
     assert.doesNotMatch(failed.reason, /secret|mongodb/);
   });
 
+  it('bounds each inspection at 3.5s and reports elapsed timing on a timeout', async () => {
+    assert.equal(INDEX_INSPECTION_TIMEOUT_MS, 3_500);
+
+    const startedAt = Date.now();
+    const result = await checkRequiredIndex(
+      { collection: { indexes: () => new Promise(() => {}) } },
+      EXPECTED,
+      { timeoutMs: 25 },
+    );
+    const elapsedMs = Date.now() - startedAt;
+
+    assert.equal(result.ready, false);
+    assert.match(result.reason, /timed out after \d+ms \(limit 25ms\)/);
+    assert.ok(elapsedMs >= 20 && elapsedMs < 1_000, `unexpected elapsed ${elapsedMs}ms`);
+  });
+
   it('reports every required check as not ready if one throws', async () => {
     const result = await checkRequiredIndexes({
       checkTransferLedger: async () => {
@@ -122,9 +143,12 @@ describe('transfer-ledger index readiness — evaluation', () => {
       },
       checkPurchaseOrderRequestKey: async () => ({ ready: true, name: 'po', reason: null }),
       checkAuditDedupe: async () => ({ ready: true, name: 'audit', reason: null }),
+      checkAuditOutboxUnique: async () => ({ ready: true, name: 'outbox-unique', reason: null }),
       checkAuditOutboxTtl: async () => ({ ready: true, name: 'ttl', reason: null }),
+      checkLedgerAuditRepair: async () => ({ ready: true, name: 'ledger-repair', reason: null }),
       checkMovementAuditRepair: async () => ({ ready: true, name: 'movement', reason: null }),
       checkPoReceiveAuditRepair: async () => ({ ready: true, name: 'po-repair', reason: null }),
+      checkAuditAlertDelivery: async () => ({ ready: true, name: 'alert-delivery', reason: null }),
     });
     assert.equal(result.ready, false);
     assert.equal(result.failures.length, 1);
@@ -158,6 +182,24 @@ describe('transfer-ledger index readiness — evaluation', () => {
     ]) {
       const result = evaluateRequiredIndex(candidate, AUDIT_DEDUPE_INDEX);
       assert.equal(result.ready, false, JSON.stringify(candidate));
+    }
+  });
+
+  it('★ requires the exact audit-outbox unique index', () => {
+    assert.equal(AUDIT_OUTBOX_UNIQUE_INDEX.name, 'businessId_1_dedupeKey_1');
+    const exact = { ...AUDIT_OUTBOX_UNIQUE_INDEX };
+    assert.equal(evaluateRequiredIndex([exact], AUDIT_OUTBOX_UNIQUE_INDEX).ready, true);
+
+    for (const candidate of [
+      [],
+      [{ ...exact, unique: false }],
+      [{ ...exact, partialFilterExpression: { dedupeKey: { $type: 'string' } } }],
+      [{ ...exact, key: { dedupeKey: 1, businessId: 1 } }],
+      [{ ...exact, key: { businessId: 1, dedupeKey: 1, action: 1 } }],
+    ]) {
+      const result = evaluateRequiredIndex(candidate, AUDIT_OUTBOX_UNIQUE_INDEX);
+      assert.equal(result.ready, false, JSON.stringify(candidate));
+      assert.ok(result.reason);
     }
   });
 
@@ -220,7 +262,7 @@ describe('transfer-ledger index readiness — evaluation', () => {
     }
   });
 
-  it('★ reports all six missing or incorrect requirements in one readiness result', async () => {
+  it('★ reports all nine missing or incorrect requirements in one readiness result', async () => {
     const result = await checkRequiredIndexes({
       checkTransferLedger: async () => ({
         ready: false,
@@ -237,6 +279,11 @@ describe('transfer-ledger index readiness — evaluation', () => {
         name: 'audit',
         reason: 'audit missing',
       }),
+      checkAuditOutboxUnique: async () => ({
+        ready: false,
+        name: 'outbox-unique',
+        reason: 'outbox unique missing',
+      }),
       checkAuditOutboxTtl: async () => ({
         ready: false,
         name: 'outbox-ttl',
@@ -252,11 +299,31 @@ describe('transfer-ledger index readiness — evaluation', () => {
         name: 'po-repair',
         reason: 'PO repair missing',
       }),
+      checkLedgerAuditRepair: async () => ({
+        ready: false,
+        name: 'ledger-repair',
+        reason: 'ledger repair missing',
+      }),
+      checkAuditAlertDelivery: async () => ({
+        ready: false,
+        name: 'alert-delivery',
+        reason: 'alert delivery index missing',
+      }),
     });
     assert.equal(result.ready, false);
     assert.deepEqual(
       result.failures.map((failure) => failure.name),
-      ['transfer', 'draft-po', 'audit', 'outbox-ttl', 'movement-repair', 'po-repair'],
+      [
+        'transfer',
+        'draft-po',
+        'audit',
+        'outbox-unique',
+        'outbox-ttl',
+        'movement-repair',
+        'po-repair',
+        'ledger-repair',
+        'alert-delivery',
+      ],
     );
   });
 });

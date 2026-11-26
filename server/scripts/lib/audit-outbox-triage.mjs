@@ -95,6 +95,7 @@ export function formatAuditOutboxTriageText(report) {
       );
       lines.push(
         `   entity: ${row.entityType || 'unknown'} ${row.entityId ?? 'none'} ` +
+          `firstFailed: ${row.failedAt ?? 'legacy/unknown'} ` +
           `updated: ${row.updatedAt ?? 'unknown'} available: ${row.availableAt ?? 'unknown'}`,
       );
     });

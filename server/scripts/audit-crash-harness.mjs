@@ -1,7 +1,8 @@
-// Local child-process crash-injection harness for the durable audit outbox.
+// Local child-process crash-injection harness for audit durability.
 //
-// Four boundaries are injected by a child process that writes the durable
-// business/receipt state and then dies WITHOUT running the normal hand-off:
+// Eight boundaries are injected by a child process that writes the durable
+// business/receipt state and then dies WITHOUT running the normal hand-off.
+// The first four are producer boundaries:
 //
 //   1. import-commit       completed ProductImport, no outbox row / marker
 //   2. movement-enqueued   COMPLETED movement + ledger row + outbox row,
@@ -10,10 +11,17 @@
 //   4. audit-in-flight     AuditLog exists, outbox left SENDING with an expired
 //                          claim
 //
+// The last four are direct-ledger boundaries:
+//
+//   5. before-insert            no ledger row, no audit
+//   6. after-insert             marked ledger row, no audit
+//   7. before-confirmation      ledger row + keyed audit, no auditRecordedAt
+//   8. after-confirmation       ledger row + keyed audit + auditRecordedAt
+//
 // The parent then runs the real repair/flush functions, concurrently where a
-// second delivery is possible, and verifies exactly one AuditLog row per event.
-// It only runs against the test database (inventoryai_test_db) and removes the
-// rows it created.
+// second delivery is possible, and verifies the marker state and exactly one
+// AuditLog row per recoverable event. It only runs against the test database
+// (inventoryai_test_db) and removes the rows it created.
 //
 // Run:
 //   cd server
@@ -50,6 +58,8 @@ import {
   recoverMovementAudits,
 } from '../src/services/stockMovementAudit.service.ts';
 import { recoverPoReceiveAudits } from '../src/services/purchaseOrderReceiveAudit.service.ts';
+import { repairLedgerAudits } from '../src/services/ledgerAuditRepair.service.ts';
+import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES } from '../src/constants/audit.ts';
 import { recordAuditOnce } from '../src/services/audit.service.ts';
 
 const { ObjectId } = mongoose.Types;
@@ -58,7 +68,16 @@ const serverRoot = path.resolve(here, '..');
 const scriptPath = fileURLToPath(import.meta.url);
 const CHILD_FLAG = '--child=';
 
-const CASES = ['import-commit', 'movement-enqueued', 'po-receipt', 'audit-in-flight'];
+const CASES = [
+  'import-commit',
+  'movement-enqueued',
+  'po-receipt',
+  'audit-in-flight',
+  'direct-ledger-before-insert',
+  'direct-ledger-after-insert',
+  'direct-ledger-before-confirmation',
+  'direct-ledger-after-confirmation',
+];
 
 function unique(prefix) {
   return `${prefix}-${Date.now().toString(36)}-${new ObjectId().toString().slice(-8)}`;
@@ -83,6 +102,62 @@ async function childMain(caseName) {
   const locationId = new ObjectId();
 
   await connect(database);
+
+  if (caseName.startsWith('direct-ledger-')) {
+    if (caseName === 'direct-ledger-before-insert') {
+      // The request died before the ledger insert. There is nothing for the
+      // repair to recover, and it must not invent an audit or a ledger row.
+      process.exit(86);
+    }
+
+    const auditEnqueuedAt = new Date(Date.now() - 60_000);
+    const txn = await InventoryTransaction.create({
+      businessId,
+      productId,
+      locationId,
+      type: 'STOCK_IN',
+      quantity: 2,
+      previousQuantity: 0,
+      newQuantity: 2,
+      auditEnqueuedAt,
+      userId,
+    });
+
+    if (caseName === 'direct-ledger-after-insert') {
+      // Durable ledger row and hand-off marker, but no audit yet.
+      process.exit(86);
+    }
+
+    await recordAuditOnce({
+      businessId,
+      userId,
+      action: AUDIT_ACTIONS.INVENTORY_STOCK_IN,
+      entityType: AUDIT_ENTITY_TYPES.INVENTORY_TRANSACTION,
+      entityId: txn._id,
+      dedupeKey: `ledger:${String(txn._id)}:direct`,
+      metadata: {
+        productId: String(productId),
+        locationId: String(locationId),
+        inventoryTransactionId: String(txn._id),
+        type: 'STOCK_IN',
+        quantity: 2,
+        previousQuantity: 0,
+        newQuantity: 2,
+      },
+    });
+
+    if (caseName === 'direct-ledger-before-confirmation') {
+      // The audit exists but the ledger row was not confirmed.
+      process.exit(86);
+    }
+
+    await InventoryTransaction.updateOne(
+      { _id: txn._id },
+      { $set: { auditRecordedAt: new Date() } },
+    );
+    // The confirmation landed; the request died before returning it.
+    process.exit(86);
+  }
 
   if (caseName === 'import-commit') {
     await ProductImport.create({
@@ -345,6 +420,55 @@ async function verify(caseName, businessId) {
     return { summaries, audits };
   }
 
+  if (caseName.startsWith('direct-ledger-')) {
+    const summary = await repairLedgerAudits({
+      olderThanMs: 0,
+      now: new Date(Date.now() + 1_000),
+      limit: 10,
+      businessId,
+    });
+    const ledger = await InventoryTransaction.findOne({ businessId }).lean();
+    const audits = await AuditLog.find({ businessId }).lean();
+
+    if (caseName === 'direct-ledger-before-insert') {
+      if (ledger || audits.length > 0) {
+        throw new Error(`${caseName}: repair invented a ledger row or an audit`);
+      }
+      if (summary.scanned !== 0) {
+        throw new Error(`${caseName}: repair scanned a row that should not exist`);
+      }
+      return { summary, audits: 0, ledger: { present: false, confirmed: false } };
+    }
+
+    if (!ledger) throw new Error(`${caseName}: ledger row is missing`);
+    if (!(ledger.auditEnqueuedAt instanceof Date)) {
+      throw new Error(`${caseName}: ledger hand-off marker is missing`);
+    }
+    if (!(ledger.auditRecordedAt instanceof Date)) {
+      throw new Error(`${caseName}: repair did not confirm the ledger row`);
+    }
+    if (audits.length !== 1) {
+      throw new Error(`${caseName}: expected exactly one audit, found ${audits.length}`);
+    }
+    if (audits[0]?.dedupeKey !== `ledger:${String(ledger._id)}:direct`) {
+      throw new Error(`${caseName}: audit does not carry the direct ledger key`);
+    }
+    if (caseName === 'direct-ledger-after-insert' && summary.repaired !== 1) {
+      throw new Error(`${caseName}: expected one ledger repair, got ${JSON.stringify(summary)}`);
+    }
+    if (caseName === 'direct-ledger-before-confirmation' && summary.confirmed !== 1) {
+      throw new Error(`${caseName}: expected one late-audit confirmation, got ${JSON.stringify(summary)}`);
+    }
+    if (caseName === 'direct-ledger-after-confirmation' && summary.scanned !== 0) {
+      throw new Error(`${caseName}: a confirmed row was scanned again`);
+    }
+    return {
+      summary,
+      audits: 1,
+      ledger: { present: true, confirmed: true },
+    };
+  }
+
   throw new Error(`unknown crash case: ${caseName}`);
 }
 
@@ -393,6 +517,7 @@ export async function runAuditCrashHarness({
         businessId: String(businessId),
         audits: verified.audits,
         summaries: verified.summaries ?? verified.summary,
+        ledger: verified.ledger ?? null,
       });
     } finally {
       await cleanup(businessId);
@@ -406,7 +531,7 @@ async function cli() {
   if (args.includes('--help') || args.includes('-h')) {
     console.log(
       'Usage: npm run test:audit-crash -- [--database=inventoryai_test_db]\n' +
-        'Runs four child-process crash windows against the test database only.\n' +
+        'Runs eight child-process crash windows (four producer and four direct-ledger) against the test database only.\n' +
         'Requires MONGODB_URI and the local test database to be reachable.',
     );
     return 0;

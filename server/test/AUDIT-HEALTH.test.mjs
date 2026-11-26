@@ -14,16 +14,24 @@ import assert from 'node:assert/strict';
 import { ensureDb, disconnectDb } from './helpers.mjs';
 import { dbSuite } from './testEnv.mjs';
 import AuditOutbox from '../src/models/auditOutbox.model.ts';
+import InventoryTransaction from '../src/models/inventoryTransaction.model.ts';
 import ProductImport from '../src/models/productImport.model.ts';
 import PurchaseOrder from '../src/models/purchaseOrder.model.ts';
 import StockMovementOperation from '../src/models/stockMovementOperation.model.ts';
 import {
+  AUDIT_FAILED_ESCALATION_MS,
   AUDIT_FAILED_OVERDUE_MS,
+  AUDIT_LEDGER_UNCONFIRMED_OVERDUE_MS,
   AUDIT_UNMARKED_OVERDUE_MS,
+  monitorAuditHealth,
   readAuditHealth,
   recordAuditRepairPass,
   resetAuditRepairTotals,
 } from '../src/services/auditHealth.service.ts';
+import {
+  recordRetainedRecoveryFence,
+  resetRecoveryFence,
+} from '../src/services/recoveryFence.service.ts';
 
 const { ObjectId } = mongoose.Types;
 const dbOk = await ensureDb();
@@ -31,6 +39,7 @@ const dbOk = await ensureDb();
 async function cleanup(businessId) {
   await Promise.all([
     AuditOutbox.deleteMany({ businessId }),
+    InventoryTransaction.deleteMany({ businessId }),
     ProductImport.deleteMany({ businessId }),
     StockMovementOperation.deleteMany({ businessId }),
     PurchaseOrder.deleteMany({ businessId }),
@@ -48,7 +57,9 @@ function outboxRow(businessId, status, at, extra = {}) {
     availableAt: at,
     ...(status === 'DELIVERED' ? { deliveredAt: at } : {}),
     ...(status === 'SENDING' ? { claimedAt: at } : {}),
-    ...(status === 'FAILED' ? { lastError: 'MongoServerError' } : {}),
+    ...(status === 'FAILED'
+      ? { failedAt: at, lastError: 'MongoServerError' }
+      : {}),
     createdAt: at,
     updatedAt: at,
     ...extra,
@@ -56,6 +67,7 @@ function outboxRow(businessId, status, at, extra = {}) {
 }
 
 after(async () => {
+  resetRecoveryFence();
   await disconnectDb();
 });
 
@@ -163,6 +175,13 @@ dbSuite('AUDIT HEALTH — bounded outbox and repair monitoring', dbOk, () => {
       assert.equal(health.outbox.oldest.PENDING.ageMs, 60_000);
       assert.equal(health.failedOverdue.count, 1);
       assert.equal(health.failedOverdue.oldestAgeMs, 20 * 60_000);
+      assert.deepEqual(health.failedAttempts, {
+        attentionThreshold: 3,
+        pageThreshold: 6,
+        atLeast3: 0,
+        atLeast6: 0,
+        max: 2,
+      });
       assert.equal(health.unmarked.total, 4);
       assert.equal(health.unmarked.overdue, 3);
       assert.deepEqual(health.unmarked.byProducer, {
@@ -199,6 +218,140 @@ dbSuite('AUDIT HEALTH — bounded outbox and repair monitoring', dbOk, () => {
       assert.equal(second.repair.passes, 1);
       assert.equal(second.repair.outbox.delivered, 4);
       assert.ok(second.repair.lastPassAt);
+    } finally {
+      await cleanup(businessId);
+      resetAuditRepairTotals();
+    }
+  });
+
+  it('★ reports the unconfirmed ledger backlog and the latest repair counters', async () => {
+    resetAuditRepairTotals();
+    const businessId = new ObjectId();
+    const now = new Date('2026-11-23T12:00:00.000Z');
+    const old = new Date(now.getTime() - 20 * 60_000);
+    const fresh = new Date(now.getTime() - 60_000);
+    const productId = new ObjectId();
+    const locationId = new ObjectId();
+    const userId = new ObjectId();
+
+    const ledgerRow = (auditEnqueuedAt, extra = {}) => ({
+      businessId,
+      userId,
+      productId,
+      locationId,
+      type: 'STOCK_IN',
+      quantity: 1,
+      previousQuantity: 0,
+      newQuantity: 1,
+      auditEnqueuedAt,
+      ...extra,
+    });
+
+    try {
+      await InventoryTransaction.collection.insertMany([
+        ledgerRow(old),
+        ledgerRow(fresh),
+        ledgerRow(old, { auditSuppressed: true }),
+        ledgerRow(old, { auditRecordedAt: old }),
+      ]);
+      const totals = recordAuditRepairPass({
+        ledgerAudits: { scanned: 4, repaired: 2, confirmed: 1, failed: 1 },
+      });
+      assert.equal(totals.ledger.scanned, 4);
+
+      const health = await readAuditHealth({ now, businessId });
+      assert.equal(health.ledgerRepair.pending, 2, 'suppressed/recorded rows are excluded');
+      assert.equal(health.ledgerRepair.overdue, 1);
+      assert.equal(health.ledgerRepair.thresholdMs, AUDIT_LEDGER_UNCONFIRMED_OVERDUE_MS);
+      assert.equal(health.ledgerRepair.oldestAt, old.toISOString());
+      assert.equal(health.ledgerRepair.oldestAgeMs, 20 * 60_000);
+      assert.equal(health.ledgerRepair.scanned, 4);
+      assert.equal(health.ledgerRepair.repaired, 2);
+      assert.equal(health.ledgerRepair.confirmed, 1);
+      assert.equal(health.ledgerRepair.failed, 1);
+      assert.ok(
+        health.alerts.some((alert) => /1 direct-ledger row/.test(alert)),
+        JSON.stringify(health.alerts),
+      );
+    } finally {
+      await cleanup(businessId);
+      resetAuditRepairTotals();
+    }
+  });
+
+  it('★ keeps first-failure age and attempt thresholds when every retry refreshes updatedAt', async () => {
+    resetAuditRepairTotals();
+    const businessId = new ObjectId();
+    const now = new Date('2026-11-23T12:00:00.000Z');
+    const firstFailure = new Date(now.getTime() - 20 * 60_000);
+    const lastRetry = new Date(now.getTime() - 60_000);
+
+    try {
+      await AuditOutbox.collection.insertOne({
+        ...outboxRow(businessId, 'FAILED', firstFailure, {
+          failedAt: firstFailure,
+          updatedAt: lastRetry,
+          attempts: 3,
+        }),
+      });
+      const health = await readAuditHealth({ now, businessId });
+
+      assert.equal(health.failedOverdue.count, 1, 'age comes from failedAt, not updatedAt');
+      assert.equal(health.failedOverdue.oldestAgeMs, 20 * 60_000);
+      assert.equal(health.outbox.oldest.FAILED.statusAgeMs, 20 * 60_000);
+      assert.equal(health.failedAttempts.atLeast3, 1);
+      assert.equal(health.failedAttempts.atLeast6, 0);
+      assert.equal(health.failedAttempts.max, 3);
+      assert.ok(health.alerts.some((alert) => /3 delivery attempts/.test(alert)));
+    } finally {
+      await cleanup(businessId);
+      resetAuditRepairTotals();
+    }
+  });
+
+  it('escalates a FAILED row at six attempts even when its last retry is fresh', async () => {
+    resetAuditRepairTotals();
+    const businessId = new ObjectId();
+    const now = new Date('2026-11-23T12:00:00.000Z');
+    const fresh = new Date(now.getTime() - 60_000);
+
+    try {
+      await AuditOutbox.collection.insertOne(
+        outboxRow(businessId, 'FAILED', fresh, {
+          failedAt: fresh,
+          updatedAt: fresh,
+          attempts: 6,
+        }),
+      );
+      const health = await readAuditHealth({ now, businessId });
+
+      assert.equal(health.failedOverdue.count, 0);
+      assert.equal(health.failedAttempts.atLeast6, 1);
+      assert.equal(health.failedEscalated.count, 1);
+      assert.ok(health.alerts.some((alert) => /ESCALATE: 1 FAILED/.test(alert)));
+    } finally {
+      await cleanup(businessId);
+      resetAuditRepairTotals();
+    }
+  });
+
+  it('escalates a FAILED row that stays stuck past the paging threshold', async () => {
+    resetAuditRepairTotals();
+    const businessId = new ObjectId();
+    const now = new Date('2026-11-23T12:00:00.000Z');
+    const stuck = new Date(now.getTime() - AUDIT_FAILED_ESCALATION_MS);
+
+    try {
+      await AuditOutbox.collection.insertOne(outboxRow(businessId, 'FAILED', stuck));
+      const health = await readAuditHealth({ now, businessId });
+      assert.equal(health.failedOverdue.count, 1);
+      assert.ok(
+        health.alerts.some((alert) =>
+          /ESCALATE: 1 FAILED audit-outbox row/.test(alert) &&
+          /docs\/AUDIT_OUTBOX_RUNBOOK\.md/.test(alert)
+        ),
+        'the 60-minute alert names the threshold and the runbook'
+      );
     } finally {
       await cleanup(businessId);
       resetAuditRepairTotals();
@@ -280,6 +433,72 @@ dbSuite('AUDIT HEALTH — bounded outbox and repair monitoring', dbOk, () => {
     } finally {
       await cleanup(businessId);
       resetAuditRepairTotals();
+    }
+  });
+
+  it('★ exposes an abandoned reaper and retained lease in health and monitoring logs', async () => {
+    const businessId = new ObjectId();
+    const now = new Date('2026-11-25T12:00:00.000Z');
+    const leaseExpiresAt = new Date(now.getTime() + 5 * 60_000);
+    resetRecoveryFence();
+    recordRetainedRecoveryFence({
+      abandonedReaper: 'claims',
+      abandonedAt: new Date(now.getTime() - 2_500).toISOString(),
+      drainMs: 2_005,
+      leaseOwner: 'instance-fenced',
+      leaseExpiresAt: leaseExpiresAt.toISOString(),
+    });
+
+    try {
+      const health = await readAuditHealth({ now, businessId });
+      assert.deepEqual(health.recoveryFence, {
+        state: 'fenced',
+        active: true,
+        abandonedReaper: 'claims',
+        abandonedAt: new Date(now.getTime() - 2_500).toISOString(),
+        drainMs: 2_005,
+        leaseOwner: 'instance-fenced',
+        leaseExpiresAt: leaseExpiresAt.toISOString(),
+        leaseRemainingMs: 5 * 60_000,
+      });
+      assert.ok(
+        health.alerts.some((alert) => /Recovery is paused/.test(alert)),
+        JSON.stringify(health.alerts),
+      );
+      assert.match(health.alerts.find((alert) => /Recovery is paused/.test(alert)), /claims reaper/);
+      assert.match(health.alerts.find((alert) => /Recovery is paused/.test(alert)), /300000ms remaining/);
+
+      const logged = [];
+      const monitored = await monitorAuditHealth({
+        now,
+        businessId,
+        logger: {
+          log: (line) => logged.push(line),
+          error: (line) => logged.push(line),
+        },
+      });
+      assert.ok(monitored);
+      const lines = logged.join('\n');
+      assert.match(lines, /recoveryFence=fenced/);
+      assert.match(lines, /abandonedReaper=claims/);
+      assert.match(lines, /drainMs=2005/);
+      assert.match(lines, new RegExp(`leaseExpiresAt=${leaseExpiresAt.toISOString()}`));
+      assert.match(lines, /leaseRemainingMs=300000/);
+
+      const expired = await readAuditHealth({
+        now: new Date(leaseExpiresAt.getTime() + 1),
+        businessId,
+      });
+      assert.equal(expired.recoveryFence.state, 'expired');
+      assert.equal(expired.recoveryFence.active, false);
+      assert.equal(expired.recoveryFence.leaseRemainingMs, null);
+      assert.equal(
+        expired.alerts.some((alert) => /Recovery is paused/.test(alert)),
+        false,
+        'an expired lease no longer pauses recovery',
+      );
+    } finally {
+      resetRecoveryFence();
     }
   });
 });

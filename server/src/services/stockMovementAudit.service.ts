@@ -8,6 +8,13 @@ import {
   enqueueAndDeliverAudit,
   type AuditOutboxEvent,
 } from './auditOutbox.service.ts';
+import {
+  assertRecoveryBudget,
+  createRecoveryBudget,
+  isRecoveryBudgetExceeded,
+  isRecoveryBudgetExhausted,
+  remainingMaxTimeMS,
+} from './recoveryBudget.service.ts';
 
 type IdLike = string | mongoose.Types.ObjectId;
 
@@ -195,12 +202,24 @@ export async function recoverMovementAudits({
   now = new Date(),
   limit = 50,
   businessId,
+  signal,
+  deadlineAt,
+  maxTimeMS,
 }: {
   olderThanMs?: number;
   now?: Date;
   limit?: number;
   businessId?: IdLike;
+  signal?: AbortSignal;
+  deadlineAt?: number;
+  maxTimeMS?: number;
 } = {}): Promise<MovementAuditRecoverySummary> {
+  const empty: MovementAuditRecoverySummary = {
+    scanned: 0, enqueued: 0, delivered: 0, failed: 0, skipped: 0,
+  };
+  const budget = createRecoveryBudget({ signal, deadlineAt, maxTimeMS });
+  if (isRecoveryBudgetExhausted(budget)) return empty;
+  assertRecoveryBudget(budget);
   const filter: Record<string, unknown> = {
     state: 'COMPLETED',
     auditTracked: true,
@@ -209,10 +228,12 @@ export async function recoverMovementAudits({
   };
   if (businessId) filter.businessId = oid(businessId);
 
-  const rows = await StockMovementOperation.find(filter)
+  const query = StockMovementOperation.find(filter)
     .sort({ updatedAt: 1, _id: 1 })
-    .limit(Math.max(0, limit))
-    .lean<MovementAuditReceipt[]>();
+    .limit(Math.max(0, limit));
+  const queryBudget = remainingMaxTimeMS(budget);
+  if (queryBudget !== undefined) query.maxTimeMS(queryBudget);
+  const rows = await query.lean<MovementAuditReceipt[]>();
 
   const summary: MovementAuditRecoverySummary = {
     scanned: rows.length,
@@ -224,6 +245,7 @@ export async function recoverMovementAudits({
 
   for (const row of rows) {
     try {
+      assertRecoveryBudget(budget);
       let txn = row.inventoryTransactionId
         ? await InventoryTransaction.findOne({
             _id: row.inventoryTransactionId,
@@ -269,6 +291,7 @@ export async function recoverMovementAudits({
       if (result === 'delivered') summary.delivered += 1;
       else if (result === 'failed') summary.failed += 1;
     } catch (err) {
+      if (isRecoveryBudgetExceeded(err)) throw err;
       summary.failed += 1;
       console.error(
         `[movement-audit-recovery] receipt ${String(row._id)} could not hand off its audit: ${

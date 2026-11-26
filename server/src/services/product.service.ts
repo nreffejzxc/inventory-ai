@@ -4,8 +4,9 @@ import type { PipelineStage } from 'mongoose';
 import Product from '../models/product.model.ts';
 import Category from '../models/category.model.ts';
 import ApiError from '../utils/ApiError.ts';
-import { recordAudit } from './audit.service.ts';
 import { monitorAuditFailure } from './auditFailure.service.ts';
+import { createAuditIntent, deliverAuditIntent } from './auditIntent.service.ts';
+import type { AuditIntent } from '../models/auditIntent.schema.ts';
 import { notFound } from '../utils/errors.ts';
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES } from '../constants/audit.ts';
 import { classifyStockStatus } from '../constants/stockStatus.ts';
@@ -171,21 +172,55 @@ type ProductListSort = 'newest' | 'price_asc' | 'price_desc';
 
 const { ObjectId } = mongoose.Types;
 /**
- * Audit is an append-only trail, not part of the product write's transaction. Once a
- * create/update/archive has committed, a failed audit insert must not turn a saved
- * product into a 500 that invites the client to retry the whole operation. Log the
- * gap instead; `docs/INVENTORY_INTEGRITY.md` records the residual risk.
+ * The audit intent is embedded in the product write itself. A crash after the
+ * product commit leaves the intent on the row; the recovery pass re-enqueues it
+ * with the same event id, so no audit is lost and a replay cannot duplicate one.
  */
-async function safeProductAudit(payload: Parameters<typeof recordAudit>[0]) {
+function productAuditIntent(action: string, userId: IdLike, metadata: unknown): AuditIntent {
+  return createAuditIntent({
+    action,
+    userId,
+    metadata,
+  });
+}
+
+async function deliverProductAudit({
+  businessId,
+  entityId,
+  intent,
+}: {
+  businessId: IdLike;
+  entityId: IdLike;
+  intent: AuditIntent;
+}) {
   try {
-    await recordAudit(payload);
+    const result = await deliverAuditIntent({
+      businessId,
+      entityId,
+      entityType: AUDIT_ENTITY_TYPES.PRODUCT,
+      intent,
+      clearIntent: () =>
+        Product.updateOne(
+          { _id: entityId, businessId, 'auditIntents.eventId': intent.eventId },
+          { $pull: { auditIntents: { eventId: intent.eventId } } },
+        ),
+    });
+    if (result === 'failed') {
+      await monitorAuditFailure({
+        businessId,
+        action: intent.action,
+        entityType: AUDIT_ENTITY_TYPES.PRODUCT,
+        entityId,
+        error: new Error('AUDIT_OUTBOX_DELIVERY_FAILED'),
+      });
+    }
   } catch (err) {
-    console.error(`[product] audit write failed after commit: ${String((err as { message?: unknown }).message)}`);
+    console.error(`[product] audit hand-off failed after commit: ${String((err as { message?: unknown }).message)}`);
     await monitorAuditFailure({
-      businessId: payload.businessId,
-      action: payload.action,
-      entityType: payload.entityType,
-      entityId: payload.entityId,
+      businessId,
+      action: intent.action,
+      entityType: AUDIT_ENTITY_TYPES.PRODUCT,
+      entityId,
       error: err,
     });
   }
@@ -649,27 +684,30 @@ export const productService = {
     ]);
     if (skuDup || barcodeDup) throw duplicateError(data);
 
+    const intent = audit
+      ? productAuditIntent(AUDIT_ACTIONS.PRODUCT_CREATED, userId, {
+          name: data.name,
+          sku: data.sku,
+          categoryId: data.categoryId ? String(data.categoryId) : null,
+        })
+      : null;
     let doc;
     try {
       // FW-01 reserves this id in the import receipt before creating the row, so
       // a process death between the product write and the receipt update can be
       // recovered by recreating the same id on the same-key retry. Ordinary
       // creates pass no id and keep Mongo's generated `_id`.
-      doc = await Product.create(id ? { ...data, _id: new mongoose.Types.ObjectId(id) } : data);
+      doc = await Product.create({
+        ...(id ? { ...data, _id: new mongoose.Types.ObjectId(id) } : data),
+        ...(intent ? { auditIntents: [intent] } : {}),
+      });
     } catch (err) {
       if (isDuplicateKey(err)) throw mapDuplicateKey(err);
       throw err;
     }
 
-    if (audit) {
-      await safeProductAudit({
-        businessId,
-        userId,
-        action: AUDIT_ACTIONS.PRODUCT_CREATED,
-        entityType: AUDIT_ENTITY_TYPES.PRODUCT,
-        entityId: doc._id,
-        metadata: { name: doc.name, sku: doc.sku, categoryId: doc.categoryId ? String(doc.categoryId) : null },
-      });
+    if (intent) {
+      await deliverProductAudit({ businessId, entityId: doc._id, intent });
     }
     return doc;
   },
@@ -851,21 +889,10 @@ export const productService = {
     }
 
     if (updatedFields.length > 0) {
-      try {
-        await doc.save();
-      } catch (err) {
-        if (isDuplicateKey(err)) throw mapDuplicateKey(err);
-        throw err;
-      }
-      await safeProductAudit({
-        businessId,
+      const intent = productAuditIntent(
+        currencyChanged ? AUDIT_ACTIONS.PRODUCT_CURRENCY_CORRECTED : AUDIT_ACTIONS.PRODUCT_UPDATED,
         userId,
-        action: currencyChanged
-          ? AUDIT_ACTIONS.PRODUCT_CURRENCY_CORRECTED
-          : AUDIT_ACTIONS.PRODUCT_UPDATED,
-        entityType: AUDIT_ENTITY_TYPES.PRODUCT,
-        entityId: doc._id,
-        metadata: currencyChanged
+        currencyChanged
           ? {
               updated: updatedFields,
               previousCurrency: rawPreviousCurrency,
@@ -874,7 +901,15 @@ export const productService = {
               priceReconfirmed: true,
             }
           : { updated: updatedFields },
-      });
+      );
+      (doc as unknown as { auditIntents: AuditIntent[] }).auditIntents.push(intent);
+      try {
+        await doc.save();
+      } catch (err) {
+        if (isDuplicateKey(err)) throw mapDuplicateKey(err);
+        throw err;
+      }
+      await deliverProductAudit({ businessId, entityId: doc._id, intent });
     }
     return doc;
   },
@@ -917,11 +952,15 @@ export const productService = {
 
     // Atomic claim: only succeeds while the product still has no barcode, so two
     // concurrent generates can never both overwrite/lose a manufacturer code.
+    const intent = productAuditIntent(AUDIT_ACTIONS.PRODUCT_UPDATED, userId, {
+      updated: ['barcode'],
+      internalBarcode: true,
+    });
     let updated;
     try {
       updated = await Product.findOneAndUpdate(
         { _id: doc._id, businessId, status: 'ACTIVE', barcode: { $in: [null, ''] } },
-        { $set: { barcode } },
+        { $set: { barcode }, $push: { auditIntents: intent } },
         { returnDocument: 'after' }
       );
     } catch (err) {
@@ -950,14 +989,7 @@ export const productService = {
       throw new ApiError(409, 'The product changed while the barcode was being generated — try again', 'PRODUCT_CONFLICT');
     }
 
-    await safeProductAudit({
-      businessId,
-      userId,
-      action: AUDIT_ACTIONS.PRODUCT_UPDATED,
-      entityType: AUDIT_ENTITY_TYPES.PRODUCT,
-      entityId: doc._id,
-      metadata: { updated: ['barcode'], internalBarcode: true },
-    });
+    await deliverProductAudit({ businessId, entityId: doc._id, intent });
     // Re-read so the DTO carries the populated category like every other read.
     return this.get(businessId, id);
   },
@@ -967,16 +999,15 @@ export const productService = {
     if (!doc) notFound('Product not found');
     if (doc.status === status) return doc;
 
-    doc.status = status;
-    await doc.save();
-    await safeProductAudit({
-      businessId,
+    const intent = productAuditIntent(
+      status === 'ARCHIVED' ? AUDIT_ACTIONS.PRODUCT_ARCHIVED : AUDIT_ACTIONS.PRODUCT_UPDATED,
       userId,
-      action: status === 'ARCHIVED' ? AUDIT_ACTIONS.PRODUCT_ARCHIVED : AUDIT_ACTIONS.PRODUCT_UPDATED,
-      entityType: AUDIT_ENTITY_TYPES.PRODUCT,
-      entityId: doc._id,
-      metadata: { status },
-    });
+      { status },
+    );
+    doc.status = status;
+    (doc as unknown as { auditIntents: AuditIntent[] }).auditIntents.push(intent);
+    await doc.save();
+    await deliverProductAudit({ businessId, entityId: doc._id, intent });
     return doc;
   },
 
