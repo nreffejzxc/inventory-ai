@@ -48,6 +48,8 @@ import { passwordResetEmail } from './templates/passwordReset.ts';
 import { emailVerificationEmail } from './templates/emailVerification.ts';
 import { passwordResetCodeEmail } from './templates/passwordResetCode.ts';
 import { operationalAlertEmail } from './templates/operationalAlert.ts';
+import { auditAlertEmail } from './templates/auditAlert.ts';
+import type { AuditAlertEmailSeverity } from './templates/auditAlert.ts';
 import { invitationEmail } from './templates/invitation.ts';
 import { MailNotConfigured, MailDeliveryError, isMailError } from './mailErrors.ts';
 
@@ -201,6 +203,17 @@ interface OperationalAlertEmailRequest {
 }
 
 /**
+ * Everything `sendAuditAlertEmail` needs. The severity is the audit monitor's own vocabulary
+ * (`P1`, `P2`, `P3`, or `RECOVERED`); the monitor owns the wording and this layer only renders
+ * the audit-specific shell.
+ */
+interface AuditAlertEmailRequest {
+  to: string;
+  severity: AuditAlertEmailSeverity;
+  text: string;
+}
+
+/**
  * Renders the AI-34 model-health alert and sends it through the configured provider.
  *
  * Unlike the member-facing sends, this is operator mail: it never contains a reset link,
@@ -280,6 +293,26 @@ export async function sendOperationalAlertEmail({ to, subject, text }: Operation
   return { id: result?.id ?? null, provider: provider.name };
 }
 
+/**
+ * Renders the audit-outbox alert and sends it through the configured provider.
+ *
+ * A separate function from `sendOperationalAlertEmail` because the operational template's
+ * heading and footer name the assistant's model-health check. Reusing it would tell an owner
+ * the wrong subsystem was in trouble at the one moment the distinction matters.
+ *
+ * Throws MailNotConfigured when mail is disabled or misconfigured, and MailDeliveryError when
+ * the provider fails. The audit dispatcher catches both per recipient and keeps the log alert.
+ */
+export async function sendAuditAlertEmail({ to, severity, text }: AuditAlertEmailRequest) {
+  const provider = selectProvider();
+  const { appName } = mailConfig();
+  const { subject, text: renderedText, html } = auditAlertEmail({ severity, text, appName });
+
+  const result = await provider.send({ to, subject, text: renderedText, html });
+
+  return { id: result?.id ?? null, provider: provider.name };
+}
+
 export default {
   isMailConfigured,
   mailProviderName,
@@ -287,4 +320,5 @@ export default {
   sendEmailVerificationEmail,
   sendPasswordResetCodeEmail,
   sendOperationalAlertEmail,
+  sendAuditAlertEmail,
 };

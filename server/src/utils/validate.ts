@@ -84,6 +84,19 @@ export function normalizeEmail(value: unknown) {
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
 }
 
+/**
+ * One shared answer to "is this a single, usable email address?".
+ *
+ * Normalised through `normalizeEmail` first, so surrounding whitespace is accepted and a
+ * case difference is not a second address. The request validators above keep their own
+ * field-level messages, but configuration readers (audit alert recipients) use this so the
+ * server has one definition of an address rather than a second regex that can drift.
+ */
+export function isValidEmailAddress(value: unknown) {
+  const email = normalizeEmail(value);
+  return email.length > 0 && email.length <= MAX_EMAIL && EMAIL_RE.test(email);
+}
+
 export function validateRegister(body: Body) {
   const problems = [];
   const businessName = typeof body?.businessName === 'string' ? body.businessName.trim() : '';

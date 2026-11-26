@@ -85,6 +85,8 @@ what is implemented and verified from what is assumed.
 | [`AUDIT_DEDUPLICATION_DESIGN_2026-11-23.md`](AUDIT_DEDUPLICATION_DESIGN_2026-11-23.md) | The replayable-audit inventory, the shared `recordAuditOnce` design, key rules and the outbox retention policy |
 | [`PRODUCT_CURRENCY.md`](PRODUCT_CURRENCY.md) | The ISO 4217 contract, read-only legacy audit, human-approved evidence file, bulk resolution, dated ECB rate cache and conversion monitoring |
 | [`MONITORING.md`](MONITORING.md) | Health endpoints, the response pulse, AI turn records, alert rules and the incident procedure |
+| [`AUDIT_ALERTS.md`](AUDIT_ALERTS.md) | Audit-alert routing, durable notification state and delivery ledger, acceptance-versus-confirmation semantics, bounded retries and the controlled test |
+| [`BREVO_MAIL_OPERATIONS.md`](BREVO_MAIL_OPERATIONS.md) | Brevo API authentication, active-sender and credit checks, authorized-IP behavior, the exact post-IP-change verification procedure and key rotation |
 | [`FW_01_BULK_IMPORT_IMPLEMENTATION.md`](FW_01_BULK_IMPORT_IMPLEMENTATION.md) | The CSV catalogue import: API, bounds, receipt-first resume, Discard/expiry/orphan cleanup, opening stock, status route and audit |
 | [`BACKLOG.md`](BACKLOG.md) | **The one open-work register** — every unshipped item, grouped, with effort and its original identifier |
 | [`../README.md`](../README.md) | The front door: stack, layout, how to run each half, deployment |
@@ -130,6 +132,8 @@ Reference documents are consulted rather than read once, so they are reviewed on
 | [`AUDIT_DEDUPLICATION_DESIGN_2026-11-23.md`](AUDIT_DEDUPLICATION_DESIGN_2026-11-23.md) | 90 days | 2026-11-23 |
 | [`PRODUCT_CURRENCY.md`](PRODUCT_CURRENCY.md) | 90 days | 2026-11-20 |
 | [`MONITORING.md`](MONITORING.md) | 90 days | 2026-11-19 |
+| [`AUDIT_ALERTS.md`](AUDIT_ALERTS.md) | 90 days | 2026-11-24 |
+| [`BREVO_MAIL_OPERATIONS.md`](BREVO_MAIL_OPERATIONS.md) | 90 days | 2026-11-24 |
 | [`FW_01_BULK_IMPORT_IMPLEMENTATION.md`](FW_01_BULK_IMPORT_IMPLEMENTATION.md) | 90 days | 2026-11-23 |
 | [`BACKLOG.md`](BACKLOG.md) | 90 days | 2026-11-26 |
 | [`platform-console/README.md`](platform-console/README.md) | 90 days | 2026-11-19 |
