@@ -487,6 +487,90 @@ dbSuite('Phase 04 — catalog: categories, locations, products', dbOk, () => {
       assert.equal(staffArchive.status, 403);
     });
 
+    it('omits costPrice from STAFF reads while OWNER/ADMIN/MANAGER still receive it', async () => {
+      const staff = await makeRoleUser({ role: ROLES.STAFF, businessId: owner.businessId }, tracker);
+      const manager = await makeRoleUser({ role: ROLES.MANAGER, businessId: owner.businessId }, tracker);
+      const admin = await makeRoleUser({ role: ROLES.ADMIN, businessId: owner.businessId }, tracker);
+      const name = uniqueName('CostVisible');
+      const barcode = uniqueName('CBAR');
+      const id = await productId({ name, barcode, costPrice: 4, sellingPrice: 10 });
+
+      const detail = await api('GET', `/api/products/${id}`, { token: owner.token });
+      assert.equal(detail.status, 200);
+      assert.equal(detail.json.costPrice, 4);
+
+      for (const token of [admin.token, manager.token]) {
+        const visible = await api('GET', `/api/products/${id}`, { token });
+        assert.equal(visible.status, 200);
+        assert.equal(visible.json.costPrice, 4, 'cost remains visible to a cost-view role');
+      }
+
+      const staffDetail = await api('GET', `/api/products/${id}`, { token: staff.token });
+      assert.equal(staffDetail.status, 200);
+      assert.equal(Object.hasOwn(staffDetail.json, 'costPrice'), false);
+      assert.equal(staffDetail.json.sellingPrice, 10);
+      assert.equal(staffDetail.json.currency, 'PHP');
+
+      const list = await api('GET', `/api/products?q=${encodeURIComponent(name)}`, {
+        token: staff.token,
+      });
+      assert.equal(list.status, 200);
+      const row = list.json.items.find((item) => item.id === id);
+      assert.ok(row, 'the STAFF list still returns the product');
+      assert.equal(Object.hasOwn(row, 'costPrice'), false);
+      assert.equal(list.json.items.every((item) => !Object.hasOwn(item, 'costPrice')), true);
+
+      const managerList = await api('GET', `/api/products?q=${encodeURIComponent(name)}`, {
+        token: manager.token,
+      });
+      assert.equal(managerList.json.items.find((item) => item.id === id)?.costPrice, 4);
+
+      // The restock list is a product read too, and its shared DTO never carries
+      // cost. A STAFF row must not gain the field merely because it is on another
+      // product route.
+      const staffReorder = await api(
+        'GET',
+        `/api/products/reorder?q=${encodeURIComponent(name)}`,
+        { token: staff.token }
+      );
+      assert.equal(staffReorder.status, 200, JSON.stringify(staffReorder.json));
+      const reorderRow = staffReorder.json.items.find((item) => item.id === id);
+      assert.ok(reorderRow, 'the STAFF restock list still returns the product');
+      assert.equal(Object.hasOwn(reorderRow, 'costPrice'), false);
+
+      const staffBarcode = await api(
+        'GET',
+        `/api/products/barcode?barcode=${encodeURIComponent(barcode)}`,
+        { token: staff.token }
+      );
+      assert.equal(staffBarcode.status, 200);
+      assert.equal(Object.hasOwn(staffBarcode.json, 'costPrice'), false);
+
+      const managerBarcode = await api(
+        'GET',
+        `/api/products/barcode?barcode=${encodeURIComponent(barcode)}`,
+        { token: manager.token }
+      );
+      assert.equal(managerBarcode.status, 200);
+      assert.equal(managerBarcode.json.costPrice, 4);
+
+      // A recorded zero must still reach a cost-view role; absence and zero are
+      // different facts.
+      const zeroId = await productId({ costPrice: 0 });
+      const managerZero = await api('GET', `/api/products/${zeroId}`, { token: manager.token });
+      assert.equal(managerZero.status, 200);
+      assert.equal(managerZero.json.costPrice, 0);
+      const staffZero = await api('GET', `/api/products/${zeroId}`, { token: staff.token });
+      assert.equal(Object.hasOwn(staffZero.json, 'costPrice'), false);
+
+      // Reading cost does not grant the write permission.
+      const staffPatch = await api('PATCH', `/api/products/${id}`, {
+        token: staff.token,
+        body: { costPrice: 1 },
+      });
+      assert.equal(staffPatch.status, 403);
+    });
+
     // Phase 21 — the lifecycle is archive-only. There is no product delete
     // endpoint, and this is the end-to-end proof of it: the request falls
     // through the products router to the shared 404 handler

@@ -96,7 +96,7 @@ npm run audit:price-quality                            # missing/zero prices and
 npm run recover:integrity                              # one exact recovery pass; writes only proven repairs
 npm run recover:movement-receipts                       # DRY RUN: abandoned receipts + completed-retention report
 npm run triage:integrity                               # read-only: attention journals + movement receipts + quarantine rows
-npm run migrate:required-indexes                       # read-only preflight for the seven required indexes
+npm run migrate:required-indexes                       # read-only preflight for the nine required indexes
 npm run migrate:transfer-ledger-index                  # read-only preflight for the unique ledger guard
 npm run ops:integrity -- --command=audit:failures      # scheduler-facing wrapper: lock, history, optional alert
 ```
@@ -110,10 +110,11 @@ failure reason, inventory snapshots, ledger rows, the keyed movement receipt and
 reason/`keptId` for a human; it has no repair flag. Full behaviour, limits and the journal states are in
 [`INTEGRITY_RECOVERY.md`](../INTEGRITY_RECOVERY.md).
 
-`migrate:required-indexes` is the rollout for all seven indexes readiness checks: the
+`migrate:required-indexes` is the rollout for all nine indexes readiness checks: the
 transfer-operation/location index, the DRAFT `(businessId, requestKey)` index, the audit
-`(businessId, dedupeKey)` index and the alert delivery `(eventKey, recipientKey)` index, plus the
-30-day partial `DELIVERED` outbox TTL and the movement and PO receive audit-repair indexes. It is
+`(businessId, dedupeKey)` index, the audit-outbox `(businessId, dedupeKey)` unique index and the
+alert delivery `(eventKey, recipientKey)` index, plus the 30-day partial `DELIVERED` outbox TTL and
+the ledger, movement and PO receive audit-repair indexes. It is
 read-only until `--apply`. An apply refuses a unique target with duplicate key groups before creating
 anything, uses targeted `createIndex`, never deletes documents and never calls `syncIndexes()`.
 Production apply additionally needs `REQUIRED_INDEXES_CONFIRM=ENSURE-REQUIRED-INDEXES`.
@@ -496,6 +497,22 @@ Watch the `size` line: a 525 750-document restore needs ≈240 MB, which fills a
 command reports that and exits 1. The habit worth forming: restore into the test database and run
 `npm test` before you need it.
 
+### Encrypted backups
+
+For an encrypted archive, a checksum sidecar and an automated dry-run rehearsal, use
+[`../BACKUP_ENCRYPTED_RUNBOOK.md`](../BACKUP_ENCRYPTED_RUNBOOK.md):
+
+```bash
+cd C:/Users/jeffe/inventory-ai/server
+npm run backup:db:encrypted -- --out=<external-folder> --recipient=<gpg-key> --dry-run-restore
+npm run backup:db:encrypted -- --verify=<archive>.tar.gz.gpg
+```
+
+The wrapper still uses `backup:db` and `restore:db --dry-run`; it does not add a
+cloud service. The dry-run requires a disposable `inventoryai_test_db` or
+`inventoryai_dev_db` target, never production. Keep the `.tar.gz.gpg` and its
+`.sha256` together, and keep the private key offline.
+
 ### Files that are not commands
 
 `server/scripts/perf/lib.mjs` (the perf tenant definition, the safety guard and teardown helpers),
@@ -567,8 +584,8 @@ node scripts/check-production-health.mjs --attempts=2 --delay-ms=20000
 gh workflow run production-health-watch-v2.yml
 ```
 
-`/api/health/ready` answers 200 only when the database is reachable now **and** all seven required
-indexes (four unique guards, the outbox TTL and two repair indexes) are ready; `/api/health` must
+`/api/health/ready` answers 200 only when the database is reachable now **and** all nine required
+indexes (five unique guards, the outbox TTL and three repair indexes) are ready; `/api/health` must
 also say `status: ok` and `db: connected`. The `check:monitoring` command below reports the same
 index readiness and the durable alert/outbox state in one read-only pass. The counters remain per
 process (reset on restart), public, and free of names, paths, users or messages. GitHub can delay scheduled runs, so this is detection rather than a
@@ -587,7 +604,7 @@ gh workflow run verify-production-deploy.yml -f sha="$(git rev-parse HEAD)"
 ```
 
 One read-only pass reports the public posture **and** the durable alert/outbox/5xx/AI/platform
-signals and all seven required indexes:
+signals and all nine required indexes:
 
 ```bash
 cd C:/Users/jeffe/inventory-ai/server
@@ -625,7 +642,7 @@ the trigger. See [`INVENTORY_INTEGRITY.md`](../INVENTORY_INTEGRITY.md) and
 | `npm run audit:duplicates` | suspected historical duplicate ledger rows | ✅ reads |
 | `npm run audit:integrity` | orphan STOCK_IN rows / unreceipted PO receipts | ✅ reads |
 | `npm run audit:integrity:monitor` | the same audit against an accepted baseline; records local history and can open one issue for new findings | ✅ reads |
-| `npm run check:monitoring` | one read-only status pass: public probes, alert routing, durable outbox/alert/5xx/AI/platform signals and seven required indexes; exits 0/1/2, never sends or writes | ✅ reads; optional `--with-db --with-production` database read |
+| `npm run check:monitoring` | one read-only status pass: public probes, alert routing, durable outbox/alert/5xx/AI/platform signals and nine required indexes; exits 0/1/2, never sends or writes | ✅ reads; optional `--with-db --with-production` database read |
 | `npm run integrity:heartbeat` | publishes the latest aggregate result to the hosted freshness document | ✅ inventory; writes one heartbeat document |
 | `npm run audit:failures` | durable audit-write gaps, by action and tenant | ✅ reads; exit 1 on a gap |
 | `npm run audit:price-quality` | ACTIVE products with missing/zero price or missing/invalid currency | ✅ reads; exit 1 on a problem |
@@ -634,11 +651,13 @@ the trigger. See [`INVENTORY_INTEGRITY.md`](../INVENTORY_INTEGRITY.md) and
 | `npm run recover:integrity` | one exact transfer-journal and PO-claim reconciliation pass | ⚠️ writes only proven repair actions |
 | `npm run recover:movement-receipts` | abandoned movement receipts plus completed-receipt retention; dry-run by default | ⚠️ `--apply` writes only proven recovery/pruning |
 | `npm run triage:integrity` | `REQUIRES_ATTENTION` journals, movement receipts and quarantined ledger rows, with reasons and evidence | ✅ reads; exit 1 when rows need attention |
-| `npm run migrate:required-indexes` | seven required indexes (four unique guards, outbox TTL, two repair indexes); read-only preflight, `--apply` after duplicate review | ⚠️ apply creates only exact missing indexes; never deletes or drops |
+| `npm run migrate:required-indexes` | nine required indexes (five unique guards, outbox TTL, three repair indexes); read-only preflight, `--apply` after duplicate review | ⚠️ apply creates only exact missing indexes; never deletes or drops |
 | `npm run migrate:transfer-ledger-index` | unique operation/location ledger guard; read-only preflight, `--apply` after review | ⚠️ apply quarantines/removes exact duplicates and builds the index |
 | `npm run ops:integrity -- --command=…` | scheduler wrapper: one lock, local history and optional per-command GitHub issue | ⚠️ recovery command writes only proven repairs |
 | `npm run verify:transfer-ui` | one device transfer run's six rows and final stock | ✅ reads |
 | `npm run backup:db` | recoverable copy (needs `BACKUP_DIR` outside the project) | ✅ reads; safe on production |
+| `npm run backup:db:encrypted -- --out=… --recipient=…` | GPG-encrypted archive, checksum sidecar and decrypt verification; add `--dry-run-restore` for the rehearsal | ✅ reads; output is encrypted; dry-run needs test/dev |
+| `npm run backup:db:encrypted -- --verify=…` | checksum, decryption and manifest verification only | ✅ reads; no database |
 | `npm run restore:db -- --from=…` | put a copy back (needs `CONFIRM=restore-db`) | ⚠️⚠️ test/dev only; `--dry-run` |
 | `npm run ai:usage`, `ai:models`, `ai:check`, `ai:health` | cost, allowance, models, health | ✅ reads |
 | `npm run perf:measure`, `perf:golden` | query timings / answer fingerprints | ✅ reads |

@@ -440,5 +440,60 @@ describe('scheduler wiring', () => {
       /async function recordMovement\([\s\S]*?throwIfRecoveryAborted\(options\.signal\);[\s\S]*?InventoryTransaction\.create\(/,
       'the replay ledger write must be guarded by the abort signal',
     );
+    assert.match(
+      inventory,
+      /const txn = await InventoryTransaction\.create\([\s\S]*?throwIfRecoveryAborted\(options\.signal\);\s*try \{[\s\S]*?await enqueueMovementAudit\(txn/,
+      'the durable audit hand-off must not start after the ledger write crosses the deadline',
+    );
+    assert.match(
+      inventory,
+      /await deliverAuditOutboxRow\(outbox\._id, \{ signal: options\.signal \}\)/,
+      'the normal path must deliver its enqueued audit with the recovery signal',
+    );
+  });
+
+  it('removes a movement hand-off when its ledger is compensated', () => {
+    for (const file of [
+      'purchase-orders.service.ts',
+      'purchaseOrderClaimRecovery.service.ts',
+    ]) {
+      const source = readFileSync(path.join(here, '..', 'src', 'services', file), 'utf8');
+      assert.match(
+        source,
+        /discardMovementAudit\(/,
+        `${file} must clear the durable audit hand-off with the compensated ledger`,
+      );
+    }
+  });
+
+  it('never starts a recovery audit after the pass has been aborted', () => {
+    const transfer = readFileSync(
+      path.join(here, '..', 'src', 'services', 'stockTransferRecovery.service.ts'),
+      'utf8',
+    );
+    const claims = readFileSync(
+      path.join(here, '..', 'src', 'services', 'purchaseOrderClaimRecovery.service.ts'),
+      'utf8',
+    );
+    const movements = readFileSync(
+      path.join(here, '..', 'src', 'services', 'stockMovementReceiptRecovery.service.ts'),
+      'utf8',
+    );
+
+    assert.equal(
+      [...transfer.matchAll(/throwIfRecoveryAborted\(options\.signal\);\s*try \{\s*await recordAudit\(/g)].length,
+      1,
+      'every transfer recovery audit must be immediately guarded',
+    );
+    assert.equal(
+      [...claims.matchAll(/throwIfRecoveryAborted\(signal\);\s*await recordAudit\(/g)].length,
+      3,
+      'every PO-claim recovery audit must be immediately guarded',
+    );
+    assert.equal(
+      [...movements.matchAll(/throwIfRecoveryAborted\(signal\);\s*await auditRecovery\(/g)].length,
+      1,
+      'every movement-receipt recovery audit must be immediately guarded',
+    );
   });
 });

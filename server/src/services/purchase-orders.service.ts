@@ -7,6 +7,7 @@ import Inventory from '../models/inventory.model.ts';
 import InventoryTransaction from '../models/inventoryTransaction.model.ts';
 import AuditLog from '../models/auditLog.model.ts';
 import { inventoryService } from './inventory.service.ts';
+import { discardMovementAudit } from './movementAudit.service.ts';
 import ApiError from '../utils/ApiError.ts';
 import { recordAudit } from './audit.service.ts';
 import { monitorAuditFailure } from './auditFailure.service.ts';
@@ -677,10 +678,20 @@ async function undoStockInMovement(businessId: IdLike, move: StockInMovement) {
     return false;
   }
 
+  let ledgerGone = false;
   try {
     await InventoryTransaction.deleteOne({ _id: txnId, businessId: oidBiz });
+    ledgerGone = true;
   } catch (err) {
     console.error(`[purchase-orders] receive undo: transaction delete failed for txn ${String(txnId)}:`, (err as { message?: unknown }).message);
+  }
+  if (ledgerGone) {
+    try {
+      // Stop a PENDING/FAILED hand-off from retrying a movement this undo removed.
+      await discardMovementAudit(oidBiz, txnId);
+    } catch (err) {
+      console.error(`[purchase-orders] receive undo: audit hand-off cleanup failed for txn ${String(txnId)}:`, (err as { message?: unknown }).message);
+    }
   }
   try {
     await AuditLog.deleteOne({

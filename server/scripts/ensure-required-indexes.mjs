@@ -1,10 +1,12 @@
 // `npm run migrate:required-indexes [-- --with-production --apply]`
 //
-// Preflight or apply the seven indexes that `/api/health/ready` requires:
+// Preflight or apply the nine indexes that `/api/health/ready` requires:
 //   - inventory_transactions (businessId, transferOperationId, locationId) — transfer ledger
 //   - purchase_orders      (businessId, requestKey)         — DRAFT replay
 //   - audit_logs           (businessId, dedupeKey)          — audit dedupe
+//   - audit_outbox         (businessId, dedupeKey)          — exact-once audit delivery
 //   - audit_outbox         (deliveredAt)                    — bounded DELIVERED retention
+//   - inventory_transactions (type, auditEnqueuedAt, createdAt, _id) — ledger audit repair
 //   - stock_movement_operations (state, auditTracked, auditEnqueuedAt, updatedAt)
 //   - purchase_orders      (receipts.receiveId, receipts.auditEnqueuedAt, updatedAt)
 //   - audit_alert_deliveries (eventKey, recipientKey)          — alert idempotency
@@ -40,7 +42,7 @@ import { databasesToCheck } from './seed/lib.mjs';
 
 class NotChecked extends Error {}
 
-const USAGE = `Preflight or apply the seven indexes required for readiness.
+const USAGE = `Preflight or apply the nine indexes required for readiness.
 
 Usage:
   npm run migrate:required-indexes [options]

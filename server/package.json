@@ -39,6 +39,7 @@
     "integrity:heartbeat": "node scripts/write-integrity-heartbeat.mjs",
     "verify:transfer-ui": "node scripts/verify-transfer-ui.mjs",
     "backup:db": "node scripts/backup-db.mjs",
+    "backup:db:encrypted": "node scripts/backup-db-encrypted.mjs",
     "restore:db": "node scripts/restore-db.mjs",
     "platform-admin:create": "node scripts/create-platform-admin.mjs",
     "platform-admin:break-glass": "node scripts/platform-break-glass.mjs",

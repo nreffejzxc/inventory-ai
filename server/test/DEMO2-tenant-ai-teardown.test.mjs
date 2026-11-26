@@ -39,6 +39,7 @@ import AIConversation from '../src/models/aiConversation.model.ts';
 import AIMessage from '../src/models/aiMessage.model.ts';
 import AiTurnMetric from '../src/models/aiTurnMetric.model.ts';
 import AuditFailure from '../src/models/auditFailure.model.ts';
+import AuditOutbox from '../src/models/auditOutbox.model.ts';
 import StockTransferOperation from '../src/models/stockTransferOperation.model.ts';
 import OpsErrorEvent from '../src/models/opsErrorEvent.model.ts';
 import OpsFeatureUsage from '../src/models/opsFeatureUsage.model.ts';
@@ -192,6 +193,20 @@ async function seedEveryCleanupCollection(businessId, userId) {
       createdBy: userId,
     })),
   );
+  // The durable audit hand-off is tenant data too. Its count (17) is unique so the
+  // preview's collection/count pairing remains falsifiable.
+  await AuditOutbox.insertMany(
+    Array.from({ length: 17 }, (_, i) => ({
+      businessId,
+      dedupeKey: `preview-audit-${i}`,
+      action: 'INVENTORY_STOCK_IN',
+      entityType: 'INVENTORY_TRANSACTION',
+      entityId: String(new mongoose.Types.ObjectId()),
+      userId,
+      status: 'PENDING',
+      availableAt: new Date(),
+    })),
+  );
 
   await AiTurnMetric.insertMany(
     Array.from({ length: 12 }, (_, i) => ({
@@ -240,6 +255,7 @@ async function seedEveryCleanupCollection(businessId, userId) {
     suppliers: 10,
     audit_logs: 11,
     audit_failures: 15,
+    audit_outbox: 17,
     stock_transfer_operations: 16,
     invitations: 1,
     ai_turn_metrics: 12,
@@ -331,6 +347,7 @@ async function resetDemo2() {
     Product.deleteMany({ businessId: { $in: businessIds } }),
     AuditLog.deleteMany({ businessId: { $in: businessIds } }),
     AuditFailure.deleteMany({ businessId: { $in: businessIds } }),
+    AuditOutbox.deleteMany({ businessId: { $in: businessIds } }),
     StockTransferOperation.deleteMany({ businessId: { $in: businessIds } }),
     Category.deleteMany({ businessId: { $in: businessIds } }),
     Inventory.deleteMany({ businessId: { $in: businessIds } }),

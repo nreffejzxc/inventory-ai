@@ -7,7 +7,10 @@ import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
 
 import { startServer, createTracker, registerOwner, disconnectDb } from './support.mjs';
+import InventoryTransaction from '../src/models/inventoryTransaction.model.ts';
+import AuditOutbox from '../src/models/auditOutbox.model.ts';
 import { dbSuite } from './testEnv.mjs';
+import { repairCommittedMovementAudits } from '../src/services/movementAudit.service.ts';
 import {
   recoverStaleMovementReceipts,
   runMovementReceiptMaintenance,
@@ -209,6 +212,101 @@ dbSuite('Movement receipt recovery — exact proof, dry run and retention', dbOk
         'REQUIRES_ATTENTION',
       );
     }
+  });
+
+  it('★ starts no audit when the recovery deadline aborts during the ledger rewrite', async () => {
+    // A traced deadline can land after the ledger insert but before its audit.
+    // The committed ledger row is durable evidence, but a timed-out pass must not
+    // start another write; the next pass can reconcile the receipt from that row.
+    const isolated = await registerOwner(api, tracker);
+    const productId = await product(isolated);
+    const isolatedLocationId = await location(isolated);
+    const { requestKey, receipt } = await stockIn(isolated, productId, isolatedLocationId, 2);
+    await mongoose.connection.db.collection('inventory_transactions').deleteMany({
+      movementOperationId: receipt._id,
+    });
+    await ageReceipt(receipt._id, {
+      state: 'INVENTORY_WRITTEN',
+    }, ['response', 'inventoryTransactionId']);
+
+    const controller = new AbortController();
+    const originalCreate = InventoryTransaction.create;
+    let recoveredTransactionId = null;
+    InventoryTransaction.create = async function patchedCreate(doc, options) {
+      const txn = await originalCreate.call(InventoryTransaction, doc, options);
+      if (String(doc?.movementOperationId) === String(receipt._id)) {
+        recoveredTransactionId = txn._id;
+        controller.abort(new Error('recovery deadline'));
+      }
+      return txn;
+    };
+
+    let summary;
+    try {
+      summary = await recoverStaleMovementReceipts({
+        businessId: isolated.businessId,
+        signal: controller.signal,
+        maxTimeMS: 5_000,
+      });
+    } finally {
+      InventoryTransaction.create = originalCreate;
+    }
+
+    assert.equal(summary.completed, 0, 'an aborted pass must not report a completed recovery');
+    assert.ok(recoveredTransactionId, 'the ledger row that crossed the deadline exists');
+    assert.equal(
+      await mongoose.connection.db.collection('audit_logs').countDocuments({
+        businessId: new mongoose.Types.ObjectId(isolated.businessId),
+        action: 'INVENTORY_STOCK_IN',
+        entityId: String(recoveredTransactionId),
+      }),
+      0,
+      'the movement audit must not start after the abort',
+    );
+    assert.equal(await auditCount(isolated, receipt._id), 0, 'the recovery audit must not start after the abort');
+    assert.equal(
+      (await mongoose.connection.db.collection('stock_movement_operations').findOne({ requestKey })).state,
+      'INVENTORY_WRITTEN',
+      'the receipt stays unfinished for the next pass',
+    );
+
+    // The next pass repairs the committed ledger row that the aborted pass left
+    // without its stock-in audit. The marker is the durable queue: no audit write
+    // was started after the deadline, yet the movement does not stay unaudited.
+    const repaired = await repairCommittedMovementAudits({ businessId: isolated.businessId });
+    assert.equal(repaired.enqueued, 1, 'the unmarked ledger row is enqueued');
+    assert.equal(repaired.delivered, 1, 'the next pass delivers its audit');
+    assert.equal(
+      await mongoose.connection.db.collection('audit_logs').countDocuments({
+        businessId: new mongoose.Types.ObjectId(isolated.businessId),
+        action: 'INVENTORY_STOCK_IN',
+        entityId: String(recoveredTransactionId),
+      }),
+      1,
+      'the committed movement receives exactly one stock-in audit',
+    );
+    assert.equal(
+      await AuditOutbox.countDocuments({
+        businessId: new mongoose.Types.ObjectId(isolated.businessId),
+        dedupeKey: `movement-audit:${recoveredTransactionId}`,
+        status: 'DELIVERED',
+      }),
+      1,
+      'one durable hand-off row owns the event',
+    );
+
+    const secondPass = await repairCommittedMovementAudits({ businessId: isolated.businessId });
+    assert.equal(secondPass.enqueued, 0, 'the marker stops the repaired row from being queued again');
+    assert.equal(secondPass.alreadyAudited, 0, 'the scanner does not reread an already-marked row');
+    assert.equal(
+      await mongoose.connection.db.collection('audit_logs').countDocuments({
+        businessId: new mongoose.Types.ObjectId(isolated.businessId),
+        action: 'INVENTORY_STOCK_IN',
+        entityId: String(recoveredTransactionId),
+      }),
+      1,
+      'a repeated pass never duplicates the audit',
+    );
   });
 
   it('★ flags an unprovable abandoned receipt without deleting it', async () => {

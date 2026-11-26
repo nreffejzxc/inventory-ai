@@ -44,8 +44,24 @@ at the end of every development session, newest entry first.
 **Goal:** finish and harden Inventory AI **V1** through production testing. No Play Store or App
 Store release is being prepared.
 
-**Current work (2026-11-25):** the recovery watchdog now bounds lease acquisition and every reaper;
-the clean branch has a local, unpushed watchdog commit. Production remains on `fe646c1`.
+**Current work (2026-11-25):** the encrypted backup wrapper now supports passphrase-protected
+keys through `gpg-agent`; its focused regression suite and first-run checklist await review. The
+`products.cost.view` review is complete in the clean worktree: the serializer now omits cost by
+default, the controller has one cost boundary, a STAFF restock assertion was added, and the
+recovery-audit ordering regression is in the watchdog and movement-receipt suites. Focused server
+checks pass, including the nine-index readiness and DB-backed index-integrity suites. The
+required-index gate now covers nine indexes, adding the audit-outbox unique guard and the ledger
+audit-repair index; the deployment runbook is updated, but applying the indexes and deploying the
+slice remain pending. The recovery watchdog still bounds lease acquisition and every reaper; the
+clean branch has a local, unpushed watchdog commit. Production remains on `fe646c1`.
+
+**Audit exact-once readiness gate (2026-11-25):** added the audit-outbox unique
+`(businessId, dedupeKey)` index and the `ledger_audit_repair` index to the shared required-index
+specs and rollout targets. `/api/health/ready` now fails closed on nine indexes, and the rollout
+creates the ledger repair key under its declared model name so the next boot cannot conflict.
+Focused unit suites passed **37/37** and the DB-backed index-integrity suite **14/14**; typecheck
+exit **0**. The index-first runbook now names both indexes and stops the deployment when either is
+missing. Not committed, pushed or deployed; production remains `fe646c1`.
 
 **Release delivered and production-tested (2026-11-21):** the release is merged to `main` as
 `ae6ec297d8f39f425f17dc95d4b04590635c2f4c` (PR #359). All seven required checks passed. The direct
@@ -5849,3 +5865,126 @@ paid service, email or supplier-return implementation.**
   rule, credit tolerance and any supplier-invoice linkage before implementation. The recovery
   code, planning document and this log are committed locally; the backup/health work remains
   uncommitted.
+
+## 2026-11-25 — Encrypted backup protected-key verification and first-run preflight
+
+**Work complete and uncommitted; no production database, Render hook, Brevo setting, deployment,
+commit, push, email or paid service was used.**
+
+- **Protected-key path.** The wrapper now decrypts with `gpg` without `--batch` and inherits the
+  terminal on stdin, so `gpg-agent`/pinentry can unlock a passphrase-protected private key. It still
+  has no passphrase flag, environment variable or passphrase file; the wrapper never receives the
+  passphrase. Creation remains public-key-only. A direct decrypt with `--pinentry-mode error`
+  fails before the agent cache, proving the key is protected; verification and the dry-run succeed
+  after the agent is unlocked.
+- **Regression suite.** Added `server/test/BACKUP-ENCRYPTED.test.mjs` and classified it in the
+  server runner’s DB-backed set. It covers a matching checksum sidecar, refusal of a single-byte
+  tamper before the archive is opened, creation with a public key only (no secret key in that
+  keyring), and protected-key `--verify` plus `--dry-run-restore` against the disposable test
+  database. The dry-run leaves the probe collection unchanged. Focused run against an ephemeral
+  MongoDB: **5/5 passed**. Evidence: `server/.tmp-backup-audit/backup-encrypted-test-output.log`.
+- **Runbook.** `docs/BACKUP_ENCRYPTED_RUNBOOK.md` now gives the exact interactive pinentry steps,
+  the no-passphrase command-line rule, agent recovery, the protected-key negative control, the
+  protected dry-run, and a first-real-backup form covering the verified 40-character fingerprint,
+  external destination and second copy, cadence, retention, key custody, disposable database and
+  approval gates. A blank in that form is a stop.
+- **Verification.** `node --check` passed for the wrapper, test and runner; focused ESLint passed;
+  documentation link/fact/section/invariant/issue tests **23/23 passed**; `git diff --check`
+  passed. No full DB-backed server suite was run.
+- **Remaining decisions.** The operator must supply the exact 40-hex fingerprint, external storage
+  path and second copy, cadence, retention policy, private-key custodian and passphrase-recovery
+  owner, disposable database, and the first-backup approver/window. No real backup, restore or
+  off-host copy has been performed.
+
+## 2026-11-25 — Encrypted backup wrapper and health no-store headers
+
+**Work complete and uncommitted; no Render hook, Brevo setting, production database, deployment,
+commit, push, email or paid service was used.**
+
+- **Encrypted backup wrapper.** Added `server/scripts/backup-db-encrypted.mjs` and
+  `npm run backup:db:encrypted`. It stages the existing `backup:db`, verifies every manifest
+  SHA-256 before encryption, encrypts a tar.gz to a full GPG fingerprint, writes and rechecks an
+  archive `.sha256` sidecar, and can decrypt into a temporary directory and run the existing
+  `restore:db --dry-run`. Plain create needs only the public key; verification/rehearsal needs the
+  private key. Full fingerprints are required, and `--trust-model always` makes the out-of-band
+  fingerprint check the trust decision.
+- **Local proof.** `server/.tmp-backup-audit/encrypted-wrapper-test.mjs` used a disposable
+  `mongodb-memory-server`, an ephemeral GPG home/key and temporary directories. It created an
+  archive from a 1-collection / 2-document database, passed the dry-run restore, verified the
+  archive and sidecar, proved a public-key-only create, and refused a single-byte tampered archive
+  with a checksum mismatch. Evidence: `server/.tmp-backup-audit/encrypted-wrapper-output.log`.
+  No plaintext backup file remained in the output directory.
+- **Runbook.** Added `docs/BACKUP_ENCRYPTED_RUNBOOK.md`, linked from Guide 6 and the documentation
+  index. It covers key custody, full-fingerprint verification, checksum failure handling, the
+  dry-run rehearsal, retention and the stop rules.
+- **Health no-store.** `health`, `live` and `ready` now set `Cache-Control: no-store` before every
+  response branch, including readiness 503s and the bare `/health` and `/ready` aliases. The focused
+  `HEALTH-NO-STORE.test.mjs` covers 200, DB-down 503, missing-index 503 and aliases; the existing
+  Phase 07C scoping test now asserts health `no-store` while the root route remains untouched.
+- **Verification.** Typecheck passed; full server unit suite **2,414 tests / 488 suites**:
+  **2,331 pass, 0 fail, 83 skipped**, **72.9 s**; focused ESLint passed; documentation
+  link/section/fact-drift tests **16/16**; `git diff --check` and `node --check` on the new scripts
+  passed. No complete DB-backed server suite and no production backup/restore were run.
+- **Remaining decisions.** Confirm the operator's GPG key and fingerprint, the backup cadence and
+  retention location, and whether a future read-only production backup is authorized. The wrapper
+  has not been run with the operator's real key or against production; no archive has been copied
+  off-host yet.
+
+## 2026-11-25 — Product cost field permission (`products.cost.view`)
+
+**Work complete and uncommitted; no production access, deployment, commit, push, email or paid
+service was used for this change.**
+
+- **Permission.** Added `products.cost.view` to the server catalogue and the mobile RBAC mirror.
+  OWNER, ADMIN and MANAGER hold it; STAFF does not. The server controller derives a single
+  `includeCost` flag from the authenticated role and passes it to the ordinary product serializer.
+  When false, `costPrice` is omitted rather than sent as `null` or `0`. All ordinary product
+  responses use the same path: list, detail, barcode, create, update, currency correction, archive,
+  restore and generated barcode. `reorderItemPublic` continues to omit cost.
+- **API coverage.** Phase 04 includes a disposable-MongoDB test for STAFF detail/list/barcode
+  omission, OWNER/ADMIN/MANAGER visibility (including a recorded zero), and STAFF PATCH denial.
+  The Phase 22 contract guard now recognises field-level `hasPermission` enforcement, pins the
+  permission holders, and requires the controller to pass the cost flag.
+- **Mobile.** Product detail and scanner result render “Cost price” only through
+  `canViewProductCost(user)`; STAFF sees no empty row. The permissions mirror test covers all four
+  roles, detail and scan have screen tests, and the server Phase 23 mirror guard remains green.
+- **Verification.** Server typecheck and focused ESLint passed; full server unit suite **2,415 tests
+  / 488 suites**: **2,332 pass, 0 fail, 83 skipped**; Phase 04 disposable-DB suite **26/26**, which
+  includes the new cost test; authorization guards **33/33**; mobile typecheck and focused ESLint
+  passed; full mobile Jest **115 suites / 1,340 tests, all pass**. `git diff --check` passed.
+- **Remaining decisions.** The cost change is uncommitted. Release notes should tell STAFF clients
+  that `costPrice` is now absent rather than zero. A future stored margin/profit field must use the
+  same permission. Supplier returns remain planning-only; no production change was made.
+
+## 2026-11-25 — Cost-permission review, recovery-audit regression and documentation
+
+**Work complete and uncommitted; no production, Render, Brevo, deployment, commit, push, email or
+paid service was used.** This is the follow-up review of the cost permission described above.
+
+- **Serializer and controller.** `toProductDTO` now includes `costPrice` only when the caller
+  explicitly sets `includeCost`; every other caller omits it. The two controller helpers became
+  one `productResponse` boundary that derives the flag from `hasPermission` for the authenticated
+  role. Phase 22 pins the direct call and Phase 04 adds a STAFF `/api/products/reorder` assertion;
+  that DTO already omitted cost through `reorderItemPublic`.
+- **Recovery audit ordering.** `recordMovement` checks the abort signal again after the ledger
+  insert and before `recordAudit`, closing the window where a deadline during the insert could
+  still start a movement audit. The watchdog suite now source-checks every transfer, PO-claim and
+  movement-receipt audit call against its guard, and the movement-receipt suite has a DB case that
+  aborts inside a patched ledger insert and asserts no movement or recovery audit is started while
+  the receipt remains `INVENTORY_WRITTEN`.
+- **Documentation.** The system specification states the field-level permission, absent-key
+  contract and route-tier exception; the roadmap record is §27LK; the mobile What's New list has a
+  2026-11-25 note; and this log records the session.
+- **Verification.** Focused watchdog and Phase 22 suites **32/32**; server typecheck and focused
+  ESLint pass. Focused mobile release-notes/cost-visibility/permissions/label suites **4 suites /
+  53 tests**; mobile typecheck and focused ESLint pass. The five documentation suites passed
+  **23/23**, `node scripts/check-docs.mjs` passes and `git diff --check` is clean. The only
+  documentation-map edit outside the cost text registers the already-present backup runbook in the
+  review-cadence table; its content was not changed. The DB-backed Phase 04 and movement-receipt
+  cases could not run because MongoDB is unavailable here, so the new DB case is unexecuted. No
+  complete server or mobile suite was run.
+- **Remaining risk.** An abort after the ledger insert leaves that committed movement without its
+  own stock-in audit; a later pass completes the receipt but does not recreate the historical
+  audit. If that completeness matters, add a repair path through the existing audit outbox rather
+  than allowing the audit after the deadline. The release note is in the bundle but not published
+  over the air. Supplier returns and the ranked future improvements remain planning-only.

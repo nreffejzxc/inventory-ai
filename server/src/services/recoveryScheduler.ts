@@ -204,6 +204,11 @@ export async function runIntegrityRecoveryPass({
       (movements?.flagged ?? 0) +
       (movements?.blocked ?? 0) +
       (movements?.failed ?? 0);
+    const auditWork =
+      (movements?.auditRepair?.enqueued ?? 0) +
+      (movements?.auditRepair?.delivered ?? 0) +
+      (movements?.auditRepair?.alreadyAudited ?? 0) +
+      (movements?.auditRepair?.failed ?? 0);
     if (transferWork > 0) {
       logger.log(
         `[integrity-recovery] transfers scanned=${transfers?.scanned ?? 0} completed=${transfers?.completed ?? 0} compensated=${transfers?.compensated ?? 0} flagged=${transfers?.flagged ?? 0} failed=${transfers?.failed ?? 0}`,
@@ -214,9 +219,11 @@ export async function runIntegrityRecoveryPass({
         `[integrity-recovery] PO claims scanned=${claims?.scanned ?? 0} released=${claims?.released ?? 0} undone=${claims?.undone ?? 0} receipted=${claims?.receipted ?? 0} flagged=${claims?.flagged ?? 0} failed=${claims?.failed ?? 0}`,
       );
     }
-    if (movementWork > 0) {
+    if (movementWork > 0 || auditWork > 0) {
       logger.log(
-        `[integrity-recovery] movement receipts scanned=${movements?.scanned ?? 0} completed=${movements?.completed ?? 0} flagged=${movements?.flagged ?? 0} blocked=${movements?.blocked ?? 0} failed=${movements?.failed ?? 0}`,
+        `[integrity-recovery] movement receipts scanned=${movements?.scanned ?? 0} completed=${movements?.completed ?? 0} flagged=${movements?.flagged ?? 0} blocked=${movements?.blocked ?? 0} failed=${movements?.failed ?? 0} ` +
+          `auditEnqueued=${movements?.auditRepair?.enqueued ?? 0} auditDelivered=${movements?.auditRepair?.delivered ?? 0} ` +
+          `auditAlreadyPresent=${movements?.auditRepair?.alreadyAudited ?? 0} auditFailed=${movements?.auditRepair?.failed ?? 0}`,
       );
     }
 

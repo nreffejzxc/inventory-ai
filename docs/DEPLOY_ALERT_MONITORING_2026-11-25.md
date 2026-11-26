@@ -4,7 +4,7 @@
 authoring session. Deployment, index application, configuration changes and test emails each need
 explicit owner approval.
 
-**Scope:** the clean `fix/alert-monitoring-clean` slice, including the seven required indexes, the
+**Scope:** the clean `fix/alert-monitoring-clean` slice, including the nine required indexes, the
 read-only monitoring commands, and the audit-alert dispatcher plus its independent five-minute timer.
 It does not include the broader audit-intent or import-recovery work.
 
@@ -53,7 +53,7 @@ Required evidence:
 
 ## 2. Verify indexes before code
 
-This is read-only. It prints the seven targets and exits `0` only when every target is `READY`;
+This is read-only. It prints the nine targets and exits `0` only when every target is `READY`;
 `attention=0` is required. Both commands below need the approved production `MONGODB_URI` in the
 shell; do not paste its value into the change record.
 
@@ -63,6 +63,10 @@ npm run migrate:required-indexes -- --with-production
 ```
 
 Expected: `ready=yes changed=0 attention=0`.
+
+On the first run after this change, `businessId_1_dedupeKey_1` (the audit-outbox unique guard) or
+`ledger_audit_repair` may be reported `MISSING`. That is the expected pre-apply stop, not a reason
+to deploy code; apply them with the approved command below and require a fully ready rerun.
 
 If any index is missing or the wrong shape:
 
@@ -80,8 +84,12 @@ If any index is missing or the wrong shape:
    condition, not a reason to bypass the guard.
 
 The old code does not read these additive indexes, so **indexes go before code**; the new
-`/api/health/ready` gate fails closed when any of the seven is missing. Compatibility is still
-verified before relying on a code rollback (see the separate old-code compatibility follow-up).
+`/api/health/ready` gate fails closed when any of the nine is missing. In particular, do not deploy
+the durable audit-recovery code until both `businessId_1_dedupeKey_1` (the unique audit-outbox
+guard) and `ledger_audit_repair` are `READY`. If either is missing or wrong-shaped, stop: Mongoose
+auto-index is not a deployment gate and a process must not create them after taking traffic.
+Compatibility is still verified before relying on a code rollback (see the separate old-code
+compatibility follow-up).
 
 ## 3. Deploy code
 
@@ -199,7 +207,7 @@ Roll back if any of these persists after a bounded investigation:
 
 ### Index rollback
 
-There is no automatic index rollback. The seven indexes are additive and were applied before this
+There is no automatic index rollback. The nine indexes are additive and must be applied before this
 code. Dropping one is a separate destructive decision requiring explicit approval, a duplicate/data
 review and a new migration plan. Never delete production documents to make a rollback easier.
 

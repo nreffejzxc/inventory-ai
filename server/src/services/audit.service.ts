@@ -24,6 +24,9 @@ type AuditEvent = {
   metadata?: unknown;
 };
 
+/** A replayable audit event: one deterministic key, at most one audit row. */
+type DedupedAuditEvent = AuditEvent & { dedupeKey: string };
+
 /**
  * The audit fields `toPublicAudit` reads. They are `unknown` because this is the
  * boundary where a stored document — including a populated `userId` — is narrowed
@@ -78,6 +81,43 @@ export async function recordAudit({ businessId, userId, action, entityType, enti
     entityId: entityId == null ? undefined : String(entityId),
     metadata,
   });
+}
+
+/**
+ * Record a replayable audit event exactly once.
+ *
+ * The partial unique index on (businessId, dedupeKey) is the concurrency
+ * boundary: two repair passes, or a request racing a scheduled repair, may both
+ * observe no existing row and both attempt the insert. One wins; the other gets
+ * E11000 and reads the winner back. Without this, retrying a committed
+ * business event could append a second audit row instead of converging on the
+ * one that already exists.
+ */
+export async function recordAuditOnce({
+  dedupeKey,
+  businessId,
+  userId,
+  action,
+  entityType,
+  entityId,
+  metadata,
+}: DedupedAuditEvent) {
+  try {
+    return await AuditLog.create({
+      businessId,
+      userId: userId || null,
+      action,
+      entityType,
+      entityId: entityId == null ? undefined : String(entityId),
+      metadata,
+      dedupeKey,
+    });
+  } catch (err) {
+    if ((err as { code?: unknown } | null | undefined)?.code !== 11000) throw err;
+    const existing = await AuditLog.findOne({ businessId, dedupeKey });
+    if (existing) return existing;
+    throw err;
+  }
 }
 
 /**
@@ -137,4 +177,4 @@ export async function listAudit(businessId: string, { action, entityType, userId
   return { items: docs.map(toPublicAudit), total };
 }
 
-export default { recordAudit, listAudit, toPublicAudit };
+export default { recordAudit, recordAuditOnce, listAudit, toPublicAudit };

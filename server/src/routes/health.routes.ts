@@ -20,10 +20,11 @@ import { exchangeRateAvailability } from '../services/ai/exchangeRates.ts';
  *                          uptime.
  *   GET /api/health/live   200 always — process is alive. Never consults MongoDB.
  *   GET /api/health/ready  200 only when MongoDB is reachable right now AND the
- *                          seven exact required indexes are present: the transfer
- *                          ledger, Draft PO request key, audit dedupe and alert
- *                          delivery unique guards, the DELIVERED outbox TTL, and
- *                          the movement and PO receive audit-repair indexes.
+ *                          nine exact required indexes are present: the transfer
+ *                          ledger, Draft PO request key, audit dedupe, audit
+ *                          outbox and alert delivery unique guards, the DELIVERED
+ *                          outbox TTL, and the ledger, movement and PO receive
+ *                          audit-repair indexes.
  *                          Otherwise 503. This is the operational readiness gate
  *                          a load balancer / orchestrator should poll.
  *
@@ -121,6 +122,10 @@ export function createHealthHandlers({
   return {
     // Legacy liveness + db state (kept for compatibility).
     health(_req: Request, res: Response) {
+      // A health answer is a point-in-time observation; a cached 200 or 503 is
+      // stale by definition. This applies to the canonical route and the bare
+      // alias because both use this handler.
+      res.setHeader('Cache-Control', 'no-store');
       const { commit, uptimeSeconds } = build();
       res.status(200).json({
         status: 'ok',
@@ -140,11 +145,14 @@ export function createHealthHandlers({
 
     // Liveness: the process is up. No database involvement.
     live(_req: Request, res: Response) {
+      res.setHeader('Cache-Control', 'no-store');
       res.status(200).json({ status: 'live', timestamp: timestamp() });
     },
 
     // Readiness: MongoDB reachable AND the required ledger guard present?
     async ready(_req: Request, res: Response) {
+      // Set before the first branch so both the 200 and every 503 carry it.
+      res.setHeader('Cache-Control', 'no-store');
       if (!isReady()) {
         return res.status(503).json({
           status: 'not ready',

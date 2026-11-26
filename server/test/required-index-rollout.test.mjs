@@ -16,13 +16,20 @@ import {
   duplicatePreflightPipeline,
   rolloutRequiredIndexes,
 } from '../src/services/requiredIndexRollout.service.ts';
+import { REQUIRED_INDEX_SPECS } from '../src/config/indexReadiness.ts';
 import { AUDIT_DEDUPE_INDEX } from '../src/models/auditLog.model.ts';
-import { AUDIT_OUTBOX_DELIVERED_TTL_INDEX } from '../src/models/auditOutbox.model.ts';
+import {
+  AUDIT_OUTBOX_DELIVERED_TTL_INDEX,
+  AUDIT_OUTBOX_UNIQUE_INDEX,
+} from '../src/models/auditOutbox.model.ts';
 import {
   PURCHASE_ORDER_RECEIVE_AUDIT_REPAIR_INDEX,
   PURCHASE_ORDER_REQUEST_KEY_INDEX,
 } from '../src/models/purchaseOrder.model.ts';
-import { TRANSFER_LEDGER_INDEX } from '../src/models/inventoryTransaction.model.ts';
+import {
+  LEDGER_AUDIT_REPAIR_INDEX,
+  TRANSFER_LEDGER_INDEX,
+} from '../src/models/inventoryTransaction.model.ts';
 import { MOVEMENT_AUDIT_REPAIR_INDEX } from '../src/models/stockMovementOperation.model.ts';
 import { AUDIT_ALERT_DELIVERY_UNIQUE_INDEX } from '../src/models/auditAlertDelivery.model.ts';
 
@@ -129,18 +136,28 @@ describe('required-index rollout — duplicate preflight', () => {
     }
   });
 
-  it('lists the seven live targets in readiness order', () => {
+  it('lists the nine live targets in readiness order', () => {
     assert.deepEqual(
       REQUIRED_INDEX_TARGETS.map((target) => target.spec.name),
       [
         TRANSFER_LEDGER_INDEX.name,
         PURCHASE_ORDER_REQUEST_KEY_INDEX.name,
         AUDIT_DEDUPE_INDEX.name,
+        AUDIT_OUTBOX_UNIQUE_INDEX.name,
         AUDIT_OUTBOX_DELIVERED_TTL_INDEX.name,
+        LEDGER_AUDIT_REPAIR_INDEX.name,
         MOVEMENT_AUDIT_REPAIR_INDEX.name,
         PURCHASE_ORDER_RECEIVE_AUDIT_REPAIR_INDEX.name,
         AUDIT_ALERT_DELIVERY_UNIQUE_INDEX.name,
       ],
+    );
+  });
+
+  it('keeps the readiness specs and rollout targets in the same nine-item order', () => {
+    assert.equal(REQUIRED_INDEX_SPECS.length, 9);
+    assert.deepEqual(
+      REQUIRED_INDEX_SPECS.map((spec) => spec.name),
+      REQUIRED_INDEX_TARGETS.map((target) => target.spec.name),
     );
   });
 });
@@ -233,6 +250,48 @@ describe('required-index rollout — apply', () => {
         partialFilterExpression:
           AUDIT_OUTBOX_DELIVERED_TTL_INDEX.partialFilterExpression,
       },
+    });
+  });
+
+  it('creates the outbox unique guard after a duplicate preflight', async () => {
+    const { target, calls } = fakeTarget({ spec: AUDIT_OUTBOX_UNIQUE_INDEX });
+
+    const summary = await rolloutRequiredIndexes({ targets: [target], apply: true });
+
+    assert.equal(summary.ready, true);
+    assert.equal(summary.results[0].status, 'CREATED');
+    assert.equal(calls.aggregates, 1);
+    assert.deepEqual(calls.created[0], {
+      key: AUDIT_OUTBOX_UNIQUE_INDEX.key,
+      options: { name: AUDIT_OUTBOX_UNIQUE_INDEX.name, unique: true },
+    });
+  });
+
+  it('creates the ledger repair index under its declared model name', async () => {
+    const { target, calls } = fakeTarget({ spec: LEDGER_AUDIT_REPAIR_INDEX });
+
+    const summary = await rolloutRequiredIndexes({ targets: [target], apply: true });
+
+    assert.equal(summary.ready, true);
+    assert.equal(summary.results[0].status, 'CREATED');
+    assert.equal(calls.aggregates, 0);
+    assert.deepEqual(calls.created[0], {
+      key: LEDGER_AUDIT_REPAIR_INDEX.key,
+      options: { name: LEDGER_AUDIT_REPAIR_INDEX.name },
+    });
+  });
+
+  it('leaves an unnamed repair index to MongoDB\'s generated name', async () => {
+    const { target, calls } = fakeTarget({ spec: MOVEMENT_AUDIT_REPAIR_INDEX });
+
+    const summary = await rolloutRequiredIndexes({ targets: [target], apply: true });
+
+    assert.equal(summary.ready, true);
+    assert.equal(summary.results[0].status, 'CREATED');
+    assert.equal(calls.aggregates, 0);
+    assert.deepEqual(calls.created[0], {
+      key: MOVEMENT_AUDIT_REPAIR_INDEX.key,
+      options: {},
     });
   });
 

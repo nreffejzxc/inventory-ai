@@ -20,6 +20,7 @@ import type { ApiResponse } from '../../lib/api';
 import { isSessionError, useSession } from '../../lib/auth';
 import { ApiError } from '../../lib/client';
 import { formatMoneyWithCurrency, formatNumber } from '../../lib/format';
+import { canViewProductCost } from '../../lib/permissions';
 import useRefetchOnFocus from '../../hooks/useRefetchOnFocus';
 import { radius, spacing, type } from '../../lib/theme';
 import type { Palette } from '../../lib/theme';
@@ -293,7 +294,7 @@ function FoundProduct({ product, onRescan }: { product: ApiResponse; onRescan: (
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const archived = product.status === 'ARCHIVED';
-  const { token } = useSession();
+  const { token, user } = useSession();
 
   // Per-location availability for this product. Read through the normal
   // inventory endpoint (INVENTORY_VIEW, business-scoped); reloaded on focus so
@@ -355,7 +356,17 @@ function FoundProduct({ product, onRescan }: { product: ApiResponse; onRescan: (
         <Field label="Category" value={product.category?.name} />
         <Field label="Unit" value={product.unit} />
         <Field label="Currency" value={product.currency} mono />
-        <Field label="Cost price" value={product.costPrice != null ? formatMoneyWithCurrency(product.costPrice, product.currency) : null} mono />
+        {canViewProductCost(user) ? (
+          <Field
+            label="Cost price"
+            value={
+              product.costPrice != null
+                ? formatMoneyWithCurrency(product.costPrice, product.currency)
+                : null
+            }
+            mono
+          />
+        ) : null}
         <Field label="Selling price" value={product.sellingPrice != null ? formatMoneyWithCurrency(product.sellingPrice, product.currency) : null} mono />
         <Field label="Minimum stock" value={product.minimumStock != null ? formatNumber(product.minimumStock) : null} mono />
       </Card>

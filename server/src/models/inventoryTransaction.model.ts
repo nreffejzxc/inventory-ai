@@ -34,6 +34,18 @@ export const MOVEMENT_LEDGER_INDEX = {
   partialFilterExpression: { movementOperationId: { $type: 'objectId' } },
 } as const;
 
+/**
+ * Bounded scan for a committed movement whose audit hand-off never became
+ * durable. Every row `recordMovement` writes is counted here until its audit
+ * marker is set; TRANSFER rows are excluded by the query's type filter because
+ * a transfer records one audit for its two legs.
+ */
+export const LEDGER_AUDIT_REPAIR_INDEX = {
+  key: { type: 1, auditEnqueuedAt: 1, createdAt: 1, _id: 1 },
+  name: 'ledger_audit_repair',
+  createWithName: true,
+} as const;
+
 const inventoryTransactionSchema = new Schema(
   {
     businessId: {
@@ -104,6 +116,13 @@ const inventoryTransactionSchema = new Schema(
       ref: 'User',
       required: [true, 'userId is required'],
     },
+    /**
+     * Set only after this row's audit hand-off is durable (the outbox row exists,
+     * or the audit row already exists). A committed movement with this missing is
+     * the durable repair queue: the scheduled audit scan will find it and finish
+     * the hand-off after a crash or deadline.
+     */
+    auditEnqueuedAt: { type: Date },
   },
   { collection: 'inventory_transactions', timestamps: true }
 );
@@ -135,6 +154,9 @@ inventoryTransactionSchema.index(MOVEMENT_LEDGER_INDEX.key, {
   name: MOVEMENT_LEDGER_INDEX.name,
   unique: MOVEMENT_LEDGER_INDEX.unique,
   partialFilterExpression: MOVEMENT_LEDGER_INDEX.partialFilterExpression,
+});
+inventoryTransactionSchema.index(LEDGER_AUDIT_REPAIR_INDEX.key, {
+  name: LEDGER_AUDIT_REPAIR_INDEX.name,
 });
 
 const InventoryTransaction = mongoose.model(

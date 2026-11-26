@@ -18,7 +18,11 @@ import {
   evaluateTransferLedgerIndex,
 } from '../src/config/indexReadiness.ts';
 import { AUDIT_DEDUPE_INDEX } from '../src/models/auditLog.model.ts';
-import { AUDIT_OUTBOX_DELIVERED_TTL_INDEX } from '../src/models/auditOutbox.model.ts';
+import {
+  AUDIT_OUTBOX_DELIVERED_TTL_INDEX,
+  AUDIT_OUTBOX_UNIQUE_INDEX,
+} from '../src/models/auditOutbox.model.ts';
+import { LEDGER_AUDIT_REPAIR_INDEX } from '../src/models/inventoryTransaction.model.ts';
 import {
   PURCHASE_ORDER_RECEIVE_AUDIT_REPAIR_INDEX,
   PURCHASE_ORDER_REQUEST_KEY_INDEX,
@@ -140,7 +144,9 @@ describe('transfer-ledger index readiness — evaluation', () => {
       },
       checkPurchaseOrderRequestKey: async () => ({ ready: true, name: 'po', reason: null }),
       checkAuditDedupe: async () => ({ ready: true, name: 'audit', reason: null }),
+      checkAuditOutboxUnique: async () => ({ ready: true, name: 'outbox-unique', reason: null }),
       checkAuditOutboxTtl: async () => ({ ready: true, name: 'ttl', reason: null }),
+      checkLedgerAuditRepair: async () => ({ ready: true, name: 'ledger-repair', reason: null }),
       checkMovementAuditRepair: async () => ({ ready: true, name: 'movement', reason: null }),
       checkPoReceiveAuditRepair: async () => ({ ready: true, name: 'po-repair', reason: null }),
       checkAuditAlertDelivery: async () => ({ ready: true, name: 'alert-delivery', reason: null }),
@@ -176,6 +182,36 @@ describe('transfer-ledger index readiness — evaluation', () => {
       [{ ...exact, key: { dedupeKey: 1, businessId: 1 } }],
     ]) {
       const result = evaluateRequiredIndex(candidate, AUDIT_DEDUPE_INDEX);
+      assert.equal(result.ready, false, JSON.stringify(candidate));
+    }
+  });
+
+  it('★ requires the exact audit-outbox unique index', () => {
+    const exact = { ...AUDIT_OUTBOX_UNIQUE_INDEX };
+    assert.equal(evaluateRequiredIndex([exact], AUDIT_OUTBOX_UNIQUE_INDEX).ready, true);
+
+    for (const candidate of [
+      [],
+      [{ ...exact, unique: false }],
+      [{ ...exact, key: { dedupeKey: 1, businessId: 1 } }],
+      [{ ...exact, partialFilterExpression: { status: 'DELIVERED' } }],
+    ]) {
+      const result = evaluateRequiredIndex(candidate, AUDIT_OUTBOX_UNIQUE_INDEX);
+      assert.equal(result.ready, false, JSON.stringify(candidate));
+    }
+  });
+
+  it('★ requires the exact ledger audit-repair index', () => {
+    const exact = { ...LEDGER_AUDIT_REPAIR_INDEX };
+    assert.equal(evaluateRequiredIndex([exact], LEDGER_AUDIT_REPAIR_INDEX).ready, true);
+
+    for (const candidate of [
+      [],
+      [{ ...exact, unique: true }],
+      [{ ...exact, key: { auditEnqueuedAt: 1, type: 1, createdAt: 1, _id: 1 } }],
+      [{ ...exact, key: { type: 1, auditEnqueuedAt: 1, createdAt: 1 } }],
+    ]) {
+      const result = evaluateRequiredIndex(candidate, LEDGER_AUDIT_REPAIR_INDEX);
       assert.equal(result.ready, false, JSON.stringify(candidate));
     }
   });
@@ -239,7 +275,7 @@ describe('transfer-ledger index readiness — evaluation', () => {
     }
   });
 
-  it('★ reports all seven missing or incorrect requirements in one readiness result', async () => {
+  it('★ reports all nine missing or incorrect requirements in one readiness result', async () => {
     const result = await checkRequiredIndexes({
       checkTransferLedger: async () => ({
         ready: false,
@@ -256,10 +292,20 @@ describe('transfer-ledger index readiness — evaluation', () => {
         name: 'audit',
         reason: 'audit missing',
       }),
+      checkAuditOutboxUnique: async () => ({
+        ready: false,
+        name: 'outbox-unique',
+        reason: 'outbox unique missing',
+      }),
       checkAuditOutboxTtl: async () => ({
         ready: false,
         name: 'outbox-ttl',
         reason: 'outbox TTL missing',
+      }),
+      checkLedgerAuditRepair: async () => ({
+        ready: false,
+        name: 'ledger-repair',
+        reason: 'ledger repair missing',
       }),
       checkMovementAuditRepair: async () => ({
         ready: false,
@@ -284,7 +330,9 @@ describe('transfer-ledger index readiness — evaluation', () => {
         'transfer',
         'draft-po',
         'audit',
+        'outbox-unique',
         'outbox-ttl',
+        'ledger-repair',
         'movement-repair',
         'po-repair',
         'alert-delivery',

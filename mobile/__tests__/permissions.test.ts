@@ -3,6 +3,7 @@ import {
   ROLES,
   can,
   canModifyUser,
+  canViewProductCost,
   assignableRoles,
   defaultHomePath,
 } from '../lib/permissions';
@@ -31,6 +32,14 @@ describe('can', () => {
     // The lookup is guarded by an own-property check, so a role name like
     // 'toString' must not resolve to anything grantable.
     expect(can({ role: 'toString' }, PERMISSIONS.PRODUCTS_VIEW)).toBe(false);
+  });
+
+  it('grants product cost only to OWNER, ADMIN and MANAGER', () => {
+    expect(canViewProductCost({ role: ROLES.OWNER })).toBe(true);
+    expect(canViewProductCost({ role: ROLES.ADMIN })).toBe(true);
+    expect(canViewProductCost({ role: ROLES.MANAGER })).toBe(true);
+    expect(canViewProductCost({ role: ROLES.STAFF })).toBe(false);
+    expect(canViewProductCost(null)).toBe(false);
   });
 });
 

@@ -55,6 +55,15 @@ type CategoryRefSource = { _id?: unknown; name?: unknown; status?: unknown };
 /** A restock row: the DTO fields plus the availability the aggregation computed. */
 type ReorderItemSource = ProductDTOsource & { available?: number | null };
 
+/**
+ * Response options for the ordinary product DTO. Cost is a field-level permission,
+ * not a route permission: every role may read a product, but only roles holding
+ * `products.cost.view` may receive the recorded cost.
+ */
+export type ProductDTOOptions = {
+  includeCost?: boolean;
+};
+
 /** The create/update payload the products controller has already validated. */
 type ProductWritePayload = {
   name?: string;
@@ -312,7 +321,11 @@ function isDuplicateKey(err: unknown) {
   return (err as { code?: unknown } | null | undefined)?.code === 11000;
 }
 
-function toProductDTO(doc: ProductDTOsource) {
+function toProductDTO(doc: ProductDTOsource, options: ProductDTOOptions = {}) {
+  // Cost is opt-in, not opt-out: a caller that forgets the option must not expose
+  // internal accounting data. Omitting the key is deliberate: `null` or 0 would
+  // look like a recorded value to a client that is not allowed to see cost at all.
+  const cost = options.includeCost ? { costPrice: doc.costPrice ?? 0 } : {};
   // `categoryId` is either an ObjectId (unpopulated) or a hydrated category; the
   // cast is the boundary that lets both branches read the fields they actually
   // have. `String(cat)` still covers the ObjectId case, exactly as before.
@@ -334,7 +347,7 @@ function toProductDTO(doc: ProductDTOsource) {
     description: doc.description ?? null,
     specifications: doc.specifications ?? null,
     category,
-    costPrice: doc.costPrice ?? 0,
+    ...cost,
     sellingPrice: doc.sellingPrice ?? 0,
     currency: doc.currency ?? null,
     unit: doc.unit ?? null,

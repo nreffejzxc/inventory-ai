@@ -224,6 +224,27 @@ describe('the label document is one document', () => {
   });
 });
 
+describe('product cost visibility', () => {
+  it('omits the Cost price field for STAFF even when the payload contains it', async () => {
+    mockedUseSession.mockReturnValue({
+      user: { id: 'u1', name: 'Test User', role: ROLES.STAFF },
+      token: 'token-1',
+      signOut: jest.fn(),
+    });
+
+    const view = await mount();
+
+    expect(view.queryByText('Cost price')).toBeNull();
+    expect(view.getByText('Selling price')).toBeTruthy();
+  });
+
+  it('shows the recorded Cost price to MANAGER', async () => {
+    const view = await mount();
+
+    expect(view.getByText('Cost price')).toBeTruthy();
+  });
+});
+
 describe('the label flow fails without misleading the user', () => {
   it('opens no file and says so when the device cannot share', async () => {
     mockIsAvailable.mockResolvedValue(false);

@@ -12,6 +12,11 @@ import Location from '../models/location.model.ts';
 import ApiError from '../utils/ApiError.ts';
 import { recordAudit } from './audit.service.ts';
 import { monitorAuditFailure } from './auditFailure.service.ts';
+import {
+  deliverAuditOutboxRow,
+  enqueueMovementAudit,
+  markMovementAuditEnqueued,
+} from './movementAudit.service.ts';
 import { recoverTransferOperation } from './stockTransferRecovery.service.ts';
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES } from '../constants/audit.ts';
 import { normaliseLookupText } from '../utils/lookupText.ts';
@@ -360,31 +365,26 @@ async function recordMovement(
     movementOperationId,
     userId,
   });
+  // The ledger write may be the operation that crossed the deadline. A timed-out
+  // recovery must not start the movement's audit after the pass has been aborted;
+  // the committed ledger row remains the durable record and the repair scan will
+  // enqueue its audit on a later pass.
+  throwIfRecoveryAborted(options.signal);
   try {
-    await recordAudit({
-      businessId,
-      userId,
-      action: AUDIT_ACTION_BY_TYPE[type],
-      entityType: AUDIT_ENTITY_TYPES.INVENTORY_TRANSACTION,
-      entityId: txn._id,
-      metadata: {
-        productId: String(productId),
-        locationId: String(locationId),
-        // Link the audit row to the exact transaction so a compensation can
-        // delete precisely the audit it caused (Phase 13C receiving undo).
-        inventoryTransactionId: String(txn._id),
-        type,
-        quantity,
-        previousQuantity,
-        newQuantity,
-      },
-    });
+    // The outbox is written before its ledger marker. A crash between the two
+    // leaves the marker null, which is exactly what the scheduled repair scan
+    // selects; a crash after the marker leaves a durable outbox row to deliver.
+    const outbox = await enqueueMovementAudit(txn, { now: new Date() });
+    await markMovementAuditEnqueued(txn._id, txn.movementOperationId);
+    // Normal path: record the audit before answering the request. Delivery is
+    // idempotent and never throws for a write failure; a failure leaves the
+    // outbox row FAILED for the scheduled retry.
+    await deliverAuditOutboxRow(outbox._id, { signal: options.signal });
   } catch (err) {
-    // `${err.message}`, narrowed: a caught value is `unknown`, and the template
-    // stringifies it exactly as the untyped code did. `String()` is what the
-    // interpolation itself would have produced, for every value.
+    // The movement is already durable. A hand-off failure is recovered from the
+    // ledger marker, so it must never trigger the caller's compensation path.
     console.error(
-      `[inventory] audit record failed for ${type} transaction ${String(txn._id)} (movement preserved): ${String((err as { message?: unknown }).message)}`
+      `[inventory] audit hand-off failed for ${type} transaction ${String(txn._id)} (movement preserved): ${String((err as { message?: unknown }).message)}`
     );
     await monitorAuditFailure({
       businessId,
@@ -1021,6 +1021,9 @@ async function beginMovementReceipt(input: MovementReceiptRequest): Promise<{
       quantity: input.quantity,
       reason: input.reason || undefined,
       reference: input.reference || undefined,
+      // New receipts take part in the durable audit hand-off. Historical rows
+      // without this flag are never replayed by the repair scan.
+      auditTracked: true,
     });
     return { receiptId: doc._id, replay: null };
   } catch (err) {

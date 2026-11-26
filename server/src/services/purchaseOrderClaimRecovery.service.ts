@@ -7,6 +7,7 @@ import AuditLog from '../models/auditLog.model.ts';
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES } from '../constants/audit.ts';
 import { recordAudit } from './audit.service.ts';
 import { monitorAuditFailure } from './auditFailure.service.ts';
+import { discardMovementAudit } from './movementAudit.service.ts';
 import { releaseClaim } from './purchase-orders.service.ts';
 import {
   recoveryQueryOptions,
@@ -291,6 +292,16 @@ export async function recoverStalePurchaseOrderClaims({
           },
           recoveryQueryOptions({ maxTimeMS })
         );
+        try {
+          // The undo owns this movement; do not leave a hand-off retrying it.
+          await discardMovementAudit(po.businessId, txn._id, { maxTimeMS });
+        } catch (err) {
+          console.error(
+            `[po-claim-recovery] audit hand-off cleanup failed for txn ${String(txn._id)}: ${
+              err instanceof Error ? err.message : 'unknown error'
+            }`
+          );
+        }
         await AuditLog.deleteOne(
           {
             businessId: po.businessId,

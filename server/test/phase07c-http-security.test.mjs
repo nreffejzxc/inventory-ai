@@ -145,11 +145,12 @@ describe('H6 security headers (Phase 07C)', () => {
     // browser that later learns CORS) must not be allowed to keep it. The reset LINK
     // page already sets this for itself; this pins the JSON API's mount-point rule.
     //
-    // `no-store` rather than `no-cache`: the latter PERMITS storage. The control below
-    // matters as much as the assertion — a directive applied to the whole API would
-    // silently change every other response, so the non-auth route is asserted to be
-    // untouched.
-    it('auth responses are no-store, and the directive is scoped to /api/auth', async () => {
+    // `no-store` rather than `no-cache`: the latter PERMITS storage. The health
+    // route now has its own `no-store` rule because a cached readiness answer is
+    // stale by definition. The root control below matters as much as either
+    // assertion: a directive applied to every response would silently change the
+    // rest of the API surface.
+    it('auth and health responses are no-store, and the rules stay scoped', async () => {
       const auth = await request(baseUrl, { path: '/api/auth/me' });
       assert.equal(auth.status, 401, 'a tokenless /me is a normal 401');
       assert.equal(auth.header('cache-control'), 'no-store');
@@ -157,10 +158,14 @@ describe('H6 security headers (Phase 07C)', () => {
 
       const health = await request(baseUrl, { path: '/api/health' });
       assert.equal(health.status, 200);
+      assert.equal(health.header('cache-control'), 'no-store');
+
+      const root = await request(baseUrl, { path: '/' });
+      assert.equal(root.status, 200);
       assert.equal(
-        health.header('cache-control'),
+        root.header('cache-control'),
         null,
-        'the auth caching rule must not leak onto every API response'
+        'the auth and health caching rules must not leak onto every API response'
       );
     });
 

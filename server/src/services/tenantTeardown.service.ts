@@ -48,6 +48,7 @@ import PasswordResetChallenge from '../models/passwordResetChallenge.model.ts';
 import PasswordResetToken from '../models/passwordResetToken.model.ts';
 import Product from '../models/product.model.ts';
 import PurchaseOrder from '../models/purchaseOrder.model.ts';
+import AuditOutbox from '../models/auditOutbox.model.ts';
 import Session from '../models/session.model.ts';
 import Supplier from '../models/supplier.model.ts';
 import User from '../models/user.model.ts';
@@ -84,6 +85,9 @@ export const TENANT_DATA_COLLECTIONS: Array<[string, TenantModel]> = [
   ['suppliers', Supplier],
   ['audit_logs', AuditLog],
   ['audit_failures', AuditFailure],
+  // The durable audit hand-off carries businessId and event metadata. Removing a
+  // tenant must not leave a retry row that can never be tied back to it.
+  ['audit_outbox', AuditOutbox],
   // AI-102 — one operational row per assistant turn. It carries businessId, so a tenant
   // teardown must remove it with the rest of that tenant's data rather than leave metrics
   // that can no longer be tied to a business.

@@ -23,7 +23,12 @@ import { barcodeLabelHtml, isEan13 } from '../../../../lib/ean13';
 import type { BarcodeLabel } from '../../../../lib/ean13';
 import { productAssistantPrompt } from '../../../../lib/assistantContext';
 import { formatDateTime, formatMoneyWithCurrency, formatNumber } from '../../../../lib/format';
-import { canAdjustStock, canManageProducts, canUseAi } from '../../../../lib/permissions';
+import {
+  canAdjustStock,
+  canManageProducts,
+  canUseAi,
+  canViewProductCost,
+} from '../../../../lib/permissions';
 import { useProductDetail } from '../../../../hooks/useProductDetail';
 import useRefetchOnFocus from '../../../../hooks/useRefetchOnFocus';
 import { radius, spacing, type } from '../../../../lib/theme';
@@ -267,7 +272,17 @@ export default function ProductDetailScreen() {
         <Field label="Category" value={product.category?.name} />
         <Field label="Unit" value={product.unit} />
         <Field label="Currency" value={product.currency} mono />
-        <Field label="Cost price" value={product.costPrice != null ? formatMoneyWithCurrency(product.costPrice, product.currency) : null} mono />
+        {canViewProductCost(user) ? (
+          <Field
+            label="Cost price"
+            value={
+              product.costPrice != null
+                ? formatMoneyWithCurrency(product.costPrice, product.currency)
+                : null
+            }
+            mono
+          />
+        ) : null}
         <Field label="Selling price" value={product.sellingPrice != null ? formatMoneyWithCurrency(product.sellingPrice, product.currency) : null} mono />
         <Field label="Minimum stock" value={product.minimumStock != null ? formatNumber(product.minimumStock) : null} mono />
         <Field label="Updated" value={formatDateTime(product.updatedAt)} />

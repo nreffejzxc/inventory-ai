@@ -68,6 +68,7 @@ Guide 6; no rule, command or safety procedure was removed.
 | [`MONITORING_COMPLETION_AUDIT_2026-11-24.md`](MONITORING_COMPLETION_AUDIT_2026-11-24.md) | The monitoring completeness audit: live evidence, all seven production indexes `READY`, the read-only `check:monitoring` command and the remaining account-level gaps |
 | [`AUDIT_ALERTS.md`](AUDIT_ALERTS.md) | Audit-alert routing, durable notification state and delivery ledger, acceptance-versus-confirmation semantics, bounded retries and the controlled test |
 | [`DEPLOY_ALERT_MONITORING_2026-11-25.md`](DEPLOY_ALERT_MONITORING_2026-11-25.md) | Ordered deploy, health verification and rollback runbook for the alert and monitoring slice, including scheduler boot checks and index-first/no-delete rules |
+| [`BACKUP_ENCRYPTED_RUNBOOK.md`](BACKUP_ENCRYPTED_RUNBOOK.md) | The zero-budget GPG-encrypted backup wrapper: checksum verification, dry-run restore rehearsal, key custody and failure handling |
 | [`BREVO_MAIL_OPERATIONS.md`](BREVO_MAIL_OPERATIONS.md) | Brevo API authentication, active-sender and credit checks, authorized-IP behavior, the exact post-IP-change verification procedure and key rotation |
 | [`INVENTORY_AI_IMPROVEMENT_ASSESSMENT.md`](INVENTORY_AI_IMPROVEMENT_ASSESSMENT.md) | The whole-product ranked improvement assessment: current strengths, risk register, next-work order and the new gaps beyond the existing roadmaps |
 | [`AI_ASSISTANT_AUDIT_2026-11-20.md`](AI_ASSISTANT_AUDIT_2026-11-20.md) | The assistant audit record: every read-only tool, the feature matrix, the defects fixed, the bounded run-out feature with its corrective re-ask and no-tool/second-miss regressions, the six-paraphrase live selection result, the exact-name/finalizer follow-up and selected-versus-used metrics, remaining boundaries and manual checks |
@@ -135,6 +136,7 @@ Reference documents are consulted rather than read once, so they are reviewed on
 | [`AUDIT_ALERTS.md`](AUDIT_ALERTS.md) | 90 days | 2026-11-24 |
 | [`DEPLOY_ALERT_MONITORING_2026-11-25.md`](DEPLOY_ALERT_MONITORING_2026-11-25.md) | 90 days | 2026-11-25 |
 | [`BREVO_MAIL_OPERATIONS.md`](BREVO_MAIL_OPERATIONS.md) | 90 days | 2026-11-24 |
+| [`BACKUP_ENCRYPTED_RUNBOOK.md`](BACKUP_ENCRYPTED_RUNBOOK.md) | 90 days | 2026-11-25 |
 | [`platform-console/README.md`](platform-console/README.md) | 90 days | 2026-11-19 |
 | [`00 — User guide`](platform-console/00-user-guide.md) | 90 days | 2026-11-19 |
 | [`01 — Status and accounts`](platform-console/01-status-and-accounts.md) | 90 days | 2026-11-19 |

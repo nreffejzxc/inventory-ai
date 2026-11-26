@@ -14,6 +14,7 @@ import {
 } from '../utils/validate.ts';
 import { throwValidation, invalidId } from '../utils/errors.ts';
 import { productService } from '../services/product.service.ts';
+import { hasPermission, PERMISSIONS } from '../constants/roles.ts';
 
 /**
  * The request context this controller reads. Local and structural, following
@@ -32,7 +33,21 @@ import { productService } from '../services/product.service.ts';
  * silently pass `undefined` on where the code would previously have thrown,
  * which is a behaviour change.
  */
-type AuthenticatedRequest = Request & { user?: { id: string; businessId: string } };
+type AuthenticatedRequest = Request & {
+  user?: { id: string; businessId: string; role: string };
+};
+
+/**
+ * Cost is a field-level permission. Every role with `products.view` may read a
+ * product, but only OWNER/ADMIN/MANAGER receive its recorded cost; the serializer
+ * omits the key entirely for everyone else. This is the single boundary where the
+ * authenticated role becomes the serializer flag.
+ */
+function productResponse(req: AuthenticatedRequest, doc: Parameters<typeof productService.toProductDTO>[0]) {
+  return productService.toProductDTO(doc, {
+    includeCost: hasPermission(req.user!.role, PERMISSIONS.PRODUCTS_COST_VIEW),
+  });
+}
 
 function paramId(req: AuthenticatedRequest) {
   // `req.params` is Express's `{ [key: string]: string | string[] }`, so the
@@ -111,7 +126,14 @@ const productsController = {
     const parsed = parseQueryList(req);
     if (parsed.problems.length) throwValidation(parsed.problems);
     const { items, total } = await productService.list(req.user!.businessId, parsed);
-    res.json(pageResult(items.map(productService.toProductDTO), total, parsed.page, parsed.limit));
+    res.json(
+      pageResult(
+        items.map((doc) => productResponse(req, doc)),
+        total,
+        parsed.page,
+        parsed.limit
+      )
+    );
   },
 
   /**
@@ -134,7 +156,7 @@ const productsController = {
 
   async get(req: AuthenticatedRequest, res: Response) {
     const doc = await productService.get(req.user!.businessId, paramId(req));
-    res.json(productService.toProductDTO(doc));
+    res.json(productResponse(req, doc));
   },
 
   /**
@@ -147,14 +169,14 @@ const productsController = {
     const b = requiredString(req.query.barcode, 'barcode', CODE_MAX);
     if (b.problems.length) throwValidation(b.problems);
     const doc = await productService.getByBarcode(req.user!.businessId, b.value);
-    res.json(productService.toProductDTO(doc));
+    res.json(productResponse(req, doc));
   },
 
   async create(req: AuthenticatedRequest, res: Response) {
     const v = validateProduct(req.body ?? {});
     if (v.problems.length) throwValidation(v.problems);
     const doc = await productService.create(req.user!.businessId, req.user!.id, productWritePayload(v));
-    res.status(201).json(productService.toProductDTO(doc));
+    res.status(201).json(productResponse(req, doc));
   },
 
   async update(req: AuthenticatedRequest, res: Response) {
@@ -162,7 +184,7 @@ const productsController = {
     const v = validateProduct(req.body ?? {}, { partial: true });
     if (v.problems.length) throwValidation(v.problems);
     const doc = await productService.update(req.user!.businessId, id, req.user!.id, productWritePayload(v));
-    res.json(productService.toProductDTO(doc));
+    res.json(productResponse(req, doc));
   },
 
   /**
@@ -188,17 +210,17 @@ const productsController = {
       productWritePayload(v),
       { reason: correction.reason, priceReconfirmed: true },
     );
-    res.json(productService.toProductDTO(doc));
+    res.json(productResponse(req, doc));
   },
 
   async archive(req: AuthenticatedRequest, res: Response) {
     const doc = await productService.setStatus(req.user!.businessId, paramId(req), req.user!.id, 'ARCHIVED');
-    res.json(productService.toProductDTO(doc));
+    res.json(productResponse(req, doc));
   },
 
   async restore(req: AuthenticatedRequest, res: Response) {
     const doc = await productService.setStatus(req.user!.businessId, paramId(req), req.user!.id, 'ACTIVE');
-    res.json(productService.toProductDTO(doc));
+    res.json(productResponse(req, doc));
   },
 
   /**
@@ -208,7 +230,7 @@ const productsController = {
    */
   async generateBarcode(req: AuthenticatedRequest, res: Response) {
     const doc = await productService.generateBarcode(req.user!.businessId, paramId(req), req.user!.id);
-    res.json(productService.toProductDTO(doc));
+    res.json(productResponse(req, doc));
   },
 };
 

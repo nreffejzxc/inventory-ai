@@ -45,6 +45,18 @@ export interface ReleaseNote {
  */
 export const RELEASE_NOTES: readonly ReleaseNote[] = [
   {
+    id: '2026-11-25-product-cost-visibility',
+    date: '2026-11-25',
+    kind: 'improvement',
+    title: 'Cost prices are visible to the right roles',
+    summary:
+      'Owners, admins and managers can see a product’s recorded cost; staff see the catalogue and selling price without it.',
+    points: [
+      'Staff no longer see a cost price field on product details or scanner results.',
+      'Owners, admins and managers keep the recorded cost, including a recorded zero.',
+    ],
+  },
+  {
     id: '2026-11-21-currency-and-stock-cover',
     date: '2026-11-21',
     kind: 'feature',

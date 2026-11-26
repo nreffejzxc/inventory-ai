@@ -34,6 +34,18 @@ const { Schema } = mongoose;
 export const AUDIT_OUTBOX_DELIVERED_RETENTION_SECONDS = 30 * 24 * 60 * 60;
 
 /**
+ * One durable event per tenant and key. The name is MongoDB's generated name
+ * for this key: the model declares the index unnamed, so the schema, readiness
+ * and the rollout all agree without creating a second equivalent index on an
+ * existing database.
+ */
+export const AUDIT_OUTBOX_UNIQUE_INDEX = {
+  name: 'businessId_1_dedupeKey_1',
+  key: { businessId: 1, dedupeKey: 1 },
+  unique: true,
+} as const;
+
+/**
  * The single definitions used by the schema, readiness and the rollout command.
  * Keeping them exported prevents a check from drifting away from the index the
  * model actually builds.
@@ -124,7 +136,7 @@ const auditOutboxSchema = new Schema(
 
 // One durable event per tenant and key. A retry of the same business operation
 // finds the existing row instead of enqueueing a second copy.
-auditOutboxSchema.index({ businessId: 1, dedupeKey: 1 }, { unique: true });
+auditOutboxSchema.index(AUDIT_OUTBOX_UNIQUE_INDEX.key, { unique: true });
 // The flusher reads due work and reclaims abandoned SENDING rows.
 auditOutboxSchema.index({ status: 1, availableAt: 1 });
 auditOutboxSchema.index({ status: 1, claimedAt: 1 });

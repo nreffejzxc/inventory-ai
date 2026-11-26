@@ -28,6 +28,7 @@ export const PERMISSIONS = Object.freeze({
   CATEGORIES_MANAGE: 'categories.manage',
   PRODUCTS_MANAGE: 'products.manage',
   PRODUCTS_VIEW: 'products.view',
+  PRODUCTS_COST_VIEW: 'products.cost.view',
   SUPPLIERS_MANAGE: 'suppliers.manage',
   SUPPLIERS_VIEW: 'suppliers.view',
   PURCHASE_ORDERS_MANAGE: 'purchase-orders.manage',
@@ -70,6 +71,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly Permission[]>> = O
     PERMISSIONS.CATEGORIES_MANAGE,
     PERMISSIONS.PRODUCTS_MANAGE,
     PERMISSIONS.PRODUCTS_VIEW,
+    PERMISSIONS.PRODUCTS_COST_VIEW,
     PERMISSIONS.SUPPLIERS_MANAGE,
     PERMISSIONS.SUPPLIERS_VIEW,
     PERMISSIONS.PURCHASE_ORDERS_MANAGE,
@@ -89,6 +91,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly Permission[]>> = O
   MANAGER: Object.freeze([
     PERMISSIONS.PRODUCTS_MANAGE,
     PERMISSIONS.PRODUCTS_VIEW,
+    PERMISSIONS.PRODUCTS_COST_VIEW,
     PERMISSIONS.SUPPLIERS_MANAGE,
     PERMISSIONS.SUPPLIERS_VIEW,
     PERMISSIONS.PURCHASE_ORDERS_MANAGE,
@@ -134,6 +137,8 @@ export const canManageLocations = (u: PermissionSubject | null | undefined): boo
   can(u, PERMISSIONS.LOCATIONS_MANAGE);
 export const canManageProducts = (u: PermissionSubject | null | undefined): boolean =>
   can(u, PERMISSIONS.PRODUCTS_MANAGE);
+export const canViewProductCost = (u: PermissionSubject | null | undefined): boolean =>
+  can(u, PERMISSIONS.PRODUCTS_COST_VIEW);
 export const canManageSuppliers = (u: PermissionSubject | null | undefined): boolean =>
   can(u, PERMISSIONS.SUPPLIERS_MANAGE);
 export const canViewSuppliers = (u: PermissionSubject | null | undefined): boolean =>

@@ -38,11 +38,12 @@
 //
 // Beyond the per-route bindings, the suite makes the catalogue itself
 // self-checking: every key in PERMISSIONS is now required to be either wired to
-// an enforcement point (a `requirePermission(...)` call in src/routes/, or a
-// `permission:` entry in the AI tool table) or explicitly named in
-// CATALOGUE_ONLY_PERMISSIONS. A capability can no longer be granted to a role
-// and quietly never enforced — which is exactly how `transactions.view` and
-// friends went unnoticed, and is how the next one would.
+// an enforcement point (a `requirePermission(...)` call in src/routes/, a
+// `permission:` entry in the AI tool table, or a field-level
+// `hasPermission(..., PERMISSIONS.X)` check in the product controller) or
+// explicitly named in CATALOGUE_ONLY_PERMISSIONS. A capability can no longer be
+// granted to a role and quietly never enforced — which is exactly how
+// `transactions.view` and friends went unnoticed, and is how the next one would.
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -84,19 +85,24 @@ const readSrc = (relPath) => readSource(new URL(`../src/${relPath}`, import.meta
 const ROUTE_FILES = listSourceFiles(ROUTES_DIR);
 
 const ROUTE_SOURCES = ROUTE_FILES.map((f) => [`routes/${f}`, fs.readFileSync(ROUTES_DIR + f, 'utf8')]);
-const ALL_SOURCES = [...ROUTE_SOURCES, ['services/ai/tools.js', readSrc('services/ai/tools.js')]];
+const ALL_SOURCES = [
+  ...ROUTE_SOURCES,
+  ['services/ai/tools.js', readSrc('services/ai/tools.js')],
+  ['controllers/products.controller.ts', readSrc('controllers/products.controller.ts')],
+];
 
 /**
- * Both shapes an enforcement point takes:
+ * The shapes an enforcement point takes:
  *   routes/**.js          ->  requirePermission(PERMISSIONS.PRODUCTS_VIEW)
  *   services/ai/tools.js  ->  permission: PERMISSIONS.PRODUCTS_VIEW,
+ *   field-level controller ->  hasPermission(req.user.role, PERMISSIONS.PRODUCTS_COST_VIEW)
  *
  * A raw string literal is accepted too, so a future author who writes
  * `requirePermission('products.view')` is still counted as enforcing it (and is
  * still caught by the catalogue-membership test below if they typo it).
  */
 const ENFORCEMENT_CALL =
-  /(?:requirePermission\s*\(|permission\s*:)\s*(PERMISSIONS\.[A-Z_0-9]+|'[^']*'|"[^"]*")/g;
+  /(?:requirePermission\s*\(|permission\s*:|hasPermission\s*\([^,]+,\s*)\s*(PERMISSIONS\.[A-Z_0-9]+|'[^']*'|"[^"]*")/g;
 
 function resolveToken(token) {
   if (token.startsWith('PERMISSIONS.')) {
@@ -215,6 +221,25 @@ unitSuite('Phase 22 — authorization contract & RBAC coverage', () => {
       for (const entry of CATALOGUE_ONLY_PERMISSIONS) {
         assert.ok(catalogue.includes(entry), `CATALOGUE_ONLY_PERMISSIONS holds a non-permission value: ${entry}`);
       }
+    });
+
+    it('grants products.cost.view only to OWNER/ADMIN/MANAGER and enforces it at the product DTO boundary', () => {
+      const holders = ROLE_VALUES.filter((role) =>
+        hasPermission(role, PERMISSIONS.PRODUCTS_COST_VIEW)
+      ).sort();
+      assert.deepEqual(holders, ['ADMIN', 'MANAGER', 'OWNER']);
+
+      const controller = readSrc('controllers/products.controller.ts');
+      assert.match(
+        controller,
+        /hasPermission\(req\.user!\.role,\s*PERMISSIONS\.PRODUCTS_COST_VIEW\)/,
+        'the product controller must derive cost visibility from the authenticated role'
+      );
+      assert.match(
+        controller,
+        /includeCost:\s*hasPermission\(req\.user!\.role,\s*PERMISSIONS\.PRODUCTS_COST_VIEW\)/,
+        'the product serializer must receive the field-level cost flag'
+      );
     });
 
     it('rejects a permission a route references that is not in the catalogue', () => {

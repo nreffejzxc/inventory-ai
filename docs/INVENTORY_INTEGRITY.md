@@ -80,10 +80,11 @@ only exact, quantity-anchored journal recovery. They are scheduled through `ops:
 lock per command and one GitHub issue alert per command; a failed GitHub delivery is persisted and
 retried on the next run. `triage:integrity` is the read-only operator view of
 `REQUIRES_ATTENTION` journals, keyed movement receipts and quarantined ledger rows, with reasons
-and evidence. Seven indexes are readiness requirements: the unique partial
-transfer-operation/location, DRAFT `(businessId, requestKey)`, audit `(businessId, dedupeKey)` and
-alert-delivery `(eventKey, recipientKey)` guards, plus the 30-day partial `DELIVERED` outbox TTL and
-the movement and PO receive repair indexes. `/api/health/ready` answers `503` if any is missing or has the wrong key, uniqueness,
+and evidence. Nine indexes are readiness requirements: the unique partial
+transfer-operation/location, DRAFT `(businessId, requestKey)`, audit `(businessId, dedupeKey)`,
+audit-outbox `(businessId, dedupeKey)` and alert-delivery `(eventKey, recipientKey)` guards, plus
+the 30-day partial `DELIVERED` outbox TTL and the ledger, movement and PO receive repair indexes.
+`/api/health/ready` answers `503` if any is missing or has the wrong key, uniqueness,
 partial filter or expiry. `npm run migrate:required-indexes` is read-only until `--apply`; it
 refuses duplicate key groups before creating a unique index and never deletes a document. The specialized
 transfer duplicate-quarantine migration is `npm run migrate:transfer-ledger-index`. The full semantics and limits are in

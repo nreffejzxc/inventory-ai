@@ -143,6 +143,7 @@ export function createTracker(dbOk) {
       await deleteByBusiness('locations');
       await deleteByBusiness('audit_logs');
       await deleteByBusiness('audit_failures');
+      await deleteByBusiness('audit_outbox');
       await deleteByBusiness('ai_turn_metrics');
       await deleteByBusiness('ai_feedback');
       await deleteByBusiness('ops_error_events');

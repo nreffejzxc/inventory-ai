@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES } from '../constants/audit.ts';
 import StockMovementOperation from '../models/stockMovementOperation.model.ts';
+import { recordAuditRepairPass } from './auditHealth.service.ts';
 import { monitorAuditFailure } from './auditFailure.service.ts';
 import { recordAudit } from './audit.service.ts';
 import {
@@ -10,6 +11,10 @@ import {
   type MovementReceiptAssessment,
   type MovementReceiptRecord,
 } from './inventory.service.ts';
+import {
+  repairCommittedMovementAudits,
+  type MovementAuditRepairSummary,
+} from './movementAudit.service.ts';
 import {
   throwIfRecoveryAborted,
   type RecoveryQueryOptions,
@@ -24,6 +29,8 @@ export type MovementReceiptRecoverySummary = {
   flagged: number;
   blocked: number;
   failed: number;
+  /** Committed ledger rows whose audit hand-off was reconciled by this pass. */
+  auditRepair?: MovementAuditRepairSummary;
 };
 
 export type MovementReceiptMaintenanceItem = {
@@ -263,6 +270,31 @@ export async function recoverStaleMovementReceipts({
       summary.failed += 1;
       console.error(
         `[movement-receipt-recovery] ${String(row._id)} could not be reconciled: ${
+          err instanceof Error ? err.message : 'unknown error'
+        }`,
+      );
+    }
+  }
+
+  // The receipt pass is the movement producer's scheduled opportunity to finish
+  // an audit hand-off that a request, deadline or process death interrupted. It
+  // runs after receipts are reconciled so a row rolled forward above is seen by
+  // this same pass. An aborted pass starts nothing further; its committed rows
+  // stay unmarked and the next pass repairs them.
+  if (!signal?.aborted) {
+    try {
+      summary.auditRepair = await repairCommittedMovementAudits({
+        now,
+        limit,
+        ...(businessId ? { businessId } : {}),
+        ...(signal ? { signal } : {}),
+        ...(maxTimeMS !== undefined ? { maxTimeMS } : {}),
+      });
+      recordAuditRepairPass({ movementAudits: summary.auditRepair });
+    } catch (err) {
+      if (signal?.aborted) return summary;
+      console.error(
+        `[movement-receipt-recovery] audit hand-off repair failed: ${
           err instanceof Error ? err.message : 'unknown error'
         }`,
       );

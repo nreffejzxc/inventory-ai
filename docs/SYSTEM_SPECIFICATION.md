@@ -609,6 +609,31 @@ ARCHIVED
 - Prices must use appropriate numeric handling.
 - `minimumStock` determines the low-stock threshold.
 
+## Product Read Authorization and Response Shape
+
+`costPrice` is a **field-level** permission, not a route permission. Every role
+with `products.view` may read the product catalogue, but only roles holding
+`products.cost.view` receive the recorded cost:
+
+| Capability holder | `costPrice` in an ordinary product response |
+| --- | --- |
+| OWNER, ADMIN, MANAGER | present, including a recorded `0` |
+| STAFF | **key absent** — not `null`, not `0` |
+
+The server derives the flag from the authenticated role at the controller
+boundary and the serializer defaults to **omitting** cost, so a new caller that
+forgets to ask for it cannot expose internal accounting data. The rule applies
+to every ordinary product response: list, detail, barcode lookup, create, update,
+currency correction, archive, restore and generated barcode. `GET /api/products/reorder`
+and the read-only assistant rows continue to omit cost for every role; they are
+not ordinary product DTOs.
+
+The **absent key is the contract**, not a missing value to be defaulted. A STAFF
+client must treat `costPrice` as optional and must not display a false zero. The
+mobile detail and scanner screens hide the row entirely for a role without the
+capability. This is a deliberate response-shape change for STAFF; it requires no
+database migration.
+
 ## Product Lifecycle
 
 A product is created `ACTIVE` and moves only between `ACTIVE` and `ARCHIVED`:
@@ -2493,6 +2518,15 @@ corresponding capability must name that capability, so the endpoint's
 authorization requirement is stated in the route declaration rather than
 implied by "any authenticated member of the business".
 
+One capability is deliberately **field-level** rather than route-level:
+`products.cost.view` controls whether the ordinary product serializer includes
+`costPrice`. It is granted to OWNER, ADMIN and MANAGER, not STAFF. The product
+routes remain gated by `products.view`; a caller admitted by that route receives
+the same product shape except for the cost field. This is why the capability has
+no `requirePermission(...)` call site and is enforced by `hasPermission` inside
+the product controller; the Phase 22 contract guard pins the grant, the
+controller boundary and the serializer flag together.
+
 A capability in the catalogue that no endpoint implements is declared in
 `CATALOGUE_ONLY_PERMISSIONS`, beside the catalogue, with the reason it is
 unimplemented. That list is **metadata for the regression guard only**: it is
@@ -2692,7 +2726,12 @@ change flows straight through to the cells. The matrix resolves to three invoked
 |---|---|---|
 | A | OWNER, ADMIN | `users.manage`, `audit.view`, `ai.metrics.view`, `categories.manage`, `locations.manage` |
 | B | OWNER, ADMIN, MANAGER | `products.manage`, `suppliers.manage`, `purchase-orders.manage`, `inventory.manage`, `dashboard.view` |
-| C | every role | every `*.view`, `inventory.stock-in`/`stock-out`, `inventory.history.view`, `purchase-orders.receive`, `ai.use` |
+| C | every role | every route-level `*.view` capability, `inventory.stock-in`/`stock-out`, `inventory.history.view`, `purchase-orders.receive`, `ai.use` |
+
+`products.cost.view` is the exception to the shorthand in tier C: it is a
+field-level capability, not a route gate, and STAFF does not hold it. It changes
+what an admitted product response contains, never which product routes a role may
+call.
 
 There is deliberately **no OWNER-only runtime tier**. The two OWNER-exclusive capabilities
 (`business.manage`, `roles.manage`) are catalogue-only per Phase 22, so no shipped endpoint

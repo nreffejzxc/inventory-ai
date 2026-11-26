@@ -4,8 +4,10 @@ import AuditAlertDelivery, {
 } from '../models/auditAlertDelivery.model.ts';
 import AuditOutbox, {
   AUDIT_OUTBOX_DELIVERED_TTL_INDEX,
+  AUDIT_OUTBOX_UNIQUE_INDEX,
 } from '../models/auditOutbox.model.ts';
 import InventoryTransaction, {
+  LEDGER_AUDIT_REPAIR_INDEX,
   TRANSFER_LEDGER_INDEX,
 } from '../models/inventoryTransaction.model.ts';
 import PurchaseOrder, {
@@ -21,10 +23,10 @@ import {
 } from '../config/indexReadiness.ts';
 
 /**
- * Deployment-side rollout for the seven indexes that `/api/health/ready` and the
+ * Deployment-side rollout for the nine indexes that `/api/health/ready` and the
  * production boot log already require: the transfer-ledger, Draft PO request-key,
- * audit-dedupe and alert-delivery unique guards, the DELIVERED outbox TTL, and the
- * movement and PO-receive audit-repair scans.
+ * audit-dedupe, audit-outbox and alert-delivery unique guards, the DELIVERED
+ * outbox TTL, and the ledger, movement and PO-receive audit-repair scans.
  *
  * The readiness checker only reads. This service is the matching write path for
  * an operator: it inspects the exact declared spec, performs a duplicate-key
@@ -121,8 +123,18 @@ export const REQUIRED_INDEX_TARGETS: readonly RequiredIndexTarget[] = [
   },
   {
     label: 'audit_outbox',
+    spec: AUDIT_OUTBOX_UNIQUE_INDEX,
+    collection: AuditOutbox.collection as unknown as RequiredIndexCollection,
+  },
+  {
+    label: 'audit_outbox',
     spec: AUDIT_OUTBOX_DELIVERED_TTL_INDEX,
     collection: AuditOutbox.collection as unknown as RequiredIndexCollection,
+  },
+  {
+    label: 'inventory_transactions',
+    spec: LEDGER_AUDIT_REPAIR_INDEX,
+    collection: InventoryTransaction.collection as unknown as RequiredIndexCollection,
   },
   {
     label: 'stock_movement_operations',
@@ -255,10 +267,16 @@ function createIndexOptions(spec: RequiredIndexSpec): {
     partialFilterExpression?: Readonly<Record<string, unknown>>;
     expireAfterSeconds?: number;
   } = {};
-  // A plain repair index has no option worth naming it for. Letting MongoDB
-  // generate the name keeps this create path identical to the model's unnamed
-  // declaration, so a later boot adopts the index instead of conflicting.
-  if (spec.unique === true || spec.expireAfterSeconds !== undefined) {
+  // A plain repair index normally lets MongoDB generate its name so this create
+  // path stays identical to the model's unnamed declaration. The ledger repair
+  // key is the exception: its model declares that exact name, so a generated
+  // name here would make the next boot try to build an equivalent index under a
+  // different name and fail with IndexOptionsConflict.
+  if (
+    spec.unique === true ||
+    spec.expireAfterSeconds !== undefined ||
+    spec.createWithName === true
+  ) {
     options.name = spec.name;
   }
   if (spec.unique === true) options.unique = true;

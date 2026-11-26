@@ -363,7 +363,7 @@ It connects with `autoIndex: false` and `autoCreate: false` and issues reads onl
 least one row needs attention, not that the command repaired anything. Use the documented
 `recover:integrity` actions only when they are provably safe; an ambiguous row is resolved by hand.
 
-### 7.3 Fail-closed ledger-index readiness
+### 7.3 Fail-closed required-index readiness
 
 `GET /api/health/ready` checks the database connection **and** the exact transfer-ledger index on
 every request. The index must have all of the following or the endpoint answers `503`:
@@ -371,6 +371,10 @@ every request. The index must have all of the following or the endpoint answers 
 - the key `(businessId, transferOperationId, locationId)` in that order;
 - `unique: true`;
 - the partial filter `{ transferOperationId: { $type: 'objectId' } }`, with no extra fields.
+
+The same gate also requires the audit-outbox unique `(businessId, dedupeKey)` index and the
+`ledger_audit_repair` index; either missing makes `/api/health/ready` answer `503`. Both are
+additive and must be applied before deploying the audit-recovery code.
 
 A missing index, a non-unique index, a reordered key or a different partial filter makes the
 process not ready. The check reads `listIndexes` with a 2.5-second bound; it never creates, drops or

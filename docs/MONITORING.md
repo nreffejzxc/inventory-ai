@@ -153,7 +153,7 @@ dispatch and the GitHub issue path remain a fallback. The Windows task is disabl
 
 | Signal | Rule | Why it matters |
 | --- | --- | --- |
-| Readiness | `/api/health/ready` returns `503` twice, 20 s apart | The API cannot reach MongoDB, or one of the seven required indexes is missing/incorrect; either way the process must not take traffic |
+| Readiness | `/api/health/ready` returns `503` twice, 20 s apart | The API cannot reach MongoDB, or one of the nine required indexes is missing/incorrect; either way the process must not take traffic |
 | Server errors | `counters.serverErrors` increases by 2 or more within 5 minutes | Two consecutive 5xx answers are a failure, not a blip; the monitoring-only integrity `503` is excluded |
 | Posture | `environment` is not `production` on the production host | A deployment booted into the wrong posture and is probably using the wrong database |
 | Build | `commit` is not the commit that was merged | A stale build or a failed deploy is serving traffic |
@@ -183,7 +183,7 @@ npm run check:monitoring -- --with-db --with-production --brevo
 
 It exits **0** when every requested check passes, **1** when something needs attention, and **2**
 when a requested check could not run. `--expected-sha=<sha>` makes a stale deployment a finding;
-`--with-db` inspects the durable outbox/alert/5xx/AI/platform state and the seven required indexes;
+`--with-db` inspects the durable outbox/alert/5xx/AI/platform state and the nine required indexes;
 `--with-production` selects the production database; `--brevo` runs the read-only Brevo preflight.
 It never prints an address, key, tenant id or user id. The status is a point-in-time reading of this
 repository and the database; UptimeRobot's monitor configuration and contact list, Render's
@@ -377,13 +377,13 @@ have usable price data, and whether any transfer journal or PO receive claim nee
   the exact, quantity-anchored actions in [`INTEGRITY_RECOVERY.md`](INTEGRITY_RECOVERY.md); an
   ambiguous row is flagged `REQUIRES_ATTENTION` for a human.
 - **Required-index rollout:** `npm run migrate:required-indexes` is the readiness rollout for the
-  seven indexes readiness checks: the transfer-operation/location, DRAFT request-key, audit dedupe
-  and alert-delivery unique guards, the 30-day `DELIVERED` outbox TTL, and the movement/PO receive
-  audit-repair indexes. It is read-only by default; `--apply` refuses duplicate key groups before
+  nine indexes readiness checks: the transfer-operation/location, DRAFT request-key, audit dedupe,
+  audit-outbox and alert-delivery unique guards, the 30-day `DELIVERED` outbox TTL, and the
+  ledger/movement/PO receive audit-repair indexes. It is read-only by default; `--apply` refuses duplicate key groups before
   creating a unique target and never deletes documents. `npm run migrate:transfer-ledger-index`
   remains the specialized transfer duplicate-quarantine migration. Run the rollout before deploying
   a server that expects the guards. Neither command was applied in any environment here.
-- **Readiness:** `/api/health/ready` requires all seven exact indexes. A missing, non-unique,
+- **Readiness:** `/api/health/ready` requires all nine exact indexes. A missing, non-unique,
   non-TTL, reordered or differently-filtered index answers `503` with a short reason; the check
   only reads `listIndexes` and never repairs an index. Rely on this during the rollout.
 - **Audit outbox and repair health:** the scheduled pass records cumulative movement, PO and import

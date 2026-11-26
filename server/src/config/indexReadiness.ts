@@ -4,8 +4,10 @@ import AuditAlertDelivery, {
 } from '../models/auditAlertDelivery.model.ts';
 import AuditOutbox, {
   AUDIT_OUTBOX_DELIVERED_TTL_INDEX,
+  AUDIT_OUTBOX_UNIQUE_INDEX,
 } from '../models/auditOutbox.model.ts';
 import InventoryTransaction, {
+  LEDGER_AUDIT_REPAIR_INDEX,
   TRANSFER_LEDGER_INDEX,
 } from '../models/inventoryTransaction.model.ts';
 import PurchaseOrder, {
@@ -54,6 +56,8 @@ export type RequiredIndexSpec = {
   readonly unique?: true;
   readonly partialFilterExpression?: Readonly<Record<string, unknown>>;
   readonly expireAfterSeconds?: number;
+  /** Use this exact name for a plain (non-unique, non-TTL) index. */
+  readonly createWithName?: true;
 };
 
 /** Used by the boot line so the count cannot drift from the checks below. */
@@ -61,7 +65,9 @@ export const REQUIRED_INDEX_SPECS: readonly RequiredIndexSpec[] = [
   TRANSFER_LEDGER_INDEX,
   PURCHASE_ORDER_REQUEST_KEY_INDEX,
   AUDIT_DEDUPE_INDEX,
+  AUDIT_OUTBOX_UNIQUE_INDEX,
   AUDIT_OUTBOX_DELIVERED_TTL_INDEX,
+  LEDGER_AUDIT_REPAIR_INDEX,
   MOVEMENT_AUDIT_REPAIR_INDEX,
   PURCHASE_ORDER_RECEIVE_AUDIT_REPAIR_INDEX,
   AUDIT_ALERT_DELIVERY_UNIQUE_INDEX,
@@ -312,6 +318,22 @@ export async function checkAuditOutboxTtlIndex({
   return checkRequiredIndex(model, AUDIT_OUTBOX_DELIVERED_TTL_INDEX);
 }
 
+export async function checkAuditOutboxUniqueIndex({
+  model = AuditOutbox,
+}: {
+  model?: IndexModel;
+} = {}): Promise<IndexReadiness> {
+  return checkRequiredIndex(model, AUDIT_OUTBOX_UNIQUE_INDEX);
+}
+
+export async function checkLedgerAuditRepairIndex({
+  model = InventoryTransaction,
+}: {
+  model?: IndexModel;
+} = {}): Promise<IndexReadiness> {
+  return checkRequiredIndex(model, LEDGER_AUDIT_REPAIR_INDEX);
+}
+
 export async function checkMovementAuditRepairIndex({
   model = StockMovementOperation,
 }: {
@@ -354,7 +376,9 @@ export async function checkRequiredIndexes({
   checkTransferLedger = checkTransferLedgerIndex,
   checkPurchaseOrderRequestKey = checkPurchaseOrderRequestKeyIndex,
   checkAuditDedupe = checkAuditDedupeIndex,
+  checkAuditOutboxUnique = checkAuditOutboxUniqueIndex,
   checkAuditOutboxTtl = checkAuditOutboxTtlIndex,
+  checkLedgerAuditRepair = checkLedgerAuditRepairIndex,
   checkMovementAuditRepair = checkMovementAuditRepairIndex,
   checkPoReceiveAuditRepair = checkPoReceiveAuditRepairIndex,
   checkAuditAlertDelivery = checkAuditAlertDeliveryIndex,
@@ -362,7 +386,9 @@ export async function checkRequiredIndexes({
   checkTransferLedger?: () => Promise<IndexReadiness>;
   checkPurchaseOrderRequestKey?: () => Promise<IndexReadiness>;
   checkAuditDedupe?: () => Promise<IndexReadiness>;
+  checkAuditOutboxUnique?: () => Promise<IndexReadiness>;
   checkAuditOutboxTtl?: () => Promise<IndexReadiness>;
+  checkLedgerAuditRepair?: () => Promise<IndexReadiness>;
   checkMovementAuditRepair?: () => Promise<IndexReadiness>;
   checkPoReceiveAuditRepair?: () => Promise<IndexReadiness>;
   checkAuditAlertDelivery?: () => Promise<IndexReadiness>;
@@ -371,7 +397,9 @@ export async function checkRequiredIndexes({
     { spec: TRANSFER_LEDGER_INDEX, check: checkTransferLedger },
     { spec: PURCHASE_ORDER_REQUEST_KEY_INDEX, check: checkPurchaseOrderRequestKey },
     { spec: AUDIT_DEDUPE_INDEX, check: checkAuditDedupe },
+    { spec: AUDIT_OUTBOX_UNIQUE_INDEX, check: checkAuditOutboxUnique },
     { spec: AUDIT_OUTBOX_DELIVERED_TTL_INDEX, check: checkAuditOutboxTtl },
+    { spec: LEDGER_AUDIT_REPAIR_INDEX, check: checkLedgerAuditRepair },
     { spec: MOVEMENT_AUDIT_REPAIR_INDEX, check: checkMovementAuditRepair },
     { spec: PURCHASE_ORDER_RECEIVE_AUDIT_REPAIR_INDEX, check: checkPoReceiveAuditRepair },
     { spec: AUDIT_ALERT_DELIVERY_UNIQUE_INDEX, check: checkAuditAlertDelivery },
