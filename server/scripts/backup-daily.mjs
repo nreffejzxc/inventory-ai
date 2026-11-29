@@ -252,16 +252,23 @@ async function main() {
   // an execution that produced no backup, so the record is opened first and the
   // error is rethrown into the failure path below (FAILED row + one alert). A
   // successful skip still writes nothing: no archive, no row, no email.
-  if (cloud && skipIfToday) {
+  // THE SAME-DAY GUARD CHECKS EVERY DESTINATION. A run may only be skipped when today's
+  // archive is on ALL configured destinations: Drive holding it says nothing about R2, and
+  // skipping on Drive's evidence alone would leave the second provider a day behind with no
+  // error in any log. A destination that cannot be listed fails the run before the dump,
+  // rather than being read as "nothing there".
+  const offsiteRemotes = [cloud, secondary].filter(Boolean);
+  if (skipIfToday && offsiteRemotes.length > 0) {
     const precheck = await precheckSameDay({
       run: rcloneRunner(),
-      remote: cloud,
+      remotes: offsiteRemotes,
+      log: (line) => console.log(`[${COMMAND}] ${line}`),
       beginRun: () => beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary }),
     });
     if (precheck.skip) {
       console.log(
-        `[${COMMAND}] skip     : ${precheck.archive} already exists for ${precheck.dayKey} on ${cloud}; ` +
-          'no second backup was made.',
+        `[${COMMAND}] skip     : ${precheck.archive} already exists for ${precheck.dayKey} on ` +
+          `every destination (${offsiteRemotes.join(', ')}); no second backup was made.`,
       );
       return;
     }
