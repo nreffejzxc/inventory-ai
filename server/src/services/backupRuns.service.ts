@@ -36,6 +36,20 @@ export type BackupRunAlert = {
 export type BackupRunTrigger = 'SCHEDULED' | 'MANUAL' | 'CONSOLE' | 'UNKNOWN';
 export type BackupRunOffsite = 'verified' | 'copied' | 'present' | 'missing' | 'unknown';
 
+/**
+ * One offsite destination's outcome in a run.
+ *
+ * `offsite` on the run is the aggregate; this is the per-provider answer that the
+ * aggregate cannot carry. `name` is the rclone remote's name, `remote` the remote
+ * path, and `detail` the failure text — never a credential.
+ */
+export type BackupRunDestination = {
+  name: string;
+  remote: string | null;
+  status: 'verified' | 'failed';
+  detail: string | null;
+};
+
 export type BackupRunRecord = {
   runId: string;
   trigger: BackupRunTrigger;
@@ -46,6 +60,7 @@ export type BackupRunRecord = {
   sha256: string | null;
   sizeBytes: number | null;
   offsite: BackupRunOffsite;
+  destinations: BackupRunDestination[];
   pruned: string[];
   detail: string | null;
   /** What the runtime said about who started this run; `null` when it said nothing. */
@@ -71,9 +86,37 @@ export type FinishRunInput = {
   sha256?: string | null;
   sizeBytes?: number | null;
   offsite?: BackupRunOffsite;
+  destinations?: BackupRunDestination[];
   pruned?: string[];
   detail?: string | null;
 };
+
+/**
+ * Stored destination entries, filtered to what the schema accepts.
+ *
+ * A row written by an older runner has no `destinations`, and a hand-edited one
+ * could hold anything; both must read as an empty list rather than throwing in the
+ * console or the health probe. An unrecognised status is recorded as 'failed',
+ * because calling it verified is the one error that matters here.
+ */
+function normaliseDestinations(value: unknown): BackupRunDestination[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .slice(0, 8)
+    .map((entry): BackupRunDestination | null => {
+      if (!entry || typeof entry !== 'object') return null;
+      const raw = entry as { name?: unknown; remote?: unknown; status?: unknown; detail?: unknown };
+      const name = clip(raw.name, 40);
+      if (!name) return null;
+      return {
+        name,
+        remote: clip(raw.remote, 200),
+        status: raw.status === 'verified' ? 'verified' : 'failed',
+        detail: clip(raw.detail, 300),
+      };
+    })
+    .filter((entry): entry is BackupRunDestination => entry !== null);
+}
 
 function clip(value: unknown, max: number): string | null {
   if (typeof value !== 'string') return null;
@@ -137,6 +180,7 @@ export async function finishBackupRunRecord(input: FinishRunInput): Promise<void
         : null;
   }
   if (input.offsite !== undefined) set.offsite = input.offsite;
+  if (input.destinations !== undefined) set.destinations = normaliseDestinations(input.destinations);
   if (input.pruned !== undefined) {
     set.pruned = Array.isArray(input.pruned)
       ? input.pruned.filter((name) => typeof name === 'string').map((name) => name.slice(0, 200)).slice(0, 50)
@@ -156,6 +200,7 @@ type BackupRunRow = {
   sha256?: unknown;
   sizeBytes?: unknown;
   offsite?: unknown;
+  destinations?: unknown;
   pruned?: unknown;
   detail?: unknown;
   provenance?: unknown;
@@ -182,6 +227,7 @@ function toRecord(row: BackupRunRow, now: number): BackupRunRecord {
     sha256: typeof row.sha256 === 'string' ? row.sha256 : null,
     sizeBytes: typeof row.sizeBytes === 'number' ? row.sizeBytes : null,
     offsite: (row.offsite as BackupRunOffsite) ?? 'unknown',
+    destinations: normaliseDestinations(row.destinations),
     pruned: Array.isArray(row.pruned) ? row.pruned.filter((n): n is string => typeof n === 'string') : [],
     detail: typeof row.detail === 'string' ? row.detail : null,
     provenance: normaliseProvenance(row.provenance),
