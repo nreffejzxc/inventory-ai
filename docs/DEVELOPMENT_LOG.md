@@ -120,6 +120,55 @@ Known limits, checked before spending one of them:
 
 ---
 
+## 2026-11-29 — Dual-destination guard proven against both live remotes; key escrow split into its two halves
+
+**The same-day guard, against the real destinations.** `precheckSameDay` was driven against the real
+Drive folder and the real R2 bucket — read-only listings only: no upload, no dump, no run record, and
+nothing in `cloudSync.mjs` opens a database. Seven scenarios, seven expected results:
+
+| Scenario (live) | Result |
+| --- | --- |
+| Both configured, day present on both (`2026-11-29`) | `skip: true`, both destinations name the same archive |
+| Both configured, day on Drive only (`2026-11-28`) | `skip: false`, `missing: [r2:…]` — a real pre-R2 day, so the asymmetry is not synthetic |
+| Both configured, primary unlistable | throws `could not list … so no backup was attempted`, `beginRun` called **once** |
+| Both configured, secondary unlistable | same throw, same single `beginRun` — the secondary cannot be skipped over |
+| Secondary only, day present | `skip: true` — the guard now exists for an R2-only configuration |
+| Secondary only, day absent | `skip: false` |
+| Legacy single-`remote` call shape | unchanged |
+
+The Drive and R2 listings were identical before and after, the production database was not written to, and
+the cost was **$0** (listing operations only; no object was created). The reverse asymmetry — R2 holding a
+day that Drive lacks — does not exist in the live data, so that direction rests on the automated test.
+Running the full `backup:daily` was deliberately not done: its proceed path writes a production run row,
+which this task forbids.
+
+**Key escrow, split into its two halves.** Inspection of `Desktop\Inventory-AI-Backup-Keys` (listing and
+file names only; no key or passphrase file read) found: the fingerprint is
+`24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26`; the private key exists **only** as a GnuPG keyring file
+(`gnupg\private-keys-v1.d\…key`, protected by the passphrase, inside a `use-keyboxd` keyring) — there is
+no `gpg --export-secret-keys` output anywhere; the public key and revocation certificate are present; and
+the passphrase exists only as `secrets\gpg-passphrase.dpapi`. Both `.gnupg` and `.backup-secrets` are
+junctions into that one folder, so "copy the key folder" copies an unreadable DPAPI blob beside the key it
+unlocks.
+
+Guide §5 was rewritten accordingly (`docs/guides/21-backup-and-restore.md`): the escrow inventory, private
+key and passphrase recovery as two separate jobs with their own failure modes, the exact DPAPI limitation
+(machine- and account-bound ciphertext; a copy of the file is not a copy of the passphrase), the owner's
+five actions (password manager first, then an armoured secret-key export to offline media, halves stored
+apart, never rotate the key), and six acceptance checks for proving an escrow copy on a machine that is not
+this laptop.
+
+**Proven here:** the key half — a cold keyring built only from that folder decrypted the newest R2 archive
+and restored 37 collections / 47,155 documents into a throwaway database that was then dropped.
+**Not proven:** the passphrase half. There is no copy of the passphrase outside this machine's DPAPI blob,
+and there is no second machine (no Docker, no WSL distribution) on which to run the six checks.
+
+**Owner actions required:** put the 44-character passphrase in the password manager, and create the
+armoured private-key export on an offline medium. Until both exist, a dead laptop makes every archive
+unreadable.
+
+---
+
 ## 2026-11-29 — Cloudflare R2 as a second offsite destination, and the recovery path proved from it
 
 **Scope.** Four owner-requested tasks: make the same-day guard ask every destination, prove a restore
