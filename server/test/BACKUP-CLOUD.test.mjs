@@ -29,6 +29,7 @@ import {
   precheckSameDay,
   pruneRemote,
   readSidecarDigest,
+  syncDestinations,
   syncOffsite,
   utcDayKey,
   verifyRemoteArchive,
@@ -349,6 +350,94 @@ describe('same-day pre-check failure handling', () => {
   });
 });
 
+// TWO DESTINATIONS: Google Drive AND Cloudflare R2.
+//
+// The rule that matters is not "both uploads ran". It is that a run can only be
+// reported as a verified offsite backup when EVERY configured destination was read
+// back and matched — and that one provider failing never stops the other from being
+// attempted, because the second provider only earns its place if it still receives
+// the archive when the first one refuses.
+describe('a second offsite destination', () => {
+  const REMOTES = ['gdrive:InventoryAI-Backups', 'r2:inventoryai-backups/backups'];
+
+  it('records each destination separately and verifies only when all of them did', async () => {
+    const seen = [];
+    const { results, failed, allVerified } = await syncDestinations({
+      remotes: REMOTES,
+      sync: async (remote) => {
+        seen.push(remote);
+        return { name: 'archive.tar.gz.gpg', digest: remote.startsWith('r2') ? 'b'.repeat(64) : 'a'.repeat(64), pruned: ['old'] };
+      },
+    });
+
+    assert.deepEqual(seen, REMOTES);
+    assert.equal(allVerified, true);
+    assert.deepEqual(failed, []);
+    // One row per provider, named by its rclone remote, each with its own outcome.
+    assert.deepEqual(
+      results.map((entry) => [entry.name, entry.remote, entry.status, entry.digest[0]]),
+      [
+        ['gdrive', REMOTES[0], 'verified', 'a'],
+        ['r2', REMOTES[1], 'verified', 'b'],
+      ],
+    );
+  });
+
+  it('keeps going after a failure and never reports the run as verified', async () => {
+    const levels = [];
+    const attempted = [];
+    const { results, failed, allVerified } = await syncDestinations({
+      remotes: REMOTES,
+      sync: async (remote) => {
+        attempted.push(remote);
+        if (remote.startsWith('r2')) {
+          throw new BackupSafetyError('the archive read back from r2 hashes to 11 but its sidecar records 22');
+        }
+        return { name: 'archive.tar.gz.gpg', digest: 'a'.repeat(64), pruned: [] };
+      },
+      log: (_line, level) => levels.push(level ?? 'info'),
+    });
+
+    // The failing provider is the SECOND one, and the first has already succeeded;
+    // the aggregate must still be false, or one provider's success would stand in for
+    // the other's failure.
+    assert.equal(allVerified, false);
+    assert.deepEqual(attempted, REMOTES);
+    assert.equal(results[0].status, 'verified');
+    assert.equal(results[1].status, 'failed');
+    assert.match(results[1].detail, /sidecar records 22/);
+    assert.deepEqual(failed.map((entry) => entry.name), ['r2']);
+    // A failed destination is logged at error level, so it is visible in the run log.
+    assert.deepEqual(levels, ['info', 'error']);
+  });
+
+  it('still attempts the second destination when the first one fails', async () => {
+    const attempted = [];
+    const { results, allVerified } = await syncDestinations({
+      remotes: REMOTES,
+      sync: async (remote) => {
+        attempted.push(remote);
+        if (remote.startsWith('gdrive')) throw new Error('rclone copyto failed with exit 1: unauthorized_client');
+        return { name: 'archive.tar.gz.gpg', digest: 'b'.repeat(64), pruned: [] };
+      },
+    });
+
+    // This is the whole point of a second provider.
+    assert.deepEqual(attempted, REMOTES);
+    assert.equal(results[1].status, 'verified');
+    // R2 having the archive does not make the run a verified dual-destination backup.
+    assert.equal(allVerified, false);
+    assert.match(results[0].detail, /unauthorized_client/);
+  });
+
+  it('verifies nothing when no destination is configured at all', async () => {
+    const { results, allVerified } = await syncDestinations({ remotes: [], sync: async () => ({}) });
+    assert.deepEqual(results, []);
+    // An archive placed nowhere offsite is not a verified offsite copy.
+    assert.equal(allVerified, false);
+  });
+});
+
 describe('freshness verdict', () => {
   const verifiedRun = (overrides = {}) => ({
     runId: 'r1',
@@ -467,13 +556,47 @@ describe('workflow and runner guards', () => {
       /node scripts\/backup-daily\.mjs --cloud="\$BACKUP_CLOUD_REMOTE" --skip-if-today/,
       'the guard must not be unconditional, or a dispatch could never run a backup',
     );
-    // `offsite: 'verified'` may only appear on the branch that ran syncOffsite.
-    const verifiedAt = runner.indexOf("offsite: cloudResult ? 'verified'");
-    const syncAt = runner.indexOf('await syncOffsite(');
-    assert.ok(syncAt > 0 && verifiedAt > syncAt, 'verified must be recorded only after the sync ran');
+    // `offsite: 'verified'` may only be recorded for a run whose every configured
+    // destination came back verified, and only after the sync ran.
+    const verifiedAt = runner.indexOf("offsite: allVerified ? 'verified'");
+    const syncAt = runner.indexOf('syncOffsite({ run: rcloneRunner(), remote, archive, counts })');
+    assert.ok(syncAt > 0, 'the runner must sync through syncOffsite');
+    assert.ok(verifiedAt > syncAt, 'verified must be recorded only after the sync ran');
+
+    // A SECOND DESTINATION IS ATTEMPTED, RECORDED SEPARATELY, AND CANNOT BE MASKED.
+    // Every configured remote goes through `syncDestinations`, which catches per
+    // destination (so the second upload is still tried after the first fails) and
+    // returns one result per remote plus the aggregate verdict.
+    assert.match(runner, /await syncDestinations\(\{/);
+    assert.match(runner, /remotes: \[cloud, secondary\]\.filter\(Boolean\)/);
+    assert.match(runner, /const \{ results: offsite, failed, allVerified \} = await syncDestinations\(/);
+    const failedAt = runner.indexOf('if (failed.length > 0)');
+    assert.ok(failedAt > syncAt, 'the failure set is derived from the sync results');
+    // The failure throws BEFORE the record is closed, so a run with a failed
+    // destination cannot be written as SUCCESS + verified.
+    const closeAt = runner.indexOf('await closeRunRecord(');
+    assert.ok(failedAt < closeAt, 'a failed destination must fail the run before the record is closed');
+    // And the per-destination outcomes are stored beside the aggregate — collected once,
+    // so a run that fails on one destination still records every destination's outcome
+    // instead of losing them with the process.
+    assert.match(runner, /activeDestinations = offsite\.map\(\(\{ name, remote, status, detail \}\)/);
+    assert.match(runner, /destinations: activeDestinations,/);
+    // The failure path writes the same array, so `destinations[]` is populated for a
+    // FAILED run too.
+    assert.match(runner, /destinations: activeDestinations \?\? undefined/);
+    // destination and behaves exactly as it did before.
+    assert.match(runner, /BACKUP_CLOUD_REMOTE_SECONDARY/);
+    // destination and behaves exactly as it did before.
+    assert.match(runner, /BACKUP_CLOUD_REMOTE_SECONDARY/);
     // And the sync itself is upload → read back → compare → prune.
     const module = readFileSync(path.join(REPO_ROOT, 'server/scripts/backup/cloudSync.mjs'), 'utf8');
     assert.ok(module.indexOf('verifyRemoteArchive(') < module.indexOf('pruneRemote(run, remote'));
+    // A destination is only marked verified AFTER its own sync resolved, which is what
+    // makes 'verified' a statement about bytes that came back rather than one about a
+    // request that was accepted.
+    assert.ok(
+      module.indexOf("status: 'verified'") > module.indexOf('const synced = await sync(remote)'),
+    );
   });
 });
 

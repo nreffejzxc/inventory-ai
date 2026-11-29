@@ -149,9 +149,13 @@ non-positive or non-numeric value falls back to `30` rather than disabling the c
 **What counts as a backup.** Not a `SUCCESS` row on its own, and not an uploaded file on its own. A
 run qualifies only when it carries all of: `outcome: "SUCCESS"`, `offsite: "verified"`, a non-empty
 archive file name, a 64-character lowercase hexadecimal SHA-256, and a parsable `finishedAt`. The
-runner sets `offsite: "verified"` only after re-downloading the archive from Google Drive and matching
-its digest to the sidecar, so a run that encrypted and uploaded but could not prove the bytes stays
-`copied` and never satisfies this probe. Runs that finished without a parsable timestamp fail closed.
+runner sets `offsite: "verified"` only after re-downloading the archive from **every
+configured offsite destination** — Google Drive, plus Cloudflare R2 when it is enabled — and
+matching its digest to the sidecar. A run that encrypted and uploaded but could not prove the
+bytes, or proved one destination and not the other, stays `copied` or is recorded as a FAILED
+run, and never satisfies this probe. Per-destination outcomes live in `destinations[]` on the
+same row; this probe reads only the aggregate, so a partially verified run cannot pass. Runs
+that finished without a parsable timestamp fail closed.
 The endpoint reads the **20 newest** rows, so a fresh verified run can never be masked by older
 history.
 

@@ -324,6 +324,64 @@ export async function syncOffsite({
   };
 }
 
+/**
+ * Run the offsite step against every configured destination and report each one.
+ *
+ * WHY THIS IS A LOOP AND NOT TWO `await`s IN A ROW. A second provider exists so that
+ * one revoked OAuth client or one suspended account is not the end of the offsite
+ * copy, and that is only true if the SECOND upload is still attempted after the first
+ * fails. So a failure is caught here, recorded against the destination that caused it,
+ * and the loop continues.
+ *
+ * THE OTHER DIRECTION MATTERS JUST AS MUCH. `allVerified` is the only value a caller
+ * may record as a verified offsite copy, and it requires at least one destination that
+ * verified AND no destination that failed. Two destinations where one did not verify
+ * is not a dual-destination backup, and one provider's success must never stand in for
+ * another's failure. A run with no destination at all has verified nothing either.
+ *
+ * `sync` is injected, as `run` is elsewhere in this module, so the failure rule can be
+ * pinned without a remote, a credential, an archive or the network.
+ */
+export async function syncDestinations({ remotes = [], sync, log = () => {} }) {
+  const results = [];
+  for (const remote of remotes) {
+    // The rclone remote's own name (`gdrive`, `r2`) is the destination's identity:
+    // it is what an operator configured, and therefore what they recognise in a
+    // failure. It is a config section name, never a credential or a URL.
+    // A value with no colon cannot reach here through `assertRemote`, but this module
+    // is exported on its own and the record writer drops an entry with an empty name.
+    // Falling back to the whole value keeps a failed destination visible instead of
+    // nameless.
+    const value = String(remote).trim();
+    const colon = value.indexOf(':');
+    const name = colon > 0 ? value.slice(0, colon) : value;
+    try {
+      const synced = await sync(remote);
+      results.push({
+        name,
+        remote,
+        status: 'verified',
+        detail: null,
+        archive: synced.name ?? null,
+        digest: synced.digest ?? null,
+        pruned: synced.pruned ?? [],
+      });
+      log(`verified : ${name} — ${synced.name} re-downloaded and matched its SHA-256`);
+    } catch (error) {
+      const detail =
+        error instanceof BackupSafetyError
+          ? error.message
+          : error && error.message
+            ? error.message
+            : String(error);
+      results.push({ name, remote, status: 'failed', detail, archive: null, digest: null, pruned: [] });
+      log(`failed   : ${name} — ${detail}`, 'error');
+    }
+  }
+  const failed = results.filter((entry) => entry.status !== 'verified');
+  return { results, failed, allVerified: results.length > 0 && failed.length === 0 };
+}
+
 export default {
   DEFAULT_CLOUD_REMOTE,
   assertRemote,
@@ -337,4 +395,5 @@ export default {
   verifyRemoteArchive,
   pruneRemote,
   syncOffsite,
+  syncDestinations,
 };

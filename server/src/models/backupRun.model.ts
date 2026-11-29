@@ -74,6 +74,32 @@ const backupRunSchema = new Schema(
       enum: ['verified', 'copied', 'present', 'missing', 'unknown'],
       default: 'unknown',
     },
+    /**
+     * Every offsite destination this run attempted, one entry each.
+     *
+     * `offsite` above is the AGGREGATE — 'verified' means every configured
+     * destination was re-downloaded and matched. That single field cannot show
+     * WHICH provider was weak, so a run with Google Drive verified and R2 refused
+     * would look identical to a fully verified one. This array is the answer, and
+     * it is why a failure of either destination can be reported instead of hidden.
+     */
+    destinations: {
+      type: [
+        new Schema(
+          {
+            // The rclone remote's name (`gdrive`, `r2`), not a URL or a credential.
+            name: { type: String, required: true },
+            remote: { type: String, default: null },
+            status: { type: String, enum: ['verified', 'failed'], required: true },
+            // The failure text the runner already printed. Never a credential:
+            // the sync path redacts by never putting one in a message.
+            detail: { type: String, default: null },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
     pruned: { type: [String], default: [] },
     archiveDir: { type: String, default: null },
     copyDir: { type: String, default: null },

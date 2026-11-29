@@ -565,12 +565,12 @@ offsite schedule below and `GET /api/health/backup` are the watcher for that cas
 To see the state of the alert for a run, open Backups & Restore in the platform console; the run row
 keeps its claim, its sent time and the last delivery error.
 
-### The offsite schedule — GitHub Actions, Google Drive, no laptop required
+### The offsite schedule — GitHub Actions, Google Drive and (optionally) Cloudflare R2
 
 The Windows task above only runs while this account is signed in. The **offsite** schedule is the
 copy that does not depend on this machine: `.github/workflows/backup-daily.yml` runs the same
 `server/scripts/backup-daily.mjs` daily on GitHub's own runners and uploads the encrypted archive to
-Google Drive.
+Google Drive, and — when it is configured — to a second destination, Cloudflare R2.
 
 | What | How |
 | --- | --- |
@@ -578,18 +578,116 @@ Google Drive.
 | Trigger delay | GitHub fires scheduled workflows late — measured **9.5–12 h** on this repository's own `typescript-7-watch`. A daily backup with a 30-hour freshness alarm tolerates that; a strict 03:00 promise would not |
 | Dump | the existing `backup:db` (driver-based, no `mongodump`), verified against its manifest before encryption |
 | Encryption | `backup:db:encrypted`, public key only, fingerprint `24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26` |
-| Upload | `rclone` to `gdrive:InventoryAI-Backups`, `drive.file` scope, token supplied through the environment |
-| Proof | the archive is **re-downloaded** from Drive and its SHA-256 compared with the `.sha256` sidecar before the run may report `offsite: 'verified'` |
+| Upload | `rclone` to `BACKUP_CLOUD_REMOTE`, whose default is `gdrive:InventoryAI-Backups` — the workflow's **own** remote and token, not the remote to type by hand (see the note below); `drive.file` scope, token supplied through the environment. A second destination, `BACKUP_CLOUD_REMOTE_SECONDARY`, is optional (below) |
+| Proof | the archive is **re-downloaded from every configured destination** — Drive, plus R2 when it is enabled — and its SHA-256 compared with the `.sha256` sidecar before the run may report `offsite: 'verified'`; one destination failing fails the run |
 | Retention | the same 14/4/3 planner, applied to the remote; the newest archive is always kept |
 | Idempotency | `--skip-if-today` reads the date out of the archive's own name, so a second delivery the same UTC day exits 0 without a second archive, run row or email. A manual dispatch can opt out with `force: true`, which is what a recovery re-run or a heartbeat check needs; the schedule never sets it |
 | Alarm | `GET /api/health/backup` answers **200** only when the newest `SUCCESS` run carries a verified offsite archive no older than `BACKUP_MAX_AGE_HOURS` (default 30); otherwise **503** |
+
+#### A second destination — Google Drive plus Cloudflare R2
+
+The GitHub job can upload to **two independent providers** in one run. Google Drive is always the
+primary; Cloudflare R2 is an optional secondary, added because one revoked OAuth client or one
+suspended account should not be the end of the offsite copy.
+
+**There is no R2 code of its own.** R2 speaks the S3 API, and `rclone` — already required for the
+Drive leg — has an `s3` backend with a Cloudflare provider. The secondary is therefore a second
+rclone remote, and the same upload → read back → SHA-256 → prune path in
+`server/scripts/backup/cloudSync.mjs` runs against it unchanged.
+
+| | |
+| --- | --- |
+| Primary | `BACKUP_CLOUD_REMOTE`, default `gdrive:InventoryAI-Backups` |
+| Secondary | `BACKUP_CLOUD_REMOTE_SECONDARY`, e.g. `r2:inventoryai-backups/backups` |
+| Both attempted? | **Yes.** A failure on the first destination is recorded and the second is still uploaded — that is the point of having a second one |
+| Both required for `verified`? | **Yes.** `offsite: 'verified'` needs every configured destination to have been re-downloaded and matched |
+| Run outcome | Any failed destination fails the run, before the local copy and before any retention pass in any destination |
+| Retention | The same 14/4/3 planner runs per destination, and always protects the archive the run just uploaded |
+
+**The exact environment variables that enable R2** (rclone's `s3` backend, configured entirely
+through the environment — no configuration file is written):
+
+| Variable | Value |
+| --- | --- |
+| `BACKUP_CLOUD_REMOTE_SECONDARY` | `r2:inventoryai-backups/backups` — remote name `r2`, then the folder |
+| `RCLONE_CONFIG_R2_TYPE` | `s3` |
+| `RCLONE_CONFIG_R2_PROVIDER` | `Cloudflare` (selects R2's endpoint rules) |
+| `RCLONE_CONFIG_R2_ACCESS_KEY_ID` | the R2 API token's Access Key ID |
+| `RCLONE_CONFIG_R2_SECRET_ACCESS_KEY` | the same token's Secret Access Key (shown once, at creation) |
+| `RCLONE_CONFIG_R2_ENDPOINT` | `https://<account-id>.r2.cloudflarestorage.com` |
+| `RCLONE_CONFIG_R2_REGION` | `auto` |
+| `RCLONE_CONFIG_R2_NO_CHECK_BUCKET` | `true` — **required.** A token scoped to one bucket is refused rclone's pre-upload bucket probe, and rclone then tries to create the bucket; without this the first upload fails with `AccessDenied` on `CreateBucket` |
+
+In GitHub Actions those values come from repository secrets **`BACKUP_R2_ACCESS_KEY_ID`**,
+**`BACKUP_R2_SECRET_ACCESS_KEY`** and **`BACKUP_R2_ENDPOINT`**; the remote name comes from the
+repository variable **`BACKUP_CLOUD_REMOTE_SECONDARY`** (default
+`r2:inventoryai-backups/backups`). The step exports the real `RCLONE_CONFIG_R2_*` names only when all
+three values are present, so an empty secret cannot define a credential-less remote.
+
+**When R2 configuration is absent or incomplete:**
+
+- **Absent** — no `BACKUP_CLOUD_REMOTE_SECONDARY`, or no `RCLONE_CONFIG_R2_*` values: R2 is simply
+  not a destination. The run has one destination, `destinations[]` holds one entry, and Drive behaves
+  exactly as it did before the option existed.
+- **Incomplete on this laptop** — the remote is named but rclone has no usable `r2` section, or only
+  some of the values are set: R2 does **not** silently disappear. `assertRemote` rejects a malformed
+  remote before anything is uploaded; an unusable remote fails inside `rclone` (`didn't find section`,
+  `no credentials found`, or Cloudflare's `401`). That destination is recorded as `failed` and the run
+  fails. A backup that quietly lost a destination would be worse than one that says so.
+- **Incomplete in Actions** — some but not all three secrets set: the job fails immediately, before
+  the dump, naming the three secrets. It never produces a single-destination run that looks like a
+  dual-destination one.
+
+**What each run records.** `backup_runs` carries the aggregate `offsite` **and** a `destinations`
+array, one entry per attempted destination:
+
+```json
+"offsite": "verified",
+"destinations": [
+  { "name": "gdrive", "remote": "gdrive:InventoryAI-Backups", "status": "verified", "detail": null },
+  { "name": "r2", "remote": "r2:inventoryai-backups/backups", "status": "verified", "detail": null }
+]
+```
+
+`name` is the rclone remote's name, `remote` the remote path, `status` is `verified` or `failed`, and
+`detail` is the runner's own failure text (never a credential). A run that fails still writes the
+entries it collected, so "Drive verified, R2 failed" is visible per provider; its aggregate `offsite`
+stays `unknown`, because a failed run has not verified an offsite copy. `/api/health/backup` reads
+only `offsite`, so it answers **503** for such a run.
+
+**Two limitations, stated rather than hidden.** The same-day guard (`--skip-if-today`) still asks only
+the **primary** remote, so a run skipped because Drive already has today's archive does not check
+whether R2 does. And an R2-only run (`BACKUP_CLOUD_REMOTE_SECONDARY` set, `BACKUP_CLOUD_REMOTE` empty)
+has no same-day guard at all, because the pre-check requires the primary.
+
+**Cost.** R2's free allowance (10 GB-month, 1 M Class A and 10 M Class B operations, free egress) is
+roughly 200× this project's usage — about 0.047 GB-month and ~124 Class A / ~31 Class B operations a
+month for the ~15 retained archives. That is an estimate, not a ceiling: **R2 has no hard spend cap**,
+so usage above the allowance is billed to the card on file automatically. The bucket
+`inventoryai-backups` is Standard class, public access disabled, with one lifecycle rule that only
+aborts incomplete multipart uploads after 7 days.
+
+> **R2 is verified, within a stated scope.** On 2026-11-29 the authenticated path was exercised
+> against the real bucket with a token scoped to `inventoryai-backups` alone: a 4 MiB archive was
+> uploaded, the runner re-downloaded it and matched the `.sha256` sidecar, and a separate `rclone`
+> download hashed to the same digest; a seeded 43-archive year was then pruned to exactly the 14/4/3
+> union, every surviving archive kept its sidecar, and the just-uploaded archive was protected; a
+> deliberately wrong secret failed that destination with Cloudflare `403` without touching the
+> objects already present, and `syncDestinations` recorded `verified` for the healthy destination and
+> `failed` for the broken one, leaving `allVerified` false. What that does **not** cover: those archives were synthetic and lived under throwaway `verify-…` prefixes, deleted afterwards.
+> Separately, the genuine encrypted archive from the 2026-11-29 scheduled task (2.1 MiB) was copied to
+> `r2:inventoryai-backups/backups` through this same code path, re-downloaded by the runner and then
+> again by an independent `rclone` call, both hashes matching its sidecar: it is the first real R2
+> recovery point. Still unproven: a GitHub Actions run through the new workflow step, which needs this
+> workflow change committed first.
 
 The GPG **private** key and its passphrase are not in Actions, in Drive, or in any secret: the job
 holds only the public key, so it can encrypt but never decrypt. A decryption still happens on this
 machine, with the offline key (§5).
 
 `offsite: 'verified'` therefore means something specific and narrow: *the bytes were read back from
-Drive and matched*. It does not mean the archive was decrypted and restored — that is the manual
+every configured destination and matched*. With one destination configured that is Drive; with two
+it is Drive **and** R2. It does not mean the archive was decrypted and restored — that is the manual
 rehearsal in §4 and §7A, and it remains the only proof of a **restorable** backup.
 
 Add one UptimeRobot monitor so a missed run is not silent: keyword monitor on
@@ -666,6 +764,9 @@ on a machine with a browser, and it is the only credential in this design that c
 | `Backup is corrupt: "<file>" has SHA-256 …` | Archive damaged or tampered with | Do not restore it; use an older verified archive |
 | `Refusing to restore: "inventoryai_prod_db" looks like a production database` | You asked for a production restore | Expected. Production restore is not supported (§7 B) |
 | `MONGODB_URI names the database "…", but this run targets "…"` | Connection string and target disagree | Fix the URI or the target; nothing was written |
+| `R2 is partially configured` in an Actions log | Some — but not all — of `BACKUP_R2_ACCESS_KEY_ID`, `BACKUP_R2_SECRET_ACCESS_KEY`, `BACKUP_R2_ENDPOINT` are set | Set all three, or none. The job refuses to run a half-configured second destination |
+| An `r2` destination recorded `failed` with `didn't find section`, `no credentials found` or `401` | `RCLONE_CONFIG_R2_*` is missing, incomplete or rejected | Fix the R2 token, or unset `BACKUP_CLOUD_REMOTE_SECONDARY`. Drive may still have verified, but the run is not a verified dual-destination backup |
+| An `r2` destination recorded `failed` with `AccessDenied` on `CreateBucket` | `RCLONE_CONFIG_R2_NO_CHECK_BUCKET` is not `true`. A bucket-scoped token is refused rclone's pre-upload bucket probe, and rclone responds by trying to create the bucket | Set `RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true` (the workflow and `.env.example` already do). Granting the token account-admin rights would be the wrong fix |
 | Restore stops: `over your space quota` | The Atlas free tier is full | Free space or restore into a smaller target; the backup is fine |
 
 ---

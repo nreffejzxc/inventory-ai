@@ -10,7 +10,9 @@
 //   2. places the new archive AND its sidecar off the machine, verifying the
 //      SHA-256 — either into a second local directory (`--copy-to`) or onto a
 //      cloud remote (`--cloud`, used by the GitHub Actions schedule, which then
-//      reads the archive back from the remote before claiming `verified`);
+//      reads the archive back from the remote before claiming `verified`), and
+//      optionally onto a SECOND cloud remote (`--cloud-secondary`); every
+//      configured remote is attempted, and any of them failing fails the run;
 //   3. applies the retention policy (14 daily / 4 weekly / 3 monthly) in every
 //      destination, independently, never touching the archive just created.
 //
@@ -39,6 +41,7 @@ import {
   precheckSameDay,
   rcloneRunner,
   readSidecarDigest,
+  syncDestinations,
   syncOffsite,
 } from './backup/cloudSync.mjs';
 import { closeRunRecord, closeRunStore, openRunRecord } from './backup/runStore.mjs';
@@ -171,6 +174,13 @@ async function prune(directory, counts, protect) {
 // updates its own row, so the history cannot gain duplicates.
 let activeRunId = null;
 
+// What each destination reported, kept for the failure path as well as the success
+// one. The aggregate `offsite` cannot say WHICH provider was weak, and a run that
+// fails on R2 after Drive verified must still leave that evidence behind: the process
+// is about to exit, so anything not written here is lost. `detail` is the runner's own
+// failure text, never a credential.
+let activeDestinations = null;
+
 // Who this process is, as the runtime reports it. Read once: it cannot change mid-run, and
 // every row this execution writes must carry the same answer.
 const RUN_PROVENANCE = readProvenance();
@@ -199,6 +209,9 @@ async function main() {
   const outDir = argValue('--out') || process.env.BACKUP_DIR || '';
   const copyDir = argValue('--copy-to') || process.env.BACKUP_COPY_DIR || '';
   const cloud = argValue('--cloud') || process.env.BACKUP_CLOUD_REMOTE || '';
+  // A SECOND offsite provider. Absent means the run has one destination and behaves
+  // exactly as it did before this option existed — which is why it is opt-in.
+  const secondary = argValue('--cloud-secondary') || process.env.BACKUP_CLOUD_REMOTE_SECONDARY || '';
   const skipIfToday = process.argv.slice(2).includes('--skip-if-today');
   const recipient = argValue('--recipient') || process.env.BACKUP_GPG_RECIPIENT || '';
   const runId = argValue('--run-id') || randomUUID();
@@ -243,7 +256,7 @@ async function main() {
     const precheck = await precheckSameDay({
       run: rcloneRunner(),
       remote: cloud,
-      beginRun: () => beginRunRecord({ runId, trigger, outDir, copyDir, cloud }),
+      beginRun: () => beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary }),
     });
     if (precheck.skip) {
       console.log(
@@ -256,18 +269,21 @@ async function main() {
 
   // Opened before validation on purpose: a run that fails on a bad directory is
   // still an execution the console should be able to see.
-  await beginRunRecord({ runId, trigger, outDir, copyDir, cloud });
+  await beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary });
 
   if (!outDir) {
     throw new BackupSafetyError('no archive directory. Pass --out=<dir> or set BACKUP_DIR.');
   }
-  if (!copyDir && !cloud) {
+  if (!copyDir && !cloud && !secondary) {
     throw new BackupSafetyError(
       'no off-machine destination. Pass --copy-to=<dir> or --cloud=<remote:path>, or set ' +
         'BACKUP_COPY_DIR / BACKUP_CLOUD_REMOTE — a backup on one disk is not a backup.',
     );
   }
+  // BOTH remotes are guarded before anything is uploaded: a malformed second remote
+  // must fail the run now, not after the first destination has already been written.
   if (cloud) assertRemote(cloud);
+  if (secondary) assertRemote(secondary);
   if (!recipient) {
     throw new BackupSafetyError('no GPG recipient. Pass --recipient=<fingerprint> or set BACKUP_GPG_RECIPIENT.');
   }
@@ -300,30 +316,48 @@ async function main() {
     `[${COMMAND}] created  : ${created.name} (${formatBytes(archiveSize)})`,
   );
 
-  // CLOUD FIRST, THEN THE LOCAL COPY. The cloud step is the one that proves the
-  // archive left the machine, so its failure must fail the run — and it must do
-  // so before retention runs anywhere.
-  const cloudResult = cloud
-    ? await syncOffsite({
-        run: rcloneRunner(),
-        remote: cloud,
-        archive,
-        counts,
-        log: (line) => console.log(`[${COMMAND}] ${line}`),
-      })
-    : null;
+  // OFFSITE FIRST, THEN THE LOCAL COPY. The offsite step is the one that proves the
+  // archive left the machine, so its failure must fail the run — and it must do so
+  // before retention runs anywhere.
+  //
+  // EVERY CONFIGURED DESTINATION IS ATTEMPTED, and the run then fails if ANY of them
+  // failed. A second provider exists so that one revoked OAuth client or one suspended
+  // account is not the end of the offsite copy, and that is only true if the second
+  // upload is still tried after the first fails. The converse matters just as much: two
+  // destinations where one did not verify is not a dual-destination backup, so anything
+  // short of all of them verified leaves `offsite` off 'verified' — the single field
+  // `/api/health/backup` reads.
+  const { results: offsite, failed, allVerified } = await syncDestinations({
+    remotes: [cloud, secondary].filter(Boolean),
+    sync: (remote) =>
+      syncOffsite({ run: rcloneRunner(), remote, archive, counts }),
+    log: (line, level) => (level === 'error' ? console.error : console.log)(`[${COMMAND}] ${line}`),
+  });
+  // Collected BEFORE the failure check, so a run that fails on one destination still
+  // records what every other destination reported.
+  activeDestinations = offsite.map(({ name, remote, status, detail }) => ({ name, remote, status, detail }));
+  if (failed.length > 0) {
+    // Raised before the local copy and before any retention, so nothing is pruned on
+    // the strength of a run that did not reach every destination.
+    throw new BackupSafetyError(
+      `offsite copy incomplete — ${failed.map((entry) => `${entry.name}: ${entry.detail}`).join('; ')}. ` +
+        `The archive stays at ${archive}, but this run is not an offsite-verified backup.`,
+    );
+  }
   const copy = copyTarget ? await copyArchive(archive, copyTarget) : null;
-  const digest = cloudResult ? cloudResult.digest : copy.digest;
+  const digest = allVerified ? offsite[0].digest : copy.digest;
 
   const pruned = [
     ...(await prune(target, counts, [created.name])),
     ...(copyTarget ? await prune(copyTarget, counts, [created.name]) : []),
-    ...(cloudResult ? cloudResult.pruned : []),
+    ...offsite.flatMap((entry) => entry.pruned),
   ];
 
   console.log(
     `[${COMMAND}] OK — ${created.name} created, ` +
-      (cloudResult ? `uploaded to ${cloud} and read back verified` : 'copied off-machine and verified') +
+      (allVerified
+        ? `placed on ${offsite.map((entry) => entry.remote).join(' and ')} and read back verified`
+        : 'copied off-machine and verified') +
       '.',
   );
   console.log(`[${COMMAND}] finish   : ${new Date().toISOString()}`);
@@ -335,7 +369,11 @@ async function main() {
     archive: created.name,
     sha256: digest,
     sizeBytes: archiveSize,
-    offsite: cloudResult ? 'verified' : copy.copied ? 'copied' : 'present',
+    // The aggregate keeps its meaning: 'verified' means every configured destination
+    // was re-downloaded and matched. Per-destination outcomes are stored beside it, so
+    // one provider's success can never stand in for another's failure.
+    offsite: allVerified ? 'verified' : copy && copy.copied ? 'copied' : 'present',
+    destinations: activeDestinations,
     pruned,
     detail: null,
   });
@@ -360,7 +398,16 @@ main().catch(async (error) => {
   if (activeRunId) {
     const runId = activeRunId;
     activeRunId = null;
-    await closeRunRecord({ runId, outcome: 'FAILED', detail: message });
+    await closeRunRecord({
+      runId,
+      outcome: 'FAILED',
+      // What each destination reported before the run gave up. The aggregate `offsite`
+      // stays 'unknown': a failed run has not verified an offsite copy. Undefined when
+      // the failure happened before any destination was attempted, so the field is not
+      // rewritten as an empty list.
+      destinations: activeDestinations ?? undefined,
+      detail: message,
+    });
     // After the record is durable, and never able to change the exit status.
     await notifyRunFailure(runId);
     // Active failure signal. The dead-man would notice this 30 hours later; a run that
