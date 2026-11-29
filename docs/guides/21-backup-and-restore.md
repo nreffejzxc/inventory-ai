@@ -18,6 +18,7 @@ The dated record of the work is in [`SECURITY_CHANGE_2026-11-27.md`](../SECURITY
 | Automatic schedule | **Installed** — Windows task `InventoryAI Daily Encrypted Database Backup`, daily 03:00 `Asia/Manila` (§9) |
 | Off-machine copy | **Automatic** — the same run copies the archive and its sidecar to OneDrive and re-checks the SHA-256 there |
 | Offsite destinations (GitHub job) | **Google Drive and Cloudflare R2 — both live and proven.** Manual run `46242559543` uploaded the archive to both, re-downloaded it from each and matched its SHA-256, and recorded one `verified` row per destination; the newest R2 archive was then restored from the bucket into a scratch database (§9, "A second destination") |
+| Key and passphrase recovery | **Half-proven.** The private key is recoverable from the escrowed keyring (rehearsed 2026-11-29: a cold keyring from that folder decrypted and restored an R2 archive); the passphrase exists only as a DPAPI file that opens on this Windows account and machine, so recovery on another machine is **not yet proven** (see §5) |
 | Atlas's own backups | **Unavailable on this plan.** M0 has no snapshots and no point-in-time recovery |
 | Restore of production | **Not supported by the shipped tools.** `restore:db` refuses any production target by design |
 | Restore of a disposable database | **Working and drilled** — verified on 2026-11-23 with a 16-document synthetic database |
@@ -245,8 +246,8 @@ There is exactly one key pair, made for backups on 2026-11-27:
 | Fingerprint | `24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26` |
 | Identity | `Inventory AI DB Backup <backup@inventory-ai.local>` |
 | Public key | In this machine's keyring (`C:\Users\jeffe\.gnupg`) — **encrypts**. Not needed for anything else |
-| Private key | Same keyring (`C:\Users\jeffe\.gnupg\private-keys-v1.d`) — **decrypts**. Protected by the passphrase |
-| Passphrase | `C:\Users\jeffe\.backup-secrets\gpg-passphrase.dpapi`, 44 characters, readable only by this Windows account |
+| Private key | Same keyring (`C:\Users\jeffe\.gnupg\private-keys-v1.d`) — **decrypts**. Protected by the passphrase; the only copy is the single keyring file listed below |
+| Passphrase | `C:\Users\jeffe\.backup-secrets\gpg-passphrase.dpapi`, 44 characters, readable only by this Windows account — and only on this machine (see below) |
 
 - **Public key** = the padlock. The backup command uses it. Keep it on any machine that creates
   backups. It is safe to share.
@@ -278,14 +279,122 @@ Only your Windows account can do this — copying the file elsewhere yields noth
 - Do **not** create a second, unprotected key to make unattended verification easier. The passphrase
   is what makes the archive useless to a thief.
 
-### Two gaps you should fix
+### Where the key and the passphrase live today
 
-1. **The passphrase has no second copy.** DPAPI ties it to this Windows profile: reinstall Windows, or
-   lose the profile, and the passphrase — and therefore every archive — is gone. Put it in your
-   password manager. That is a one-minute job and it is the single most important thing on this page.
-2. **The public key is not exported anywhere.** A second backup machine would need
-   `gpg --armor --export 24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26 > inventory-ai-backup-pubkey.asc`
-   first. That file is safe to store and safe to share.
+Both paths the scripts use are **junctions** into one folder on the Desktop, so "the keyring" and "the
+secret" are not two independent stores:
+
+| Path the scripts use | What it actually is |
+| --- | --- |
+| `C:\Users\jeffe\.gnupg` | junction → `C:\Users\jeffe\Desktop\Inventory-AI-Backup-Keys\gnupg` |
+| `C:\Users\jeffe\.backup-secrets` | junction → `C:\Users\jeffe\Desktop\Inventory-AI-Backup-Keys\secrets` |
+
+Inside that folder, verified 2026-11-29 by listing it (no key or passphrase file was read):
+
+| Item | What it is | Needed to |
+| --- | --- | --- |
+| `gnupg\private-keys-v1.d\E3D7678CF84C0B844F8B59FD1F52688FAB449ECB.key` (4,022 B) | the private key, passphrase-protected, in GnuPG's own protected format | decrypt |
+| `gnupg\public-keys.d\pubring.db`, `gnupg\common.conf` (`use-keyboxd`) | the public key inside a **keyboxd** keyring | encrypt, and to make the private key usable |
+| `gnupg\openpgp-revocs.d\24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26.rev` | revocation certificate | cancel the key if it leaks |
+| `backup-public-key.asc` (1,668 B) | the public key as a plain, portable file | re-import on any machine |
+| `secrets\gpg-passphrase.dpapi` (620 B) | the 44-character passphrase, DPAPI-encrypted | unlock the private key |
+
+**The private key exists only as a keyring file — never as an armoured export.** A search of the whole
+folder returns the public key, the revocation certificate and that single `.key` file; there is no
+`gpg --export-secret-keys` output anywhere. Copying the folder therefore recovers the key on a machine
+whose GnuPG can read a **keyboxd** keyring (this laptop can, and did). It is not the format that survives
+a different GnuPG major version, it cannot be hand-carried into a fresh keyring with one command, and it
+cannot be inspected at all.
+
+### Recovering the key and recovering the passphrase are two different jobs
+
+They are lost in different ways, they are proved in different ways, and a recovery that has only one of
+them opens nothing.
+
+| | Private key | Passphrase |
+| --- | --- | --- |
+| What it is | the only thing that can decrypt an archive | what unlocks the private key |
+| Only copy today | `…\Inventory-AI-Backup-Keys\gnupg\private-keys-v1.d\*.key` on this laptop's disk | `…\Inventory-AI-Backup-Keys\secrets\gpg-passphrase.dpapi` on this laptop's disk |
+| Survives a lost profile or a Windows reinstall? | **Yes** — it is a file, protected by the passphrase, not by Windows | **No** — the blob's decryption key goes with the profile |
+| Survives a dead disk or a stolen laptop? | only if the folder was copied elsewhere — **no such copy is recorded** | **No**, and a copy of the file does not help |
+| Proved to work where | this machine (2026-11-29) | this machine only (2026-11-29) |
+| Proved to work on another machine | **No** | **No** |
+
+What the 2026-11-29 rehearsal actually showed: a cold `GNUPGHOME` built *only* from that folder — the
+public key imported from `backup-public-key.asc`, the private key as the single `.key` file above —
+listed fingerprint `24BBDA0C…4E26`, decrypted the newest R2 archive, and restored **37 collections /
+47,155 documents** into a scratch database that was then dropped. The key half of the escrow works. The
+passphrase half only works here, because it was read from the DPAPI file.
+
+### The DPAPI limit, exactly
+
+- DPAPI encrypts the passphrase with a key derived from **this Windows account's** stored credentials on
+  **this machine**. The file is not a portable password container with a salt; it is machine- and
+  account-bound ciphertext.
+- So the problem is not "install the right program on the new machine". Copying `gpg-passphrase.dpapi` to
+  another computer, or to a second account on this one, produces bytes that nothing can decrypt — the
+  master key is not in the file.
+- Losing the profile — reinstall, a new Windows account, a wiped disk — destroys the decryption key even
+  if the file itself survives on a USB stick. **A copy of the file is not a copy of the passphrase.**
+- The junction makes this easy to miss: copying "the key folder" copies an unreadable blob next to the key
+  it unlocks. That looks like a complete escrow and is not one.
+- **Consequence:** the private key is recoverable today; the passphrase is not. Until the passphrase
+  exists somewhere that is not this laptop, every archive is one failure away from unreadable, and a
+  separate machine **cannot** be used for a restore no matter how carefully the key is copied.
+
+### What the owner must do — once, and keep the two halves apart
+
+1. **Passphrase → password manager, now.** 44 characters, typed by hand into the manager. Add a second
+   offline copy (sealed envelope, or a second manager) if the archives matter more than the effort. This
+   is the single most important item on this page; nothing in the repository can substitute for it.
+2. **Private key → an armoured export on offline media**, so recovery does not depend on GnuPG's keyring
+   layout:
+
+   ```bash
+   gpg --armor --export-secret-keys 24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26 > /path/to/usb/inventory-ai-backup-privkey.asc
+   ```
+
+   It stays protected by the same passphrase. Keep it on the USB stick — never in OneDrive, Drive, email,
+   a chat or this repository. Confirm it is non-empty and begins with
+   `-----BEGIN PGP PRIVATE KEY BLOCK-----`; never open it in an editor or paste it anywhere.
+3. **Keep the public key and the revocation certificate with it** (`backup-public-key.asc` and the `.rev`
+   file). Both are safe to store and safe to share.
+4. **Store the two halves separately.** Private key on the offline medium, passphrase in the password
+   manager. Held together, one theft reads every archive.
+5. **Do not rotate or regenerate this key to make recovery easier.** Existing archives are encrypted to
+   `24BBDA0C…4E26`, and only its private half opens them; a new key protects only future archives.
+
+### Proving an escrow copy works — six checks
+
+All six must pass, on a machine that is **not** this laptop. Steps 1–5 were run here on 2026-11-29 against
+the folder copy, and step 6 through a throwaway database that a local helper created and dropped — that is
+where the 37 collections / 47,155 documents count comes from. The passphrase came from the DPAPI file, so
+repeating all six with the password-manager copy elsewhere is what closes the gap.
+
+1. **Both halves import into an empty keyring.** `export GNUPGHOME=$(mktemp -d)`, then
+   `gpg --import backup-public-key.asc` and `gpg --import inventory-ai-backup-privkey.asc`. Require
+   `gpg --list-secret-keys --with-colons` to show fingerprint
+   `24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26` on a `sec` line — not `sec#`, which means the private half
+   did not arrive.
+2. **Fetch an archive from off this machine.** `rclone copyto r2:inventoryai-backups/backups/<name> .`
+   (or `gdrive2:InventoryAI-Backups/<name>`), with the `.sha256` sidecar.
+3. **The bytes are the recorded ones.** `sha256sum -c <name>.sha256` answers `OK`.
+4. **The passphrase from the password manager opens it.**
+   `gpg --batch --pinentry-mode loopback --passphrase-fd 0 --output backup.tar.gz --decrypt <name>` exits
+   0 with no `Bad passphrase`. On a machine with no terminal pinentry this is the only form that works — a
+   failure reading `No pinentry` means the command was wrong, not the passphrase.
+5. **It is a real dump.** `tar -tzf backup.tar.gz` lists `manifest.json` and at least one `.bson`.
+6. **It restores — or proves the dump is complete without writing.** The no-write proof is
+   `CONFIRM=restore-db npm run restore:db -- --from=<dir> --dry-run`: it verifies every file against the
+   archive's own manifest and reports the collection and document counts, writing nothing. A full restore
+   is the real proof, and the shipped command writes **only** to the disposable databases
+   (`inventoryai_test_db`, `inventoryai_dev_db`) — it refuses every other target by design, which is why a
+   scratch-name database needs a purpose-built helper rather than a flag. Accept: manifest verification
+   passes, the counts are plausible for the archive's date, and a restore into `inventoryai_test_db` on a
+   machine whose test data does not matter completes without a failed collection or index.
+
+Record the outcome — date, machine, fingerprint, archive name, pass/fail — in
+[`DEVELOPMENT_LOG.md`](../DEVELOPMENT_LOG.md). Five out of six is a failed rehearsal, not a partial pass.
 
 ---
 
