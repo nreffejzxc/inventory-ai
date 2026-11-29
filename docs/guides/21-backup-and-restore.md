@@ -17,6 +17,7 @@ The dated record of the work is in [`SECURITY_CHANGE_2026-11-27.md`](../SECURITY
 | Encryption | **Working** — GPG, one key pair, archive encrypted to the public key |
 | Automatic schedule | **Installed** — Windows task `InventoryAI Daily Encrypted Database Backup`, daily 03:00 `Asia/Manila` (§9) |
 | Off-machine copy | **Automatic** — the same run copies the archive and its sidecar to OneDrive and re-checks the SHA-256 there |
+| Offsite destinations (GitHub job) | **Google Drive and Cloudflare R2 — both live and proven.** Manual run `46242559543` uploaded the archive to both, re-downloaded it from each and matched its SHA-256, and recorded one `verified` row per destination; the newest R2 archive was then restored from the bucket into a scratch database (§9, "A second destination") |
 | Atlas's own backups | **Unavailable on this plan.** M0 has no snapshots and no point-in-time recovery |
 | Restore of production | **Not supported by the shipped tools.** `restore:db` refuses any production target by design |
 | Restore of a disposable database | **Working and drilled** — verified on 2026-11-23 with a 16-document synthetic database |
@@ -655,10 +656,11 @@ entries it collected, so "Drive verified, R2 failed" is visible per provider; it
 stays `unknown`, because a failed run has not verified an offsite copy. `/api/health/backup` reads
 only `offsite`, so it answers **503** for such a run.
 
-**Two limitations, stated rather than hidden.** The same-day guard (`--skip-if-today`) still asks only
-the **primary** remote, so a run skipped because Drive already has today's archive does not check
-whether R2 does. And an R2-only run (`BACKUP_CLOUD_REMOTE_SECONDARY` set, `BACKUP_CLOUD_REMOTE` empty)
-has no same-day guard at all, because the pre-check requires the primary.
+**The same-day guard asks every destination.** `--skip-if-today` lists **all** configured remotes and
+skips only when each of them already holds that day's archive; if one is missing it, the run proceeds
+and uploads rather than exiting 0, so a single-provider day cannot pass unnoticed. A destination that
+cannot be listed at all fails the run before the dump — an unreadable remote is never read as an empty
+folder. The guard applies to a secondary-only configuration as well.
 
 **Cost.** R2's free allowance (10 GB-month, 1 M Class A and 10 M Class B operations, free egress) is
 roughly 200× this project's usage — about 0.047 GB-month and ~124 Class A / ~31 Class B operations a
@@ -678,8 +680,16 @@ aborts incomplete multipart uploads after 7 days.
 > Separately, the genuine encrypted archive from the 2026-11-29 scheduled task (2.1 MiB) was copied to
 > `r2:inventoryai-backups/backups` through this same code path, re-downloaded by the runner and then
 > again by an independent `rclone` call, both hashes matching its sidecar: it is the first real R2
-> recovery point. Still unproven: a GitHub Actions run through the new workflow step, which needs this
-> workflow change committed first.
+> recovery point. GitHub Actions then did the same with both destinations in one run: manual run
+> `46242559543` on 2026-11-29 uploaded the encrypted archive to Drive **and** R2, re-downloaded it from
+> each and matched its sidecar, recorded `verified` for the `gdrive` and `r2` destinations with the
+> aggregate `offsite: 'verified'`, and `GET /api/health/backup` answered 200 with `state: fresh`.
+> Finally the recovery path itself was proved from the R2 copy: the newest archive was downloaded
+> straight from `r2:inventoryai-backups/backups`, its checksum matched, it was decrypted and restored
+> into a scratch database — 37 collections, 47,155 documents, every recorded index rebuilt — and the
+> scratch database was dropped. Still unproven: retrieving the **passphrase** on a different machine,
+> because `secrets\gpg-passphrase.dpapi` opens only on this Windows account; a new machine depends on
+> the password-manager copy in §4 of the key-recovery guide, which has not been exercised.
 
 The GPG **private** key and its passphrase are not in Actions, in Drive, or in any secret: the job
 holds only the public key, so it can encrypt but never decrypt. A decryption still happens on this

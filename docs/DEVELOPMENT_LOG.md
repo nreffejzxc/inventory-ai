@@ -40,9 +40,16 @@ at the end of every development session, newest entry first.
 
 ## Current position
 
-**Updated:** 2026-11-26
+**Updated:** 2026-11-29
 **Goal:** finish and harden Inventory AI **V1** through production testing. No Play Store or App
 Store release is being prepared.
+
+**Backup system (2026-11-29).** `backup-daily.yml` uploads to Google Drive **and** Cloudflare R2 and
+requires both to verify; manual run `46242559543` proved it end to end, and the newest R2 archive has
+been restored into a scratch database. `--skip-if-today` now asks every destination. **Open gap:** the
+passphrase still exists only as a DPAPI-protected file on this laptop, and the private key has no
+escrow copy — losing this machine makes every existing archive unreadable unless the password-manager
+copy of the passphrase exists.
 
 **Where the code is (2026-11-26).** Branch `fix/overview-stock-filters` at `d495c1d`; that branch is
 **PR #364** (`feat(products): align Overview filters and add resumable CSV import`), open, mergeable,
@@ -110,6 +117,64 @@ Known limits, checked before spending one of them:
   space that a backup or an index change would explain.
 - **Brevo** — used for verification codes, reset codes and invitations. Do not send test mail in
   bulk; a delivery failure is not a code regression until the provider log says so.
+
+---
+
+## 2026-11-29 — Cloudflare R2 as a second offsite destination, and the recovery path proved from it
+
+**Scope.** Four owner-requested tasks: make the same-day guard ask every destination, prove a restore
+from the R2 copy, deliver the R2 documentation and this record, and rehearse key recovery outside the
+laptop's own keyring. No product behaviour outside the backup path changed, and no production or test
+database was modified.
+
+**R2 is a second offsite destination (#392).** `backup-daily.mjs` accepts `--cloud-secondary`
+(`BACKUP_CLOUD_REMOTE_SECONDARY`) and attempts every configured remote; `syncDestinations` keeps
+`offsite: 'verified'` for a run where all of them were re-downloaded and matched, and any failure fails
+the run before the local copy or any retention pass. `backup_runs` carries `destinations[]` beside the
+aggregate. The workflow exports the real `RCLONE_CONFIG_R2_*` names only when all three R2 secrets
+exist, and sets `RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true` because a bucket-scoped token is refused
+rclone's pre-upload probe (it then tries `CreateBucket`, which the same token is refused).
+
+**Verified in GitHub Actions, not just locally.** Manual run **`46242559543`** on `main` recorded
+`trigger: MANUAL`, `outcome: SUCCESS`, `offsite: 'verified'`, `destinations: gdrive verified,
+r2 verified`, archive `inventoryai_prod_db-20261129T082613Z.tar.gz.gpg`, SHA-256 `46d65ca2…f5c9f3`.
+The log shows each destination re-downloaded and matching its sidecar; `GET /api/health/backup`
+answered **200** with `state: fresh`, and the independent `rclone lsf` on the bucket listed the same
+archive and sidecar.
+
+**The same-day guard now asks every destination.** `precheckSameDay` took one remote, so a dispatch
+skipped on Drive's evidence alone even when R2 had no archive for the day — a silent
+single-destination day with no error in any log, row or probe. It now accepts the configured list,
+records each destination's archive, and skips only when **all** of them hold that day's archive; a
+destination that cannot be listed still fails the run before the dump rather than reading as an empty
+folder. The guard also applies to a secondary-only configuration, which previously had none.
+
+**Recovery from the R2 copy is proved.** The newest archive was fetched directly from
+`r2:inventoryai-backups/backups`, its `.sha256` sidecar matched, and `drill:restore` decrypted it,
+restored **37 collections / 47,155 documents** into a scratch database, compared **37 collections /
+47,031 documents** and every recorded index (TTL collections are excluded from the comparison because
+MongoDB expires them on its own schedule), then dropped the scratch database. The plaintext staging
+directory was removed.
+
+**Key recovery outside the laptop keyring.** A cold GPG home was created in a temporary directory and
+populated only from `Desktop\Inventory-AI-Backup-Keys\gnupg`; with no cached agent state it decrypted
+and restored the same archive (same 37/47,155 result). Copied key material was zeroed and deleted
+afterwards. **Still unproven:** obtaining the passphrase on a *different* machine —
+`secrets\gpg-passphrase.dpapi` is bound to this Windows account and machine, so §4 of the
+key-recovery guide depends on the password-manager copy, which was not available to test. No second
+machine, container engine or WSL distribution exists on this host.
+
+**What still does not hold.** An R2 archive has been read, decrypted and restored, but only on this
+machine, from the keys in this folder: losing the laptop still means losing the passphrase unless the
+password-manager copy exists. The private key still has no escrow copy.
+
+**Verification run.** `node --test server/test/BACKUP-CLOUD.test.mjs` — 28/28 pass, including five new
+cases (skip when all destinations have the day's archive; no skip when the second or the first is
+missing; single-destination behaviour unchanged; a destination that cannot be listed fails the run).
+`node scripts/check-docs.mjs` passes.
+
+**Resource use.** One GitHub Actions backup run (1m 12s), one Render deploy from the #392 merge, two
+R2 restore drills on the free tier, and no EAS build or OTA publication.
 
 ---
 

@@ -350,6 +350,164 @@ describe('same-day pre-check failure handling', () => {
   });
 });
 
+// THE SAME-DAY GUARD ACROSS DESTINATIONS.
+//
+// Skipping a delivery is only safe when EVERY configured destination already holds the
+// day's archive. Drive holding it says nothing about R2, and the failure this pins is
+// silent: a second dispatch that skips because Drive is current leaves the second
+// provider a day behind with no error in the log, the run record or the health probe.
+describe('same-day pre-check across destinations', () => {
+  const DAY = '2026-11-27';
+  const TODAY = 'inventoryai_prod_db-20261127T024501Z.tar.gz.gpg';
+  const DRIVE = 'gdrive:InventoryAI-Backups';
+  const R2 = 'r2:inventoryai-backups/backups';
+
+  /** rclone stand-in that keeps each remote's objects in its own directory. */
+  function multiRemote(dirs) {
+    return async (args) => {
+      const [command] = args;
+      const target = args.at(-1);
+      const remote = Object.keys(dirs).find((name) => target === name || target.startsWith(`${name}/`));
+      if (!remote) throw new Error(`unexpected rclone target: ${target}`);
+      const directory =
+        target === remote ? dirs[remote] : path.join(dirs[remote], target.slice(remote.length + 1));
+      if (command === 'mkdir') {
+        await mkdir(directory, { recursive: true });
+        return { stdout: '', stderr: '' };
+      }
+      if (command === 'lsf') {
+        const entries = existsSync(directory) ? await readdir(directory, { withFileTypes: true }) : [];
+        return {
+          stdout: entries
+            .filter((entry) => entry.isFile())
+            .map((entry) => entry.name)
+            .sort()
+            .join('\n'),
+          stderr: '',
+        };
+      }
+      throw new Error(`unexpected rclone subcommand: ${command}`);
+    };
+  }
+
+  async function twoRemotes() {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'inventory-ai-precheck-'));
+    const driveDir = path.join(root, 'drive');
+    const r2Dir = path.join(root, 'r2');
+    await mkdir(driveDir, { recursive: true });
+    await mkdir(r2Dir, { recursive: true });
+    return { driveDir, r2Dir, run: multiRemote({ [DRIVE]: driveDir, [R2]: r2Dir }) };
+  }
+
+  it('skips when every destination already holds the day\'s archive', async () => {
+    const { driveDir, r2Dir, run } = await twoRemotes();
+    await writeFile(path.join(driveDir, TODAY), 'x');
+    await writeFile(path.join(r2Dir, TODAY), 'x');
+    let opened = 0;
+
+    const result = await precheckSameDay({
+      run,
+      remotes: [DRIVE, R2],
+      dayKey: DAY,
+      beginRun: async () => {
+        opened += 1;
+      },
+    });
+
+    assert.equal(result.skip, true);
+    assert.equal(result.archive, TODAY);
+    assert.deepEqual(result.missing, []);
+    assert.deepEqual(
+      result.destinations.map((entry) => [entry.remote, entry.archive]),
+      [
+        [DRIVE, TODAY],
+        [R2, TODAY],
+      ],
+    );
+    assert.equal(opened, 0);
+  });
+
+  it('does not skip when the second destination is missing the day\'s archive', async () => {
+    const { driveDir, run } = await twoRemotes();
+    // Drive is current; R2 never received it. This is the exact case the guard used to
+    // wave through, because it only ever asked Drive.
+    await writeFile(path.join(driveDir, TODAY), 'x');
+    let opened = 0;
+
+    const result = await precheckSameDay({
+      run,
+      remotes: [DRIVE, R2],
+      dayKey: DAY,
+      beginRun: async () => {
+        opened += 1;
+      },
+    });
+
+    assert.equal(result.skip, false);
+    assert.equal(result.archive, null);
+    assert.deepEqual(result.missing, [R2]);
+    assert.equal(result.destinations[0].archive, TODAY);
+    assert.equal(result.destinations[1].archive, null);
+    // A skip is a run that never happens: no dump, no upload, no row, no alert.
+    assert.equal(opened, 0);
+  });
+
+  it('does not skip when only the second destination holds the day\'s archive', async () => {
+    const { r2Dir, run } = await twoRemotes();
+    await writeFile(path.join(r2Dir, TODAY), 'x');
+
+    const result = await precheckSameDay({ run, remotes: [DRIVE, R2], dayKey: DAY });
+
+    assert.equal(result.skip, false);
+    assert.deepEqual(result.missing, [DRIVE]);
+  });
+
+  it('keeps the single-destination behaviour when one remote is configured', async () => {
+    const { driveDir, run } = await twoRemotes();
+    await writeFile(path.join(driveDir, TODAY), 'x');
+
+    const present = await precheckSameDay({ run, remotes: [DRIVE], dayKey: DAY });
+    assert.equal(present.skip, true);
+    assert.deepEqual(present.destinations, [{ remote: DRIVE, archive: TODAY }]);
+
+    const absent = await precheckSameDay({ run, remotes: [DRIVE], dayKey: '2026-11-26' });
+    assert.equal(absent.skip, false);
+  });
+
+  it('fails the run when a destination cannot be listed, even if another is current', async () => {
+    const { driveDir, run: driveRun } = await twoRemotes();
+    await writeFile(path.join(driveDir, TODAY), 'x');
+    let opened = 0;
+    // R2 answers with a rejected credential instead of an empty folder: "cannot tell"
+    // must never be read as "nothing there", or the guard would skip a backup it cannot
+    // prove exists.
+    const run = async (args) => {
+      if (String(args.at(-1)).startsWith('r2:')) {
+        throw new Error('rclone mkdir failed with exit 1: 401 Unauthorized');
+      }
+      return driveRun(args);
+    };
+
+    await assert.rejects(
+      () =>
+        precheckSameDay({
+          run,
+          remotes: [DRIVE, R2],
+          dayKey: DAY,
+          beginRun: async () => {
+            opened += 1;
+          },
+        }),
+      (error) =>
+        error instanceof BackupSafetyError &&
+        /could not list r2:inventoryai-backups\/backups/.test(error.message) &&
+        /401 Unauthorized/.test(error.message),
+    );
+    // The row exists before the throw so the caller can close it as FAILED and alert.
+    assert.equal(opened, 1);
+  });
+});
+
 // TWO DESTINATIONS: Google Drive AND Cloudflare R2.
 //
 // The rule that matters is not "both uploads ran". It is that a run can only be

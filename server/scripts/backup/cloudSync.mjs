@@ -188,27 +188,51 @@ export function hasArchiveForDay(archives, dayKey) {
 export async function precheckSameDay({
   run,
   remote,
+  remotes,
   dayKey = utcDayKey(),
   beginRun,
   log = () => {},
 }) {
-  let existing;
-  try {
-    const guarded = assertRemote(remote);
-    await run(['mkdir', guarded]);
-    existing = await listRemoteArchives(run, guarded);
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    // The record is opened before the throw so the caller's existing failure path
-    // (close as FAILED, then one alert) has a row to close.
-    if (beginRun) await beginRun();
-    throw new BackupSafetyError(
-      `the same-day pre-check could not list ${remote}, so no backup was attempted: ${reason}`,
-    );
+  // ONE REMOTE OR EVERY REMOTE. A run may only be skipped when today's archive is on
+  // ALL of the configured destinations: Drive holding it says nothing about R2, and a
+  // skip on Drive's evidence alone leaves the second provider a day behind with no error
+  // in any log or run row. `remote` is still accepted so a single-destination caller reads
+  // exactly as it did before this list existed.
+  const targets = (Array.isArray(remotes) && remotes.length > 0 ? remotes : [remote]).filter(Boolean);
+  if (targets.length === 0) {
+    throw new BackupSafetyError('the same-day pre-check was given no destination to check.');
   }
-  const today = existing.find((entry) => hasArchiveForDay([entry], dayKey));
-  if (today) log(`precheck : ${today.name} already exists for ${dayKey} on ${remote}`);
-  return { skip: Boolean(today), archive: today ? today.name : null, dayKey };
+
+  const checked = [];
+  for (const target of targets) {
+    let existing;
+    try {
+      const guarded = assertRemote(target);
+      await run(['mkdir', guarded]);
+      existing = await listRemoteArchives(run, guarded);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      // The record is opened before the throw so the caller's existing failure path
+      // (close as FAILED, then one alert) has a row to close.
+      if (beginRun) await beginRun();
+      throw new BackupSafetyError(
+        `the same-day pre-check could not list ${target}, so no backup was attempted: ${reason}`,
+      );
+    }
+    const today = existing.find((entry) => hasArchiveForDay([entry], dayKey));
+    checked.push({ remote: target, archive: today ? today.name : null });
+    if (today) log(`precheck : ${today.name} already exists for ${dayKey} on ${target}`);
+    else log(`precheck : no archive for ${dayKey} on ${target} — the backup will run`);
+  }
+
+  // EVERY destination must hold the day's archive. One that does not makes this a run,
+  // not a skip: a duplicate archive costs a few megabytes, while a silently
+  // single-destination day is exactly what the guard exists to prevent.
+  const missing = checked.filter((entry) => !entry.archive).map((entry) => entry.remote);
+  if (missing.length > 0) {
+    return { skip: false, archive: null, dayKey, destinations: checked, missing };
+  }
+  return { skip: true, archive: checked[0].archive, dayKey, destinations: checked, missing: [] };
 }
 
 /**
