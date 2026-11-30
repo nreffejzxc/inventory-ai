@@ -20,6 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { backupAlertMessage, deliverBackupAlert } from '../src/services/backupAlerts.service.ts';
+import { requestAlert } from '../scripts/backup/alerts.mjs';
 import express from 'express';
 import { createServer } from 'node:http';
 
@@ -41,7 +42,7 @@ const RUN = {
 };
 
 function deps(overrides = {}) {
-  const calls = { send: 0, claim: 0, finish: [], log: [] };
+  const calls = { send: 0, claim: 0, finish: [], log: [], undelivered: [] };
   const base = {
     recipient: () => 'ops@example.test',
     mailConfigured: () => true,
@@ -57,6 +58,10 @@ function deps(overrides = {}) {
       calls.finish.push(error);
     },
     loadRun: async () => RUN,
+    markUndelivered: async (runId, detail) => {
+      calls.undelivered.push({ runId, detail });
+      return true;
+    },
     log: (line) => calls.log.push(line),
   };
   return { value: { ...base, ...overrides }, calls };
@@ -115,20 +120,117 @@ it('swallows a mail outage and records it on the run', async () => {
   assert.match(calls.log.join('\n'), /delivery failed/);
 });
 
-it('does nothing when no recipient is configured, and says so', async () => {
+it('records a missing recipient on the run instead of staying silent', async () => {
   const { value, calls } = deps({ recipient: () => '' });
   const result = await deliverBackupAlert(RUN.runId, 'FAILED', value);
+
   assert.equal(result.reason, 'not-configured');
   assert.equal(calls.claim, 0);
   assert.equal(calls.send, 0);
-  assert.match(calls.log.join('\n'), /BACKUP_ALERT_EMAIL is not set/);
+  assert.deepEqual(calls.undelivered, [
+    { runId: RUN.runId, detail: 'BACKUP_ALERT_EMAIL is not set; no alert could be sent.' },
+  ]);
 });
 
-it('does nothing when the mail provider is not configured', async () => {
+it('records a missing mail provider on the run instead of staying silent', async () => {
   const { value, calls } = deps({ mailConfigured: () => false });
   const result = await deliverBackupAlert(RUN.runId, 'FAILED', value);
+
   assert.equal(result.reason, 'not-configured');
   assert.equal(calls.send, 0);
+  assert.match(calls.undelivered[0].detail, /mail provider is not configured/);
+});
+
+it('records a missing relay key on the run, before any request is made', async () => {
+  const saved = {
+    url: process.env.BACKUP_ALERT_API_URL,
+    key: process.env.BACKUP_ALERT_KEY,
+  };
+  process.env.BACKUP_ALERT_API_URL = 'https://host.example';
+  delete process.env.BACKUP_ALERT_KEY;
+  const marked = [];
+  let fetched = 0;
+  try {
+    const result = await requestAlert(RUN.runId, 'FAILED', {
+      fetchImpl: async () => {
+        fetched += 1;
+        throw new Error('the relay must not be called without a key');
+      },
+      markUndelivered: async (runId, detail) => {
+        marked.push({ runId, detail });
+        return true;
+      },
+    });
+
+    assert.equal(result.reason, 'not-configured');
+    assert.equal(fetched, 0);
+    assert.equal(marked.length, 1);
+    assert.match(marked[0].detail, /BACKUP_ALERT_KEY is not;/);
+  } finally {
+    if (saved.url === undefined) delete process.env.BACKUP_ALERT_API_URL;
+    else process.env.BACKUP_ALERT_API_URL = saved.url;
+    if (saved.key === undefined) delete process.env.BACKUP_ALERT_KEY;
+    else process.env.BACKUP_ALERT_KEY = saved.key;
+  }
+});
+
+it('records the host answering 503 — its key is unset, so nothing was attempted', async () => {
+  const saved = {
+    url: process.env.BACKUP_ALERT_API_URL,
+    key: process.env.BACKUP_ALERT_KEY,
+  };
+  process.env.BACKUP_ALERT_API_URL = 'https://host.example';
+  process.env.BACKUP_ALERT_KEY = 'relay-key';
+  const marked = [];
+  try {
+    const result = await requestAlert(RUN.runId, 'FAILED', {
+      fetchImpl: async () => ({
+        ok: false,
+        status: 503,
+        json: async () => ({ error: 'BACKUP_ALERT_KEY is not configured; no alert can be delivered' }),
+      }),
+      markUndelivered: async (runId, detail) => {
+        marked.push({ runId, detail });
+        return true;
+      },
+    });
+
+    assert.equal(result.reason, 'delivery-failed');
+    assert.equal(marked.length, 1);
+    assert.match(marked[0].detail, /BACKUP_ALERT_KEY is not configured/);
+  } finally {
+    if (saved.url === undefined) delete process.env.BACKUP_ALERT_API_URL;
+    else process.env.BACKUP_ALERT_API_URL = saved.url;
+    if (saved.key === undefined) delete process.env.BACKUP_ALERT_KEY;
+    else process.env.BACKUP_ALERT_KEY = saved.key;
+  }
+});
+
+it('records nothing when the relay delivered the alert', async () => {
+  const saved = {
+    url: process.env.BACKUP_ALERT_API_URL,
+    key: process.env.BACKUP_ALERT_KEY,
+  };
+  process.env.BACKUP_ALERT_API_URL = 'https://host.example';
+  process.env.BACKUP_ALERT_KEY = 'relay-key';
+  const marked = [];
+  try {
+    const result = await requestAlert(RUN.runId, 'FAILED', {
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ sent: true, reason: 'sent' }) }),
+      markUndelivered: async (runId, detail) => {
+        marked.push({ runId, detail });
+        return true;
+      },
+    });
+
+    assert.equal(result.sent, true);
+    assert.deepEqual(marked, []);
+  } finally {
+    if (saved.url === undefined) delete process.env.BACKUP_ALERT_API_URL;
+    else process.env.BACKUP_ALERT_API_URL = saved.url;
+    if (saved.key === undefined) delete process.env.BACKUP_ALERT_KEY;
+    else process.env.BACKUP_ALERT_KEY = saved.key;
+  }
 });
 
 it('refuses to describe a run that does not exist', async () => {
