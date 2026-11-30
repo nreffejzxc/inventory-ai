@@ -23,6 +23,10 @@ on:
         description: Health endpoint to probe
         required: false
         default: https://ai-inventory-l1mi.onrender.com/api/health
+      backup_url:
+        description: Backup status endpoint to probe for scheduled-attestation
+        required: false
+        default: https://ai-inventory-l1mi.onrender.com/api/health/backup
 
 permissions:
   contents: read
@@ -59,6 +63,86 @@ jobs:
             --timeout-ms=20000 \
             > "$RUNNER_TEMP/production-health.json"
           cat "$RUNNER_TEMP/production-health.json" >> "$GITHUB_STEP_SUMMARY"
+
+      # The scheduled-backup question is asked SEPARATELY from health, because a healthy
+      # service says nothing about whether the schedule still fires and proves anything. The
+      # monitor reads only `scheduledAttested` (and the time of the newest scheduled run);
+      # a recent manual backup keeps `fresh: true` and is deliberately ignored. Its exit
+      # codes are kept apart: 1 is the alert this step acts on, 2 is "the status could not
+      # be read", which must not be reported as a schedule failure.
+      - name: Probe scheduled-backup attestation
+        id: attestation
+        continue-on-error: true
+        env:
+          BACKUP_URL: ${{ inputs.backup_url || 'https://ai-inventory-l1mi.onrender.com/api/health/backup' }}
+        shell: bash
+        run: |
+          set +e
+          node server/scripts/monitor-backup-attestation.mjs \
+            --url="$BACKUP_URL" \
+            --state="$RUNNER_TEMP/backup-attestation-state.json" \
+            --json > "$RUNNER_TEMP/backup-attestation.json"
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/backup-attestation.json" >> "$GITHUB_STEP_SUMMARY"
+          # `code 0` covers BOTH "attested" and "false but still inside the 24 h window".
+          # Only the first is a recovery, so the alert is closed on the field itself.
+          attested=$(node -e "const j=require(process.argv[1]); process.stdout.write(j.scheduledAttested===true?'true':'false')" "$RUNNER_TEMP/backup-attestation.json" 2>/dev/null || echo false)
+          echo "attested=$attested" >> "$GITHUB_OUTPUT"
+          if [ "$code" = "2" ]; then
+            echo "::warning::The backup status endpoint could not be read; nothing was checked."
+            exit 0
+          fi
+          exit "$code"
+
+      - name: Open or keep the backup attestation alert
+        if: steps.attestation.outputs.code == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          number=$(gh issue list --state open --limit 100 \
+            --json number,title \
+            --jq '.[] | select(.title | startswith("[backup-attestation]")) | .number' | head -n 1)
+          if [ -z "$number" ]; then
+            {
+              echo "The scheduled backup has not been attested for longer than the 24-hour threshold."
+              echo
+              echo "- \`scheduledAttested\` is false on \`/api/health/backup\`."
+              echo "- A recent manual backup keeps \`fresh: true\` and does NOT answer this question."
+              echo "- Check that the \`backup-daily\` schedule is still firing and that the run records provenance."
+              echo "- Run: $RUN_URL"
+              echo
+              echo '```json'
+              cat "$RUNNER_TEMP/backup-attestation.json"
+              echo '```'
+            } > "$RUNNER_TEMP/backup-attestation-alert.md"
+            gh issue create \
+              --title "[backup-attestation] The scheduled backup is no longer attested" \
+              --body-file "$RUNNER_TEMP/backup-attestation-alert.md"
+          else
+            echo "Backup attestation alert #$number is already open; no duplicate issue created."
+          fi
+
+      - name: Close the backup attestation alert after recovery
+        if: steps.attestation.outputs.attested == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          number=$(gh issue list --state open --limit 100 \
+            --json number,title \
+            --jq '.[] | select(.title | startswith("[backup-attestation]")) | .number' | head -n 1)
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "Recovery confirmed: the newest scheduled backup is attested again. Run: $RUN_URL"
+            gh issue close "$number"
+          else
+            echo "The scheduled backup is attested; no open alert to close."
+          fi
 
       - name: Open or keep the production health alert
         if: steps.probe.outcome == 'failure'

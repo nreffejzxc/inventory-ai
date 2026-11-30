@@ -25,8 +25,13 @@
 import { listBackupRunRecords, type BackupRunRecord } from './backupRuns.service.ts';
 import { attestScheduledRun } from './backupProvenance.service.ts';
 
-/** One missed daily run plus slack: the schedule is daily, the alarm is not. */
-export const DEFAULT_BACKUP_MAX_AGE_HOURS = 30;
+/**
+ * One day, because that is the rate this pipeline has actually kept. The schedule promises a
+ * run every six hours, but this account measures 9.5-12 h of scheduler lateness and gaps of up
+ * to 27.9 h between verified archives, so a shorter alarm would fire on a cadence nobody has
+ * ever observed. A pipeline that stops altogether still alarms within a day plus slack.
+ */
+export const DEFAULT_BACKUP_MAX_AGE_HOURS = 24;
 
 export type BackupFreshnessView = {
   state: 'fresh' | 'stale' | 'missing' | 'unreadable';
@@ -34,6 +39,15 @@ export type BackupFreshnessView = {
   lastVerifiedAt: string | null;
   ageHours: number | null;
   maxAgeHours: number;
+  /**
+   * Verified archives finished in the 24 h before `now`.
+   *
+   * `fresh` answers only "is the NEWEST archive restorable", which one delivery satisfies
+   * even if the other three that day never ran. This is the count that makes a silent
+   * shortfall visible: the attestation monitor alerts when it falls below three, because
+   * the schedule promises four.
+   */
+  verifiedLast24h: number;
   archive: string | null;
   sha256: string | null;
   lastOutcome: string | null;
@@ -73,6 +87,25 @@ function isVerified(record: BackupRunRecord): boolean {
   );
 }
 
+/** The window the published archive count covers, in hours. */
+const ARCHIVE_VOLUME_WINDOW_HOURS = 24;
+
+/**
+ * How many verified archives finished inside the window ending at `now`.
+ *
+ * The same `isVerified` predicate as `fresh`, so the count cannot be satisfied by rows the
+ * freshness verdict would reject. A finish after `now` is clock skew, not a delivery in
+ * the window, and an unparsable finish is never counted.
+ */
+function countVerifiedSince(runs: BackupRunRecord[], now: Date): number {
+  const cutoff = now.getTime() - ARCHIVE_VOLUME_WINDOW_HOURS * 3_600_000;
+  return runs.filter((record) => {
+    if (!isVerified(record)) return false;
+    const at = Date.parse(record.finishedAt as string);
+    return Number.isFinite(at) && at <= now.getTime() && at >= cutoff;
+  }).length;
+}
+
 export type ReadBackupFreshnessOptions = {
   maxAgeHours?: number;
   now?: Date;
@@ -89,6 +122,7 @@ export async function readBackupFreshness({
     lastVerifiedAt: null,
     ageHours: null,
     maxAgeHours: threshold,
+    verifiedLast24h: 0,
     archive: null,
     sha256: null,
     lastOutcome: null,
@@ -175,6 +209,7 @@ export async function readBackupFreshness({
     lastVerifiedAt: ageHours === null ? null : new Date(verifiedAt).toISOString(),
     ageHours: ageHours === null ? null : Math.round(ageHours * 10) / 10,
     maxAgeHours: threshold,
+    verifiedLast24h: countVerifiedSince(runs, now),
     archive: verified.archive,
     sha256: verified.sha256,
     ...outcome,

@@ -105,7 +105,7 @@ value. The response is `Cache-Control: no-store`.
   "fresh": true,
   "lastVerifiedAt": "2026-11-27T18:24:23.114Z",
   "ageHours": 0,
-  "maxAgeHours": 30,
+  "maxAgeHours": 24,
   "archive": "inventoryai_prod_db-20261127T182351Z.tar.gz.gpg",
   "sha256": "<64 lowercase hexadecimal characters>",
   "lastOutcome": "SUCCESS",
@@ -126,6 +126,7 @@ value. The response is `Cache-Control: no-store`.
 | `lastVerifiedAt` | `finishedAt` of the newest run that qualifies as a verified backup, `null` otherwise |
 | `ageHours` | Age of that run in hours to one decimal, `null` when it has no parsable time |
 | `maxAgeHours` | The threshold that was applied to this verdict |
+| `verifiedLast24h` | Verified archives finished in the 24 h before `now` — the archive **volume**, which one delivery satisfies even when the other three that day never ran. The attestation monitor alarms below **two**, the rate this pipeline has actually kept |
 | `archive`, `sha256` | The qualifying archive's file name and digest, `null` when none qualifies |
 | `lastOutcome`, `lastOutcomeAt` | The newest run of any kind, so a failing backup is visible even when an older archive is still fresh |
 | `detail` | One sentence naming why the verdict is not `fresh` |
@@ -141,10 +142,11 @@ history could not be read at all). Unlike the integrity probe, a `503` here is *
 `serverErrors`: a deployment with no recoverable backup is an operational failure, not a state
 report.
 
-**The threshold is 30 hours.** `BACKUP_MAX_AGE_HOURS` overrides it; the default
-(`DEFAULT_BACKUP_MAX_AGE_HOURS`) is one daily schedule plus slack, so one late or skipped run alarms
-and a runner that stops altogether alarms as soon as the newest verified archive ages out. A
-non-positive or non-numeric value falls back to `30` rather than disabling the check.
+**The threshold is 24 hours.** `BACKUP_MAX_AGE_HOURS` overrides it; the default
+(`DEFAULT_BACKUP_MAX_AGE_HOURS`) is one day, which is the rate this pipeline has actually kept —
+the schedule promises four runs a day but measures 9.5-12 h of lateness and gaps up to 27.9 h. A
+shorter alarm would fire on a cadence nobody has observed. A non-positive or non-numeric value
+falls back to `24` rather than disabling the check.
 
 **What counts as a backup.** Not a `SUCCESS` row on its own, and not an uploaded file on its own. A
 run qualifies only when it carries all of: `outcome: "SUCCESS"`, `offsite: "verified"`, a non-empty

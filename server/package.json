@@ -22,6 +22,7 @@
     "cleanup": "node scripts/cleanup.mjs",
     "cleanup:test-firebase": "node scripts/cleanup-test-firebase.mjs",
     "audit:indexes": "node scripts/audit-indexes.mjs",
+    "monitor:backup-attestation": "node scripts/monitor-backup-attestation.mjs",
     "migrate:required-indexes": "node scripts/ensure-required-indexes.mjs",
     "migrate:transfer-ledger-index": "node scripts/migrate-transfer-ledger-index.mjs",
     "audit:duplicates": "node scripts/audit-duplicate-ledger.mjs",

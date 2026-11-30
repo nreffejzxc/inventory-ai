@@ -249,6 +249,7 @@ export function createHealthHandlers({
           lastVerifiedAt: null,
           ageHours: null,
           maxAgeHours: null,
+          verifiedLast24h: 0,
           archive: null,
           sha256: null,
           lastOutcome: null,
