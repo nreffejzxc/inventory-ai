@@ -206,13 +206,13 @@ async function listGuardedRemotes({ run, targets, beginRun, label }) {
  * caller's failure path closes, and a test pins it being called once before the throw.
  */
 async function precheckDestinations({ run, remotes, label, covers, describe, beginRun, log }) {
-  // EVERY destination must be named: a caller that passes none is a bug in the caller, not
-  // an empty schedule, so it stops here instead of reporting "nothing to check" as a skip.
+  // EVERY destination must be NAMED — a caller that passes none is a bug in the caller, not
+  // an empty schedule — and every named one must QUALIFY, because a destination without the
+  // archive makes this a run, not a skip.
   const targets = (Array.isArray(remotes) ? remotes : []).filter(Boolean);
   if (targets.length === 0) {
     throw new BackupSafetyError(`the ${label} was given no destination to check.`);
   }
-  // EVERY destination must qualify: one that does not makes this a run, not a skip.
   const listed = await listGuardedRemotes({ run, targets, beginRun, label });
   const checked = listed.map(({ remote: target, archives }) => {
     const cover = archives.find(covers) ?? null;

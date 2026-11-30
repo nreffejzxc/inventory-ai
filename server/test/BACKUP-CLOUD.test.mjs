@@ -12,6 +12,7 @@
 // owner's OAuth token and is stated as unverified in the report rather than
 // implied by these tests.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -391,6 +392,87 @@ describe('same-day pre-check failure handling', () => {
       (error) => error instanceof BackupSafetyError && /502 Bad Gateway/.test(error.message),
     );
     assert.equal(opened, 1);
+  });
+});
+
+// THE CONFLICTING GUARDS.
+//
+// `--skip-if-today` and `--skip-if-recent` answer different questions, so an invocation that
+// passes both is a caller mistake, not a scheduling preference. The mistake used to be
+// checked AFTER the pre-check, which meant a run whose archive had landed inside the window
+// was answered with "skip" and exit 0: the contradiction was silently turned into success.
+describe('conflicting skip guards', () => {
+  const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const CONFLICT =
+    /pass either --skip-if-today or --skip-if-recent, not both: they answer different questions\./;
+
+  it('exits 1 with a run record, before any destination is listed', () => {
+    // A remote is configured on purpose: below the pre-check this invocation would be
+    // answered with a skip and exit 0 whenever a fresh archive is there, so this test fails
+    // if the guard ever moves back under it.
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.join(SERVER_ROOT, 'scripts', 'backup-daily.mjs'),
+        '--skip-if-today',
+        '--skip-if-recent=5',
+      ],
+      {
+        cwd: SERVER_ROOT,
+        env: {
+          ...process.env,
+          BACKUP_CLOUD_REMOTE: 'gdrive:InventoryAI-Backups',
+          // Never reach a database or a heartbeat endpoint from a test.
+          MONGODB_URI: '',
+          BACKUP_HEARTBEAT_URL: '',
+        },
+        encoding: 'utf8',
+        timeout: 120_000,
+      },
+    );
+
+    // The refusal and the run-record warnings are written to stderr; the skip and listing
+    // lines to stdout, so every assertion reads the two streams together.
+    const output = `${result.stdout}\n${result.stderr}`;
+    assert.equal(result.status, 1, output);
+    assert.match(output, CONFLICT);
+
+    // Nothing was asked of the destination. The pre-check announces itself before it either
+    // skips or proceeds (`precheck : …`), so its silence is the proof it was never reached —
+    // without it the contradiction is decided by what the remote happens to hold.
+    assert.doesNotMatch(output, /precheck\s*:/);
+    assert.doesNotMatch(output, /^\s*skip\s+:/m);
+    assert.doesNotMatch(output, /could not list|ENOENT/);
+
+    // The record exists to be closed as FAILED. Nothing is opened before the throw except
+    // the interrupted-runs sweep, which is why the proof is that a database attempt happens
+    // AFTER the refusal: the failure path had a run id to close, so `beginRunRecord` ran.
+    const afterThrow = output.slice(output.search(CONFLICT));
+    assert.match(afterThrow, /run history unavailable/);
+  });
+
+  it('the skip it used to lose to is real: a fresh archive inside the window skips', async () => {
+    const { run, remoteDir } = await workspace();
+    // 3.5 hours old, inside the 5-hour window the six-hourly workflow passes.
+    const fresh = 'inventoryai_prod_db-20261127T024501Z.tar.gz.gpg';
+    await writeFile(path.join(remoteDir, fresh), 'x');
+    let opened = 0;
+
+    const result = await precheckRecent({
+      run,
+      remotes: [REMOTE],
+      withinHours: 5,
+      now: new Date('2026-11-27T06:00:00Z'),
+      beginRun: async () => {
+        opened += 1;
+      },
+    });
+
+    assert.equal(result.skip, true);
+    assert.equal(result.archive, fresh);
+    // A skip opens no record and sends no alert, which is why the guard above has to be
+    // decided before this one is allowed to look at the remote.
+    assert.equal(opened, 0);
   });
 });
 

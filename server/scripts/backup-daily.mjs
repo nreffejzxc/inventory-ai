@@ -278,6 +278,22 @@ async function main() {
   // the first process that can notice it. Best-effort: never affects this run.
   await notifyInterruptedRuns();
 
+  // ONE QUESTION, NOT TWO. The two guards answer different questions — "has today been
+  // backed up?" and "has this interval been covered?" — and letting the interval guard
+  // silently win would make a caller that passed both behave unlike what it says. A caller
+  // that wants no pre-check passes neither.
+  //
+  // Checked BEFORE the pre-check on purpose: once the pre-check is allowed to run, a skip
+  // returns success and this error is never reached, so a contradictory invocation could be
+  // answered with "nothing to do". The record is opened first so the failure path still
+  // closes a FAILED row and sends its one alert.
+  if (skipIfToday && skipIfRecent > 0) {
+    await beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary });
+    throw new BackupSafetyError(
+      'pass either --skip-if-today or --skip-if-recent, not both: they answer different questions.',
+    );
+  }
+
   // SAME-DAY IDEMPOTENCY. GitHub can deliver both its schedule and a manual
   // dispatch on one day; the second must not create a second archive, a second
   // run row or a second email. The remote is asked because it is the only place
@@ -324,18 +340,6 @@ async function main() {
   // Opened before validation on purpose: a run that fails on a bad directory is
   // still an execution the console should be able to see.
   await beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary });
-
-  // ONE QUESTION, NOT TWO. The two guards answer different questions — "has today been
-  // backed up?" and "has this interval been covered?" — and letting the interval guard
-  // silently win would make a caller that passed both behave unlike what it says. A
-  // caller that wants no pre-check passes neither. Checked beside the other configuration
-  // failures, after the record is open, so this one is closed as FAILED and alerts like
-  // them instead of vanishing before a row exists.
-  if (skipIfToday && skipIfRecent > 0) {
-    throw new BackupSafetyError(
-      'pass either --skip-if-today or --skip-if-recent, not both: they answer different questions.',
-    );
-  }
 
   if (!outDir) {
     throw new BackupSafetyError('no archive directory. Pass --out=<dir> or set BACKUP_DIR.');
