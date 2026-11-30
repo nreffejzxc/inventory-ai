@@ -245,15 +245,6 @@ async function main() {
     argValue('--skip-if-recent') || process.env.BACKUP_SKIP_IF_RECENT_HOURS,
     '--skip-if-recent',
   );
-  // ONE QUESTION, NOT TWO. The two guards answer different questions — "has today been
-  // backed up?" and "has this interval been covered?" — and letting the interval guard
-  // silently win would make a caller that passed both behave unlike what it says. A
-  // caller that wants no pre-check passes neither.
-  if (skipIfToday && skipIfRecent > 0) {
-    throw new BackupSafetyError(
-      'pass either --skip-if-today or --skip-if-recent, not both: they answer different questions.',
-    );
-  }
   const localOnly = process.argv.slice(2).includes('--local-only');
   const recipient = argValue('--recipient') || process.env.BACKUP_GPG_RECIPIENT || '';
   const runId = argValue('--run-id') || randomUUID();
@@ -333,6 +324,18 @@ async function main() {
   // Opened before validation on purpose: a run that fails on a bad directory is
   // still an execution the console should be able to see.
   await beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary });
+
+  // ONE QUESTION, NOT TWO. The two guards answer different questions — "has today been
+  // backed up?" and "has this interval been covered?" — and letting the interval guard
+  // silently win would make a caller that passed both behave unlike what it says. A
+  // caller that wants no pre-check passes neither. Checked beside the other configuration
+  // failures, after the record is open, so this one is closed as FAILED and alerts like
+  // them instead of vanishing before a row exists.
+  if (skipIfToday && skipIfRecent > 0) {
+    throw new BackupSafetyError(
+      'pass either --skip-if-today or --skip-if-recent, not both: they answer different questions.',
+    );
+  }
 
   if (!outDir) {
     throw new BackupSafetyError('no archive directory. Pass --out=<dir> or set BACKUP_DIR.');

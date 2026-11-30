@@ -169,22 +169,6 @@ export function hasArchiveForDay(archives, dayKey) {
 }
 
 /**
- * The destinations a pre-check will ask, or a stop.
- *
- * `remote` is the legacy single-destination argument `precheckSameDay()` still accepts;
- * `precheckRecent()` has only the list. A caller that passes neither is a bug in the
- * caller, not an empty schedule, so it stops here instead of reporting "nothing to
- * check" as a skip.
- */
-function guardTargets({ remotes, remote, label }) {
-  const targets = (Array.isArray(remotes) && remotes.length > 0 ? remotes : [remote]).filter(Boolean);
-  if (targets.length === 0) {
-    throw new BackupSafetyError(`the ${label} was given no destination to check.`);
-  }
-  return targets;
-}
-
-/**
  * List every destination, or stop with one message that names the remote.
  *
  * THE RECORD IS OPENED BEFORE THE THROW. A listing happens before any archive exists,
@@ -221,7 +205,13 @@ async function listGuardedRemotes({ run, targets, beginRun, label }) {
  * exist once. A precheck that cannot run is a failed run: `beginRun` opens the row the
  * caller's failure path closes, and a test pins it being called once before the throw.
  */
-async function precheckDestinations({ run, targets, label, covers, describe, beginRun, log }) {
+async function precheckDestinations({ run, remotes, label, covers, describe, beginRun, log }) {
+  // EVERY destination must be named: a caller that passes none is a bug in the caller, not
+  // an empty schedule, so it stops here instead of reporting "nothing to check" as a skip.
+  const targets = (Array.isArray(remotes) ? remotes : []).filter(Boolean);
+  if (targets.length === 0) {
+    throw new BackupSafetyError(`the ${label} was given no destination to check.`);
+  }
   // EVERY destination must qualify: one that does not makes this a run, not a skip.
   const listed = await listGuardedRemotes({ run, targets, beginRun, label });
   const checked = listed.map(({ remote: target, archives }) => {
@@ -241,11 +231,10 @@ async function precheckDestinations({ run, targets, label, covers, describe, beg
  *
  * A THIN WRAPPER over `precheckDestinations`, kept because the day-based question is
  * still the one local runs and older scripts ask, and because its tests pin the result
- * shape (`dayKey`, and `remote` as a single-destination argument).
+ * shape (including `dayKey`).
  */
 export async function precheckSameDay({
   run,
-  remote,
   remotes,
   dayKey = utcDayKey(),
   beginRun,
@@ -253,11 +242,9 @@ export async function precheckSameDay({
 }) {
   // ONE REMOTE OR EVERY REMOTE: skip only when every destination holds the day's archive,
   // so one provider's evidence cannot stand in for another's absence.
-  const targets = guardTargets({ remotes, remote, label: 'same-day pre-check' });
-
   const result = await precheckDestinations({
     run,
-    targets,
+    remotes,
     label: 'same-day pre-check',
     beginRun,
     log,
@@ -285,7 +272,6 @@ export async function precheckRecent({
   beginRun,
   log = () => {},
 }) {
-  const targets = guardTargets({ remotes, label: 'recent-archive pre-check' });
   const hours = Number(withinHours);
   if (!Number.isFinite(hours) || hours <= 0) {
     throw new BackupSafetyError(
@@ -298,7 +284,7 @@ export async function precheckRecent({
 
   return precheckDestinations({
     run,
-    targets,
+    remotes,
     label: 'recent-archive pre-check',
     beginRun,
     log,

@@ -311,7 +311,7 @@ describe('same-day pre-check failure handling', () => {
 
     const result = await precheckSameDay({
       run,
-      remote: REMOTE,
+      remotes: [REMOTE],
       dayKey: DAY,
       beginRun: async () => {
         opened += 1;
@@ -330,7 +330,7 @@ describe('same-day pre-check failure handling', () => {
 
     const result = await precheckSameDay({
       run,
-      remote: REMOTE,
+      remotes: [REMOTE],
       dayKey: DAY,
       beginRun: async () => {
         opened += 1;
@@ -354,7 +354,7 @@ describe('same-day pre-check failure handling', () => {
       () =>
         precheckSameDay({
           run: runner,
-          remote: REMOTE,
+          remotes: [REMOTE],
           dayKey: DAY,
           beginRun: async () => {
             order.push('record');
@@ -382,7 +382,7 @@ describe('same-day pre-check failure handling', () => {
       () =>
         precheckSameDay({
           run: runner,
-          remote: REMOTE,
+          remotes: [REMOTE],
           dayKey: DAY,
           beginRun: async () => {
             opened += 1;
