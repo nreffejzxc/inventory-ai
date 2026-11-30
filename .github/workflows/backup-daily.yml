@@ -60,13 +60,6 @@ on:
         description: 'Run even if an archive newer than five hours already exists'
         type: boolean
         default: false
-      # TEMPORARY diagnostic: passes both guards so the refusal, the FAILED row and the
-      # one alert can be observed in the environment that owns the secrets. Removed again
-      # once the run has been read.
-      conflict_test:
-        description: 'TEMPORARY: pass both skip guards to prove the refusal end to end'
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -80,7 +73,7 @@ concurrency:
 
 jobs:
   backup:
-    if: github.ref == 'refs/heads/main' || inputs.conflict_test == true
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -129,48 +122,6 @@ jobs:
           # Prove the configured fingerprint is in this keyring before the run.
           gpg --batch --list-keys --with-colons "$BACKUP_GPG_RECIPIENT" > /dev/null
 
-      - name: Fingerprint the mail configuration
-        working-directory: server
-        shell: bash
-        env:
-          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
-          MAIL_PROVIDER: ${{ secrets.MAIL_PROVIDER }}
-          MAIL_FROM: ${{ secrets.MAIL_FROM }}
-        run: |
-          # Metadata only: the length and a SHA-256 prefix of the credential, never the
-          # value. Enough to tell "the runner holds the same key" from "it does not".
-          node -e '
-            const c = require("node:crypto");
-            const key = process.env.BREVO_API_KEY || "";
-            const from = process.env.MAIL_FROM || "";
-            const addr = /<([^>]+)>/.exec(from)?.[1]?.trim() || from.trim();
-            console.log(JSON.stringify({
-              keyLength: key.length,
-              keySha8: c.createHash("sha256").update(key).digest("hex").slice(0, 8),
-              provider: process.env.MAIL_PROVIDER ?? null,
-              fromHasDisplayName: /</.test(from),
-              fromDomain: addr.split("@")[1] ?? null,
-            }));
-            (async () => {
-              try {
-                const res = await fetch("https://api.brevo.com/v3/account", {
-                  headers: { "api-key": key, accept: "application/json" },
-                });
-                let body = null;
-                try {
-                  body = await res.json();
-                } catch {}
-                console.log(JSON.stringify({
-                  accountStatus: res.status,
-                  code: body?.code ?? null,
-                  message: body?.message ?? null,
-                }));
-              } catch (error) {
-                console.log(JSON.stringify({ accountStatus: "error", message: String(error.message).slice(0, 200) }));
-              }
-            })();
-          '
-
       - name: Run the encrypted backup and verify the offsite copy
         working-directory: server
         shell: bash
@@ -211,9 +162,6 @@ jobs:
           if [ "${{ inputs.force }}" != "true" ]; then
             args+=(--skip-if-recent=5)
           fi
-          if [ "${{ inputs.conflict_test }}" = "true" ]; then
-            args+=(--skip-if-today)
-          fi
           # CLOUDFLARE R2 — the only offsite destination.
           #
           # All three values are REQUIRED. A missing one fails here, before the dump,
@@ -240,16 +188,6 @@ jobs:
           export RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
           export RCLONE_CONFIG_R2_ENDPOINT="$R2_ENDPOINT"
           echo "r2      : offsite destination enabled at $BACKUP_CLOUD_REMOTE"
-          # TEMPORARY: a contradictory invocation must exit 1, not run a backup.
-          if [ "${{ inputs.conflict_test }}" = "true" ]; then
-            set +e
-            node scripts/backup-daily.mjs "${args[@]}"
-            code=$?
-            echo "conflict-test exit=$code"
-            test "$code" -eq 1 && exit 0
-            echo "::error::expected exit 1 from the conflicting guards, got $code"
-            exit 1
-          fi
           node scripts/backup-daily.mjs "${args[@]}"
 
       - name: Remove the plaintext staging directory
