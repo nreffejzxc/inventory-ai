@@ -9,8 +9,8 @@
  *
  * WHAT COUNTS AS A BACKUP. A SUCCESS row is not enough. The row must also carry
  * the archive name and its SHA-256 and record `offsite: 'verified'`, which the
- * runner sets only after re-downloading the archive from Google Drive and
- * matching the digest. A run that encrypted and uploaded but could not prove the
+ * runner sets only after re-downloading the archive from the configured offsite
+ * destination (Cloudflare R2, the only one since 2026-11-30) and matching the digest. A run that encrypted and uploaded but could not prove the
  * bytes therefore never satisfies the monitor.
  *
  * WHAT IT PUBLISHES. The verdict, when the newest verified archive was made, its
@@ -25,8 +25,22 @@
 import { listBackupRunRecords, type BackupRunRecord } from './backupRuns.service.ts';
 import { attestScheduledRun } from './backupProvenance.service.ts';
 
-/** One missed daily run plus slack: the schedule is daily, the alarm is not. */
-export const DEFAULT_BACKUP_MAX_AGE_HOURS = 30;
+/**
+ * THREE SIX-HOUR PERIODS, NOT "ONE MISSED DAILY RUN".
+ *
+ * The schedule runs every six hours (00:05, 06:05, 12:05, 18:05 UTC). GitHub delivers those
+ * cron triggers 9.5–12 h late but with a stable offset, so consecutive archives stay about
+ * six hours apart and a jittered gap can reach roughly nine. An 18-hour threshold therefore
+ * tolerates one dropped delivery — and the lateness — while a runner that stops altogether
+ * alarms after two consecutive misses, still inside a day.
+ *
+ * 30 was the value for a daily schedule (one missed run plus slack). At four runs a day it
+ * would tolerate four consecutive missed deliveries and keep answering 200 while no new
+ * backup had arrived for more than a day: exactly the "healthy while backups stopped"
+ * failure this probe exists to catch. The threshold is not lowered to 12 because that would
+ * page on the documented scheduler delay alone.
+ */
+export const DEFAULT_BACKUP_MAX_AGE_HOURS = 18;
 
 export type BackupFreshnessView = {
   state: 'fresh' | 'stale' | 'missing' | 'unreadable';

@@ -19,13 +19,17 @@
 // (the archive this run just created), and any name this module cannot parse —
 // an unrecognised file is not evidence that it is safe to delete.
 //
-// AN OPTIONAL AGE WINDOW IS A CEILING, NOT A FOURTH BUCKET. Counts bound how many
+// AN OPTIONAL AGE WINDOW REPLACES THE COUNT POLICY WHEN IT IS SET. Counts bound how many
 // copies each period keeps; they do not bound how OLD a copy may be, so a quiet month
-// keeps its monthly bucket indefinitely and a busy one keeps fourteen days. `maxAgeDays`
-// says "nothing older than this", and it wins over a bucket: an archive past the window
-// is removed even when the monthly rule named it. The three protections above still win
-// over the window. It is OFF unless the caller asks for it, so a caller that never
-// passes it keeps exactly the policy this module has always applied.
+// keeps its monthly bucket indefinitely while a busy day loses every copy but one.
+// `maxAgeDays` says "keep everything inside this window and delete the rest": every
+// archive the schedule produced in the last seven days is a recovery point in its own
+// right, which at four runs a day is the ~28 archives the owner asked for. It wins over
+// a bucket, and the three protections above still win over the window: the newest
+// archive, the name this run just created, and anything this module cannot parse are
+// never removed however old they look. It is OFF unless the caller asks for it, so a
+// caller that never passes it keeps exactly the count policy this module has always
+// applied.
 
 /** Defaults match SECURITY_CHANGE_2026-11-27.md §7. */
 export const RETENTION_DEFAULTS = Object.freeze({ daily: 14, weekly: 4, monthly: 3 });
@@ -166,8 +170,8 @@ export function planRetention(names, options = {}) {
 
   const keep = new Set([...Object.values(buckets).flat(), ...alwaysKept]);
 
-  // Applied after the buckets, so a window removes an archive a bucket had named: the
-  // ceiling is the point, and a protected name is the only thing that may exceed it.
+  // The cutoff is measured from the newest archive unless the caller supplied a clock, so
+  // a wrong wall clock cannot age a recovery point out on its own.
   const cutoff = reference === null ? null : reference.getTime() - maxAgeDays * 86_400_000;
   const expired =
     cutoff === null
@@ -175,7 +179,20 @@ export function planRetention(names, options = {}) {
       : parsed
           .filter((entry) => entry.at.getTime() < cutoff && !alwaysKept.has(entry.name))
           .map((entry) => entry.name);
-  for (const name of expired) keep.delete(name);
+
+  // THE WINDOW IS THE POLICY, NOT A CEILING OVER THE BUCKETS. When the caller asks for an
+  // age window, every archive inside it is a recovery point and the count buckets stop
+  // deciding anything: a 14-slot daily bucket would otherwise keep one archive of each of
+  // the first thirteen days even though those copies are past their useful age, and a
+  // busy day would keep only its newest copy inside the window. The three protections are
+  // re-added, so they outrank the window exactly as they outrank a bucket.
+  if (cutoff !== null) {
+    keep.clear();
+    for (const entry of parsed) {
+      if (entry.at.getTime() >= cutoff) keep.add(entry.name);
+    }
+    for (const name of alwaysKept) keep.add(name);
+  }
 
   const keepList = parsed.filter((entry) => keep.has(entry.name)).map((entry) => entry.name);
   const remove = parsed.filter((entry) => !keep.has(entry.name)).map((entry) => entry.name);

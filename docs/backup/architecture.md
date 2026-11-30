@@ -304,7 +304,7 @@ directory, and each verified remote.
 - `/api/health/backup` reads the newest 20 rows and reports `fresh` only when a
   `SUCCESS` row has `offsite: 'verified'`, a 64-hex `sha256`, an archive name and
   a parseable `finishedAt`, and that finish is within `BACKUP_MAX_AGE_HOURS`
-  (default 30).
+  (default 18).
 - `scheduledAttested` is a separate question: it is true only when the newest
   `SCHEDULED` claim carries GitHub provenance for this workflow file on
   `refs/heads/main`, a numeric run id, a 40-hex SHA and a Linux platform.
@@ -434,7 +434,7 @@ connection is opened.
 - rclone upload, read-back and digest verification.
 - Google Drive and Cloudflare R2 destinations.
 - Same-day guard across all configured destinations.
-- 14/4/3 retention in every destination.
+- 14/4/3 retention, or the 7-day age window when `--max-age-days` is set, in every destination.
 - `backup_runs` history, freshness endpoint, failure alerts, heartbeat.
 - `--verify`, `restore:db`, `drill:restore`.
 - Windows local archive task scripts (no offsite copy since 2026-11-30).

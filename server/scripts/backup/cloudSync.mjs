@@ -371,6 +371,11 @@ export async function pruneRemote(run, remote, { counts = {}, protect = [], log 
       // A sub-daily schedule needs this on the remote as much as on the local disk:
       // without it the intraday archives are pruned by the next run of the same day.
       recent: counts.recent ?? 0,
+      // The age window, when the caller configured one, is the retention policy on the
+      // remote too: everything inside it is kept and everything older is deleted, with the
+      // same three protections the pure planner applies. Passing it here rather than
+      // re-deriving the rule is what keeps the local and remote passes identical.
+      maxAgeDays: counts.maxAgeDays,
       protect,
     },
   );
@@ -400,9 +405,12 @@ export async function pruneRemote(run, remote, { counts = {}, protect = [], log 
     }
   }
   log(
-    `retain   : ${plan.keep.length} archive(s) kept on the remote (daily ${plan.buckets.daily.length}/${counts.daily ?? RETENTION_DEFAULTS.daily}, ` +
-      `weekly ${plan.buckets.weekly.length}/${counts.weekly ?? RETENTION_DEFAULTS.weekly}, ` +
-      `monthly ${plan.buckets.monthly.length}/${counts.monthly ?? RETENTION_DEFAULTS.monthly})`,
+    `retain   : ${plan.keep.length} archive(s) kept on the remote ` +
+      (counts.maxAgeDays
+        ? `(age window ${counts.maxAgeDays} day(s); ${plan.expired.length} expired)`
+        : `(daily ${plan.buckets.daily.length}/${counts.daily ?? RETENTION_DEFAULTS.daily}, ` +
+          `weekly ${plan.buckets.weekly.length}/${counts.weekly ?? RETENTION_DEFAULTS.weekly}, ` +
+          `monthly ${plan.buckets.monthly.length}/${counts.monthly ?? RETENTION_DEFAULTS.monthly})`),
   );
   return { removed, kept: plan.keep.length, deletions };
 }

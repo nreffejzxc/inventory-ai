@@ -351,11 +351,11 @@ describe('upload, read back, and retention on the remote', () => {
   });
 });
 
-// THE SEVEN-DAY CEILING, AND WHY A COUNT POLICY CANNOT EXPRESS IT. 14/4/3 bounds how many
-// copies each period keeps; it does not bound how OLD the oldest one may be, so a quiet
-// month keeps a monthly archive for as long as that month is the newest of its bucket.
-// The window is a separate rule: off unless asked for, measured from the newest archive
-// when no clock is supplied, and it wins over a bucket.
+// THE SEVEN-DAY WINDOW, AND WHY A COUNT POLICY CANNOT EXPRESS IT. 14/4/3 bounds how many
+// copies each period keeps; it does not bound how OLD the newest copy may be, so a quiet
+// month keeps a monthly archive indefinitely while a busy day keeps only one of its four.
+// The window is the policy: off unless asked for, measured from the newest archive when no
+// clock is supplied, and it wins over a bucket.
 describe('seven-day age window', () => {
   // Four six-hourly runs per UTC day for seven days: the 28 archives the audit asked about.
   const days = ['20261124', '20261125', '20261126', '20261127', '20261128', '20261129', '20261130'];
@@ -368,27 +368,61 @@ describe('seven-day age window', () => {
 
   it('keeps all 28 archives of the last seven days', () => {
     assert.equal(twentyEight.length, 28);
-    // `recent` names every one of the 28 as a recovery point in its own right, so the age
-    // rule is the only thing that could take one away.
-    const plan = planRetention(twentyEight, { ...roomy, recent: 28, maxAgeDays: 7 });
+    // The window alone keeps them: four runs a day inside seven days is the retained set the
+    // owner asked for, so no count has to name the archives individually.
+    const plan = planRetention(twentyEight, { ...roomy, maxAgeDays: 7 });
     assert.deepEqual(plan.expired, []);
     assert.deepEqual(plan.remove, []);
     assert.equal(plan.keep.length, 28);
   });
 
+  it('prunes the remote by age, keeping the window and deleting only what expired', async () => {
+    const { run, remoteDir } = await workspace();
+    await mkdir(remoteDir, { recursive: true });
+    // One more day to the left of the window: its four archives are the only ones a
+    // seven-day window may delete.
+    const outside = ['20261123'].flatMap((day) =>
+      hours.map((hour) => `inventoryai_prod_db-${day}T${hour}Z.tar.gz.gpg`),
+    );
+    for (const name of [...outside, ...twentyEight]) {
+      await writeFile(path.join(remoteDir, name), name);
+      await writeFile(path.join(remoteDir, `${name}.sha256`), `${'a'.repeat(64)}  ${name}
+`);
+    }
+
+    const result = await pruneRemote(run, REMOTE, { counts: { maxAgeDays: 7 } });
+
+    // The window is inclusive at its boundary: 11-23T18:05 is exactly seven days older than the
+    // newest archive, so it stays. The three earlier copies of that day are the only ones that
+    // go — the window, not a count, and each removal recorded in the deletion audit.
+    const expired = outside.slice(0, 3);
+    assert.equal(result.kept, 29);
+    assert.deepEqual([...result.removed].sort(), [...expired].sort());
+    for (const name of expired) {
+      assert.equal(existsSync(path.join(remoteDir, name)), false);
+      assert.equal(existsSync(path.join(remoteDir, `${name}.sha256`)), false);
+      assert.deepEqual(
+        result.deletions.find((entry) => entry.name === name),
+        { name, status: 'deleted', detail: null },
+      );
+    }
+    const remaining = await readdir(remoteDir);
+    for (const name of twentyEight) assert.ok(remaining.includes(name), `${name} must survive`);
+  });
+
   it('identifies the archive that falls outside the window', () => {
     // 7 days 6 hours before the newest archive, so the 7-day window excludes it.
     const older = 'inventoryai_prod_db-20261123T120501Z.tar.gz.gpg';
-    const plan = planRetention([older, ...twentyEight], { ...roomy, recent: 28, maxAgeDays: 7 });
+    const plan = planRetention([older, ...twentyEight], { ...roomy, maxAgeDays: 7 });
     assert.deepEqual(plan.expired, [older]);
     assert.deepEqual(plan.remove, [older]);
     assert.equal(plan.keep.length, 28);
   });
 
-  it('is a ceiling over the buckets, not a fourth bucket', () => {
+  it('wins over the buckets, so an old bucket name is not retained', () => {
     // The daily bucket still names it, and the window removes it anyway.
     const first = 'inventoryai_prod_db-20261101T000501Z.tar.gz.gpg';
-    const plan = planRetention([first, ...twentyEight], { ...roomy, recent: 28, maxAgeDays: 7 });
+    const plan = planRetention([first, ...twentyEight], { ...roomy, maxAgeDays: 7 });
     assert.ok(plan.buckets.daily.includes(first), 'the count policy still names it');
     assert.deepEqual(plan.expired, [first]);
     assert.equal(plan.keep.includes(first), false);
@@ -406,7 +440,6 @@ describe('seven-day age window', () => {
     const older = 'inventoryai_prod_db-20261101T000501Z.tar.gz.gpg';
     const protectedPlan = planRetention([older, ...twentyEight], {
       ...roomy,
-      recent: 28,
       maxAgeDays: 7,
       protect: [older],
     });
@@ -416,7 +449,6 @@ describe('seven-day age window', () => {
     // A name this module cannot parse is never evidence that it is safe to delete.
     const unknownPlan = planRetention(['notes.txt', ...twentyEight], {
       ...roomy,
-      recent: 28,
       maxAgeDays: 7,
     });
     assert.deepEqual(unknownPlan.unknown, ['notes.txt']);
@@ -439,11 +471,11 @@ describe('seven-day age window', () => {
     });
     // Everything older than 2026-11-26T18:05:01Z goes: three days, the last only part-way.
     assert.equal(plan.expired.length, 11);
-    // The daily bucket named the newest archive of each of the seven days; the window takes
-    // back the two of those that are already older than it, leaving five kept.
-    assert.equal(plan.keep.length, 5);
-    assert.equal(plan.remove.length, 23);
-    // The window is the ceiling: nothing it expired is kept by any bucket.
+    // All seventeen archives still inside the window are kept, not one per day: the eight of
+    // 11-29 and 11-30 plus the nine of 11-27 and 11-28 that have not aged out yet.
+    assert.equal(plan.keep.length, 17);
+    assert.equal(plan.remove.length, 11);
+    // Nothing the window expired is kept.
     for (const name of plan.expired) assert.equal(plan.keep.includes(name), false);
   });
 
@@ -1217,12 +1249,12 @@ describe('freshness verdict', () => {
   it('turns stale past the threshold, and fails closed when unreadable or empty', async () => {
     const stale = await readBackupFreshness({
       now: new Date('2026-11-29T02:45:00.000Z'),
-      maxAgeHours: 30,
+      maxAgeHours: 18,
       listRuns: async () => [verifiedRun()],
     });
     assert.equal(stale.state, 'stale');
     assert.equal(stale.fresh, false);
-    assert.ok(stale.ageHours > 30);
+    assert.ok(stale.ageHours > 18);
 
     const none = await readBackupFreshness({ now: new Date(), listRuns: async () => [] });
     assert.equal(none.state, 'missing');
@@ -1391,7 +1423,7 @@ describe('GET /api/health/backup', () => {
         assert.equal(body.fresh, true);
         assert.equal(body.archive, 'inventoryai_prod_db-20261127T024501Z.tar.gz.gpg');
         assert.equal(body.sha256, 'c'.repeat(64));
-        assert.equal(body.maxAgeHours, 30);
+        assert.equal(body.maxAgeHours, 18);
         assert.ok(body.ageHours > 0);
         // Nothing failed to be reported for this run, so the field is present and empty.
         assert.equal(body.lastAlertError, null);
@@ -1477,7 +1509,7 @@ describe('GET /api/health/backup', () => {
       () =>
         readBackupFreshness({
           now: new Date('2026-11-30T02:45:00.000Z'),
-          maxAgeHours: 30,
+          maxAgeHours: 18,
           listRuns: async () => [verifiedRun()],
         }),
       (res, body) => {

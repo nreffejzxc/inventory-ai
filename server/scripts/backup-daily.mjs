@@ -13,10 +13,12 @@
 //      reads the archive back from the remote before claiming `verified`), and
 //      optionally onto a SECOND cloud remote (`--cloud-secondary`); every
 //      configured remote is attempted, and any of them failing fails the run;
-//   3. applies the retention policy (14 daily / 4 weekly / 3 monthly, plus the newest
-//      `--recent=N` archives when a sub-daily schedule asks for intraday recovery
-//      points) in every destination, independently, never touching the archive just
-//      created.
+//   3. applies the retention policy in every destination, independently, never touching
+//      the archive just created. The count policy is 14 daily / 4 weekly / 3 monthly plus
+//      the newest `--recent=N` archives; `--max-age-days=N` replaces it with an age window
+//      that keeps every archive inside the window (seven days at four runs a day is the
+//      ~28 the owner asked for) and deletes everything older. The newest archive, the
+//      archive this run just created and any unparseable name are never removed.
 //
 // `--local-only` IS THE ONE EXCEPTION to the off-machine requirement. It writes the
 // archive and applies retention in `--out` only, and records `offsite: 'present'`.
@@ -171,8 +173,10 @@ async function prune(directory, counts, protect) {
   }
   console.log(
     `[${COMMAND}] retain   : ${plan.keep.length} archive(s) kept in ${directory} ` +
-      `(daily ${plan.buckets.daily.length}/${counts.daily}, weekly ${plan.buckets.weekly.length}/${counts.weekly}, ` +
-      `monthly ${plan.buckets.monthly.length}/${counts.monthly})`,
+      (counts.maxAgeDays
+        ? `(age window ${counts.maxAgeDays} day(s); ${plan.expired.length} expired)`
+        : `(daily ${plan.buckets.daily.length}/${counts.daily}, weekly ${plan.buckets.weekly.length}/${counts.weekly}, ` +
+          `monthly ${plan.buckets.monthly.length}/${counts.monthly})`),
   );
   return plan.remove;
 }
@@ -236,6 +240,22 @@ function parseHours(raw, flag) {
   return value;
 }
 
+/**
+ * A positive age window in days, or undefined when the option is absent.
+ *
+ * THE SAME RULE AS `parseHours`: a typo must fail the run rather than silently switch the
+ * window off, because an absent window is the count policy and a mistyped one would leave
+ * the archive set unbounded in age without saying so.
+ */
+function parseDays(raw, flag) {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new BackupSafetyError(`${flag} must be a positive number of days, got "${raw}".`);
+  }
+  return value;
+}
+
 async function main() {
   const outDir = argValue('--out') || process.env.BACKUP_DIR || '';
   const copyDir = argValue('--copy-to') || process.env.BACKUP_COPY_DIR || '';
@@ -271,6 +291,9 @@ async function main() {
     // intraday recovery points survive the next run instead of being pruned as a
     // second archive of a day the daily bucket has already filled.
     recent: Number(argValue('--recent') || process.env.BACKUP_RETENTION_RECENT || 0),
+    // The age window that replaces the count policy when set. Undefined (the default) keeps
+    // 14/4/3 exactly as it was; `--max-age-days=7` keeps every archive inside seven days.
+    maxAgeDays: undefined,
   };
 
   // A TYPO IN THE WINDOW IS A FAILED RUN, NOT A SILENT EXIT. `parseHours` refuses `5h` — a
@@ -286,6 +309,12 @@ async function main() {
     skipIfRecent = parseHours(
       argValue('--skip-if-recent') || process.env.BACKUP_SKIP_IF_RECENT_HOURS,
       '--skip-if-recent',
+    );
+    // The retention window is parsed here for the same reason: a refused value must leave a
+    // FAILED row and one alert, not a silent exit before anything was recorded.
+    counts.maxAgeDays = parseDays(
+      argValue('--max-age-days') || process.env.BACKUP_RETENTION_MAX_AGE_DAYS,
+      '--max-age-days',
     );
   } catch (error) {
     await beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary });
@@ -428,8 +457,11 @@ async function main() {
   // still records what its cleanup deleted and what it could not.
   activeDeletions = offsite.flatMap((entry) => entry.deletions ?? []);
   if (failed.length > 0) {
-    // Raised before the local copy and before any retention, so nothing is pruned on
-    // the strength of a run that did not reach every destination.
+    // Raised before the local copy and before the local retention, so no LOCAL copy is
+    // pruned on the strength of a run that did not reach every destination. A destination
+    // that verified has already pruned its own remote inside syncOffsite — always
+    // protecting the archive it just verified — and that is deliberate: one destination's
+    // confirmed upload is enough evidence to clean that destination up.
     throw new BackupSafetyError(
       `offsite copy incomplete — ${failed.map((entry) => `${entry.name}: ${entry.detail}`).join('; ')}. ` +
         `The archive stays at ${archive}, but this run is not an offsite-verified backup.`,

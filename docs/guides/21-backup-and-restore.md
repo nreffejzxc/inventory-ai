@@ -613,14 +613,14 @@ Cloudflare R2, the only offsite destination since 2026-11-30.
 | What | How |
 | --- | --- |
 | When | `schedule: '5 */6 * * *'` — 00:05, 06:05, 12:05, 18:05 UTC, four runs a day — plus `workflow_dispatch` for a manual run |
-| Trigger delay | GitHub fires scheduled workflows late — measured **9.5–12 h** on this repository's own `typescript-7-watch`. A 30-hour freshness alarm tolerates that; a strict 03:00 promise would not. The lateness does not collapse the cadence, because the guard is an interval (below), not a day |
+| Trigger delay | GitHub fires scheduled workflows late — measured **9.5–12 h** on this repository's own `typescript-7-watch`. An 18-hour freshness alarm tolerates that; a strict 03:00 promise would not. The lateness does not collapse the cadence, because the guard is an interval (below), not a day |
 | Dump | the existing `backup:db` (driver-based, no `mongodump`), verified against its manifest before encryption |
 | Encryption | `backup:db:encrypted`, public key only, fingerprint `24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26` |
 | Upload | `rclone` to `BACKUP_CLOUD_REMOTE`, whose default is now `r2:inventoryai-backups/backups`. R2 credentials arrive as `RCLONE_CONFIG_R2_*` from repository secrets; a missing one fails the job before the dump. `BACKUP_CLOUD_REMOTE_SECONDARY` stays supported but is unset |
 | Proof | the archive is **re-downloaded from R2** and its SHA-256 compared with the `.sha256` sidecar before the run may report `offsite: 'verified'`; with more than one destination configured, every one must match |
-| Retention | the same 14/4/3 planner, applied to the remote; the newest archive is always kept, and `--recent=8` keeps the eight newest whole so the intraday copies survive the next run |
+| Retention | a **7-day age window** (`--max-age-days=7`) applied to the remote: every archive inside the window is kept — about 28 at four runs a day — and everything older is deleted. The newest archive and the archive this run just verified are always kept, and an unparseable name is never deleted. Without the window the 14/4/3 count planner applies |
 | Idempotency | `--skip-if-recent=5`: a delivery is skipped only when every destination already holds an archive younger than five hours, read from the timestamp in the archive's own name. A second run inside the window exits 0 without a second archive, run row or email, and the next six-hourly delivery is past the window so it always runs. A manual dispatch can opt out with `force: true`, which is what a recovery re-run or a heartbeat check needs; the schedule never sets it |
-| Alarm | `GET /api/health/backup` answers **200** only when the newest `SUCCESS` run carries a verified offsite archive no older than `BACKUP_MAX_AGE_HOURS` (default 30); otherwise **503** |
+| Alarm | `GET /api/health/backup` answers **200** only when the newest `SUCCESS` run carries a verified offsite archive no older than `BACKUP_MAX_AGE_HOURS` (default **18**); otherwise **503** |
 
 > **Where the archives are now.** `rclone lsf r2:inventoryai-backups/backups` lists the R2 copies.
 > A hand download from this laptop needs an `r2` remote configured first — on 2026-11-30
@@ -647,7 +647,7 @@ rclone remote, and the same upload → read back → SHA-256 → prune path in
 | Both attempted? | **Yes.** A failure on the first destination is recorded and the second is still uploaded — that is the point of having a second one |
 | Both required for `verified`? | **Yes.** `offsite: 'verified'` needs every configured destination to have been re-downloaded and matched |
 | Run outcome | Any failed destination fails the run, before the local copy and before any retention pass in any destination |
-| Retention | The same 14/4/3 planner runs per destination, and always protects the archive the run just uploaded |
+| Retention | The same planner runs per destination: the 7-day age window when configured, otherwise 14/4/3, and it always protects the archive the run just uploaded |
 
 **The exact environment variables that enable R2** (rclone's `s3` backend, configured entirely
 through the environment — no configuration file is written):
@@ -707,10 +707,9 @@ true is that the interval is a time window, not a scheduled-slot ledger: if GitH
 runs more than five hours apart on one day, both make an archive, which is the intended behaviour.
 
 **Cost.** R2's free allowance (10 GB-month, 1 M Class A and 10 M Class B operations, free egress) is
-roughly 200× this project's usage — about 0.047 GB-month for the **23** archives a four-runs-a-day
-schedule retains (simulated 120-day history through `planRetention()`: 14 daily + 4 weekly + 3
-monthly in union, plus the 8 newest kept whole), and roughly 600 Class A / 125 Class B operations a
-month. Operations, not bytes, are what the cadence multiplies: four deliveries and four delete pairs
+roughly 300× this project's usage — about 0.057 GB-month for the **28** archives a four-runs-a-day
+schedule retains (seven days at four runs, from the `--max-age-days=7` window), and roughly 600
+Class A / 125 Class B operations a month. Operations, not bytes, are what the cadence multiplies: four deliveries and four delete pairs
 a day instead of one, about 4× the earlier ~124 / ~31 estimate, still under 0.1% of the Class A
 allowance. That is an estimate, not a ceiling: **R2 has no hard spend cap**, so usage above the
 allowance is billed to the card on file automatically. The bucket
@@ -784,8 +783,9 @@ on the *absence* of the ping.
 | Where the URL lives | GitHub Actions secret **`BACKUP_HEARTBEAT_URL`**; read from the environment by `server/scripts/backup/heartbeat.mjs`, never logged, never in a run record |
 | If unset | the runner prints `heartbeat: NOT delivered (not-configured)` and carries on — no ping, no failure, and **no monitoring** |
 
-A 24-hour period with 6-hour grace alarms about 30 hours after the last ping, which is the same
-window `BACKUP_MAX_AGE_HOURS` (30) uses, so the two signals do not disagree about what "late" means.
+A 24-hour period with 6-hour grace alarms about 30 hours after the last ping. The freshness probe
+(`BACKUP_MAX_AGE_HOURS`, default 18) therefore alarms first; the heartbeat is the out-of-band
+backstop for a probe, row-write or monitor failure, not a second copy of the same threshold.
 
 **`BACKUP_HEARTBEAT_URL` is set (2026-11-28) and the pipeline sends it.** A laptop run through `scripts/run-db-backup.ps1` logged `heartbeat: heartbeat delivered (HTTP 200)`, and a `backup-daily` dispatch from `main` logged the same line from the runner: its ping flipped the check `down ➔ up` from the runner's own address, after a deliberate `/fail` ping had turned it `down`. With the secret absent the pipeline
 still backs up and still records runs; there is simply no out-of-band alarm if it stops. Check it with

@@ -5,8 +5,8 @@ name: backup-daily
 # WHY GITHUB SCHEDULE AND NOTHING ELSE. This repository's own record decided it:
 # `typescript-7-watch` has carried a `schedule:` since 2026-11-09 and fired on
 # three consecutive Mondays (11-09 16:17Z, 11-16 15:45Z, 11-23 18:06Z for a
-# 06:17Z cron) — so schedules DO fire here, 9.5–12 h late. The 30-hour freshness
-# alarm tolerates that delay, so no Cloudflare Worker and no Actions-write PAT are
+  # 06:17Z cron) — so schedules DO fire here, 9.5–12 h late. The 18-hour freshness
+  # alarm tolerates that delay, so no Cloudflare Worker and no Actions-write PAT are
 # required. The Worker design existed only to trigger this workflow; removing it
 # removes a credential and a deployment with it.
 #
@@ -122,6 +122,27 @@ jobs:
           # Prove the configured fingerprint is in this keyring before the run.
           gpg --batch --list-keys --with-colons "$BACKUP_GPG_RECIPIENT" > /dev/null
 
+      # A KEY THAT IS ABOUT TO LAPSE IS A BACKUP THAT STOPS WITHOUT A FAILED RUN.
+      # Encryption needs only the public key, so a key one day from expiry still produces
+      # healthy archives today; the run that fails is the first one after it expires, and by
+      # then the warning is too late to schedule a rotation. This step reads the PUBLIC key's
+      # own expiry, warns in the job log and emails the owner inside the warning window.
+      #
+      # `continue-on-error` is deliberate: a key problem must be visible without suppressing
+      # the backup that is still possible, and a mail outage must never look like a bad key.
+      - name: Check the encryption key's expiry
+        continue-on-error: true
+        working-directory: server
+        shell: bash
+        env:
+          BACKUP_GPG_PUBLIC_KEY: ${{ secrets.BACKUP_GPG_PUBLIC_KEY }}
+          BACKUP_GPG_RECIPIENT: ${{ secrets.BACKUP_GPG_RECIPIENT }}
+          BACKUP_ALERT_EMAIL: ${{ secrets.BACKUP_ALERT_EMAIL }}
+          MAIL_PROVIDER: ${{ secrets.MAIL_PROVIDER }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
+        run: node scripts/check-backup-key.mjs --notify
+
       - name: Run the encrypted backup and verify the offsite copy
         working-directory: server
         shell: bash
@@ -164,6 +185,13 @@ jobs:
           # bucket means one name per UTC day survives that bucket; without this window
           # the 06:05 run would prune the 00:05 archive it just replaced.
           args+=(--recent=8)
+          # SEVEN DAYS, MEASURED BY AGE. The owner's retention decision is "about a week of
+          # recovery points": at four runs a day the window keeps the ~28 newest archives and
+          # deletes everything older, instead of the count buckets' one copy per day. The
+          # planner still keeps the newest archive, the one this run just uploaded and any
+          # name it cannot parse, and pruning runs only after the upload was read back and
+          # its SHA-256 verified.
+          args+=(--max-age-days=7)
           if [ "${{ inputs.force }}" != "true" ]; then
             args+=(--skip-if-recent=5)
           fi

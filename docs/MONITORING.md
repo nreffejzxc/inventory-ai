@@ -45,6 +45,12 @@ is healthy, and the body still reports `fresh: true` so the reader knows an olde
 or no `BACKUP_ALERT_EMAIL` answers `503`, by design: an alert nobody would receive is not a healthy
 verdict. Complete that configuration first, then create the monitor, so its first state is meaningful.
 
+**The encryption key is watched separately.** This probe cannot see the GPG key's expiry: reading a
+run record does not need the key. The scheduled workflow therefore runs
+`node scripts/check-backup-key.mjs --notify` before the backup, which logs the fingerprint and expiry
+and emails the owner at 60 days and at 14 days before expiry; the console's Backups page shows the
+same verdict. See [`backup/gpg-key-rotation.md`](backup/gpg-key-rotation.md).
+
 **What it does not cover.** It reads the run record, never the archive itself, and a stored alert
 rejection from an older failure stays published until a later failure's alert is reported. It also
 cannot say whether cleanup removed what it planned to: that evidence is `pruned[]` and the per-object
@@ -147,7 +153,7 @@ value. The response is `Cache-Control: no-store`.
   "fresh": true,
   "lastVerifiedAt": "2026-11-27T18:24:23.114Z",
   "ageHours": 0,
-  "maxAgeHours": 30,
+  "maxAgeHours": 18,
   "archive": "inventoryai_prod_db-20261127T182351Z.tar.gz.gpg",
   "sha256": "<64 lowercase hexadecimal characters>",
   "lastOutcome": "SUCCESS",
@@ -187,17 +193,19 @@ be silent). Unlike the integrity probe, a `503` here is **not** excluded from
 `serverErrors`: a deployment with no recoverable backup is an operational failure, not a state
 report.
 
-**The threshold is 30 hours.** `BACKUP_MAX_AGE_HOURS` overrides it; the default
-(`DEFAULT_BACKUP_MAX_AGE_HOURS`) is one daily schedule plus slack, so one late or skipped run alarms
-and a runner that stops altogether alarms as soon as the newest verified archive ages out. A
-non-positive or non-numeric value falls back to `30` rather than disabling the check.
+**The threshold is 18 hours.** `BACKUP_MAX_AGE_HOURS` overrides it; the default
+(`DEFAULT_BACKUP_MAX_AGE_HOURS`) is three six-hour periods. GitHub delivers the cron triggers
+9.5–12 h late but with a stable offset, so consecutive archives stay about six hours apart; 18 h
+tolerates one dropped delivery and still alarms after two consecutive misses. The old daily value
+of 30 h would answer `fresh` while no new backup had arrived for more than a day. A non-positive or
+non-numeric value falls back to `18` rather than disabling the check.
 
 **What counts as a backup.** Not a `SUCCESS` row on its own, and not an uploaded file on its own. A
 run qualifies only when it carries all of: `outcome: "SUCCESS"`, `offsite: "verified"`, a non-empty
 archive file name, a 64-character lowercase hexadecimal SHA-256, and a parsable `finishedAt`. The
 runner sets `offsite: "verified"` only after re-downloading the archive from **every
-configured offsite destination** — Google Drive, plus Cloudflare R2 when it is enabled — and
-matching its digest to the sidecar. A run that encrypted and uploaded but could not prove the
+configured offsite destination** — Cloudflare R2, the only one since 2026-11-30 — and matching
+its digest to the sidecar. A run that encrypted and uploaded but could not prove the
 bytes, or proved one destination and not the other, stays `copied` or is recorded as a FAILED
 run, and never satisfies this probe. Per-destination outcomes live in `destinations[]` on the
 same row; this probe reads only the aggregate, so a partially verified run cannot pass. Runs
