@@ -235,8 +235,9 @@ export function createHealthHandlers({
         // though `fresh` is true, so a monitor escalates instead of showing a silent 200.
         // The body still carries `fresh` and `lastAlertError`, so the reader can tell which
         // half failed without parsing a reason out of the status code.
-        const view = freshness as { fresh?: boolean; alertingHealthy?: boolean };
-        const ok = view.fresh === true && view.alertingHealthy !== false;
+        // `!== false` keeps an injected stub that does not build the whole view from turning
+        // a healthy answer into an outage.
+        const ok = freshness.fresh && freshness.alertingHealthy !== false;
         return res.status(ok ? 200 : 503).json({
           ...freshness,
           timestamp: timestamp(),

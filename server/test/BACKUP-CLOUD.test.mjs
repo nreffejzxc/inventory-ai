@@ -157,8 +157,7 @@ function runWithBothGuards(env = {}) {
  * is what breaks, never the network.
  */
 async function unlistableRemote() {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'inventory-ai-rclone-'));
-  const config = path.join(dir, 'rclone.conf');
+  const config = path.join(os.tmpdir(), 'inventory-ai-rclone-empty.conf');
   await writeFile(config, '');
   return { remote: 'zzz-test-nonexistent:/backups', config };
 }
@@ -896,33 +895,38 @@ describe('freshness verdict', () => {
   it('publishes why the newest failure alert did not reach the operator', async () => {
     const now = new Date('2026-11-27T12:00:00.000Z');
     const REJECTED = 'The email service rejected the message (HTTP 401, unauthorized).';
-    const withAlert = (alert) => readBackupFreshness({ now, listRuns: async () => [verifiedRun({ alert })] });
+    const failed = (alert, runId = 'r1') =>
+      verifiedRun({ runId, outcome: 'FAILED', archive: null, sha256: null, offsite: 'unknown', alert });
+    // A good archive always sits behind these rows, so `fresh` stays true and the alert
+    // verdict is the only thing under test.
+    const read = (runs) => readBackupFreshness({ now, listRuns: async () => [...runs, verifiedRun()] });
 
-    // The 2026-11-30T12:12Z case: nothing outside the run history said the failure was unreported.
-    const rejected = await withAlert({ kind: 'FAILED', sentAt: null, error: REJECTED });
+    // The 2026-11-30T12:13Z case: nothing outside the run history said the failure was unreported.
+    const rejected = await read([failed({ kind: 'FAILED', sentAt: null, error: REJECTED })]);
     assert.equal(rejected.lastAlertError, REJECTED);
     // A REJECTED ALERT IS AN INCIDENT, NOT A FOOTNOTE: the monitor is told, not just the field.
     assert.equal(rejected.alertingHealthy, false);
-    // The verdict is about the archive: an unreported alert never makes a good backup stale.
+    // The archive verdict is separate: an unreported alert never makes a good backup stale.
     assert.equal(rejected.fresh, true);
 
-    // An alert that went out, and a run that never needed one, publish nothing.
-    const delivered = await withAlert({ kind: 'FAILED', sentAt: '2026-11-27T02:46:00.000Z', error: null });
+    // The same failure, its alert delivered: nothing is owed, so nothing is published.
+    const delivered = await read([failed({ kind: 'FAILED', sentAt: '2026-11-27T02:46:00.000Z', error: null })]);
     assert.equal(delivered.lastAlertError, null);
     assert.equal(delivered.alertingHealthy, true);
 
-    // The newest FAILURE wins, not the newest run: a later run that reported fine is not it.
-    const mixed = await readBackupFreshness({
-      now,
-      listRuns: async () => [
-        verifiedRun(),
-        verifiedRun({ runId: 'r-old', alert: { kind: 'FAILED', sentAt: null, error: 'older 401' } }),
-      ],
-    });
-    assert.equal(mixed.lastAlertError, 'older 401');
-    // The newest run reporting fine does not repair the channel: the rejected alert is still
-    // the newest word on delivery, so the state stays an incident.
-    assert.equal(mixed.alertingHealthy, false);
+    // AN OLD 401 DOES NOT LINGER: a later failure whose alert went out decides, even though
+    // the older row still carries its rejection in the history.
+    const repaired = await read([
+      failed({ kind: 'FAILED', sentAt: '2026-11-27T02:46:00.000Z', error: null }, 'r-new'),
+      failed({ kind: 'FAILED', sentAt: null, error: 'older 401' }, 'r-old'),
+    ]);
+    assert.equal(repaired.lastAlertError, null);
+    assert.equal(repaired.alertingHealthy, true);
+
+    // A later SUCCESS says nothing about the channel: the newest failure still decides.
+    const stillBroken = await read([verifiedRun(), failed({ kind: 'FAILED', sentAt: null, error: REJECTED }, 'r-old')]);
+    assert.equal(stillBroken.lastAlertError, REJECTED);
+    assert.equal(stillBroken.alertingHealthy, false);
   });
 
   it('turns stale past the threshold, and fails closed when unreadable or empty', async () => {
@@ -1142,18 +1146,15 @@ describe('GET /api/health/backup', () => {
     // but the one channel that would report the next failure is the half that is broken.
     const now = new Date('2026-11-27T12:00:00.000Z');
     await request(
-      () =>
-        readBackupFreshness({
-          now,
-          listRuns: async () => [
-            verifiedRun({ alert: { kind: 'FAILED', sentAt: null, error: 'HTTP 401' } }),
-          ],
-        }),
+      () => readBackupFreshness({ now, listRuns: async () => [verifiedRun(), failedAlertRun()] }),
       (res, body) => {
         assert.equal(res.status, 503);
         assert.equal(body.fresh, true);
         assert.equal(body.alertingHealthy, false);
-        assert.equal(body.lastAlertError, 'HTTP 401');
+        assert.equal(
+          body.lastAlertError,
+          'The email service rejected the message (HTTP 401, unauthorized).',
+        );
       },
     );
   });

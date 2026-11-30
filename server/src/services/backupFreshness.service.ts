@@ -44,11 +44,7 @@ export type BackupFreshnessView = {
    * always kept it (`alert.error`), but only whoever opened the history could see it.
    */
   lastAlertError: string | null;
-  /**
-   * Whether the alert channel can be believed: false while the most recent rejected alert is
-   * still the newest word on delivery. A broken channel is an incident, not a detail — the
-   * route stops answering 200 while this is false, so a monitor sees it without parsing.
-   */
+  /** Nothing rejected is still owed to the operator: false makes the route answer 503. */
   alertingHealthy: boolean;
   /**
    * Whether the newest run that CLAIMS a scheduled execution can be proved to have come
@@ -126,12 +122,13 @@ export async function readBackupFreshness({
     detail: latest ? latest.detail : null,
   };
 
-  // The newest delivery failure, not the newest run's: a later run that reported fine does
-  // not mean the earlier one was. The writer already clips `alert.error` to 300 characters.
-  const lastAlertError = runs.find((run) => run.alert.error)?.alert.error?.slice(0, 300) ?? null;
-  // THE ALERT CHANNEL IS PART OF THE BACKUP'S HONESTY. While a rejected alert is the newest
-  // word on delivery, "fresh" only says the archive exists — not that anyone would be told
-  // when the next one does not. The route turns this into a 503 so the monitor escalates.
+  // THE NEWEST RUN THAT NEEDED AN ALERT DECIDES. Keying on any rejected row kept an old 401
+  // published for days, even after a later failure's alert went out; keying on the newest run
+  // would hide a lost alert behind the next success. So: the newest non-SUCCESS run, and only
+  // its own alert error. A repaired channel clears the moment a later failure is reported.
+  // The writer already clips the stored value to 300 characters.
+  const newestFailure = runs.find((run) => run.outcome !== 'SUCCESS') ?? null;
+  const lastAlertError = newestFailure?.alert.error?.slice(0, 300) ?? null;
   const alertingHealthy = lastAlertError === null;
 
   // The scheduled claim is judged on the NEWEST run that makes it, not on the newest run

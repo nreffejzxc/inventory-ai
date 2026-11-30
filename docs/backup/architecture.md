@@ -308,16 +308,14 @@ directory, and each verified remote.
 - `scheduledAttested` is a separate question: it is true only when the newest
   `SCHEDULED` claim carries GitHub provenance for this workflow file on
   `refs/heads/main`, a numeric run id, a 40-hex SHA and a Linux platform.
-- `lastAlertError` explains a silent alert: the most recent of the newest 20 rows
-  whose alert was rejected, with the provider's own answer clipped to 300
-  characters. It is `null` when no such run is among them.
-- `alertingHealthy` is the incident half of the same fact. It is false while a
-  rejected alert is still the newest word on delivery, and `/api/health/backup`
-  answers **503** while it is false — even when `fresh` is true — so a monitor
-  escalates a channel that would not report the next failure instead of seeing a
-  silent 200. `fresh` is unaffected: the two verdicts are published side by side,
-  so a reader can tell whether the archive or the alerting failed. It clears when
-  no rejected alert remains among the newest 20 rows.
+- `lastAlertError` explains a silent alert: the **newest run that needed one** (the
+  newest non-`SUCCESS` row) had its alert rejected, with the provider's own answer
+  clipped to 300 characters. An older rejection stops counting as soon as a later
+  failure's alert goes out, so a repaired channel clears the field.
+- `alertingHealthy` is that same fact as a verdict: `/api/health/backup` answers
+  **503** while it is false — even when `fresh` is true — so a monitor escalates a
+  channel that would not report the next failure. `fresh` is never affected, and
+  both verdicts are published so a reader can tell which half failed.
 
 ### Step 13 — What happens when a destination fails
 
