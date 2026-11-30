@@ -1154,10 +1154,31 @@
     var latestCleanup = cleanup.latest || null;
     var cleanupHistory = cleanup.history || [];
     var cadence = data.cadence || {};
+    var key = data.key || {};
     var newest = archives.length ? archives[0] : null;
     var lastRun = runs.length ? runs[0] : null;
     var canManage = hasCapability('platform.admin.manage');
     state.newestArchive = newest ? newest.name : null;
+
+    var keyLabel = !key.available
+      ? 'Not checked'
+      : key.status === 'no-expiry'
+        ? 'No expiry'
+        : key.status === 'expired'
+          ? 'Expired'
+          : key.daysRemaining == null
+            ? key.status
+            : key.daysRemaining + ' days';
+    var keyDetail = key.available
+      ? (key.expiresAt ? 'expires ' + formatTime(key.expiresAt) : 'no expiration date') + ' · ' + (key.status || 'unknown')
+      : (key.reason || 'Key status is not available on this host');
+    var keyTone = !key.available
+      ? ''
+      : (key.status === 'expired' || key.status === 'urgent')
+        ? 'bad'
+        : (key.status === 'warning' || key.status === 'no-expiry')
+          ? 'warn'
+          : 'good';
 
     var lastOk = lastRun ? lastRun.outcome === 'SUCCESS' : task.lastResult === 0;
     var lastLabel = lastRun
@@ -1173,7 +1194,8 @@
       { label: 'Archives in R2', value: latestCleanup && latestCleanup.archivesAfter != null ? formatNumber(latestCleanup.archivesAfter) : '—', detail: latestCleanup && latestCleanup.archivesBefore != null ? formatNumber(latestCleanup.archivesBefore) + ' before cleanup' : 'No cleanup recorded yet' },
       { label: 'Expired identified', value: latestCleanup ? formatNumber((latestCleanup.expired || []).length) : '—', detail: latestCleanup ? formatTime(latestCleanup.executedAt) : 'Runs after a verified upload' },
       { label: 'Deleted / failed', value: latestCleanup ? formatNumber((latestCleanup.deleted || []).length) + ' / ' + formatNumber((latestCleanup.failed || []).length) : '—', detail: latestCleanup && latestCleanup.remote ? latestCleanup.remote : 'Nothing deleted unless confirmed', tone: latestCleanup && (latestCleanup.failed || []).length > 0 ? 'bad' : (latestCleanup ? 'good' : '') },
-      { label: 'Scheduled runs (24h)', value: formatNumber(cadence.scheduledRuns) + ' / ' + formatNumber(cadence.required), detail: cadence.missed ? 'Below the configured run floor' : 'At or above the configured floor', tone: cadence.missed ? 'bad' : 'good' }
+      { label: 'Scheduled runs (24h)', value: formatNumber(cadence.scheduledRuns) + ' / ' + formatNumber(cadence.required), detail: cadence.missed ? 'Below the configured run floor' : 'At or above the configured floor', tone: cadence.missed ? 'bad' : 'good' },
+      { label: 'GPG key', value: keyLabel, detail: keyDetail, tone: keyTone }
     ]);
 
     var hostNode = byId('backup-host');
@@ -1189,6 +1211,14 @@
     lines.push('Run history: ' + (history.note || 'unavailable') + (history.source === 'durable' ? '' : ' (source: ' + (history.source || 'unknown') + ')'));
     lines.push('Scheduled runs (last 24 h): ' + formatNumber(cadence.scheduledRuns) + ' of ' + formatNumber(cadence.required) + (cadence.missed ? ' — MISSED-RUN ALERT' : ''));
     if (cadence.detail) lines.push('Cadence: ' + cadence.detail);
+    // The key that makes every archive readable. The console shows its identity and expiry and
+    // never the key itself: the private key and passphrase must not reach an API host at all.
+    lines.push('Encryption key: ' + (key.available
+      ? (key.uid || 'unknown identity') + ' · ' + (key.fingerprint || key.keyId || 'unknown fingerprint') +
+        ' · ' + (key.expiresAt ? 'expires ' + formatTime(key.expiresAt) : 'no expiration date') +
+        ' (' + (key.status || 'unknown') + ')'
+      : (key.reason || 'key status is not available on this host')));
+    if (key.available && key.note) lines.push(key.note);
     if (task.error) lines.push(task.error);
     (host.warnings || []).forEach(function (warning) { lines.push(warning); });
     lines.forEach(function (line) {

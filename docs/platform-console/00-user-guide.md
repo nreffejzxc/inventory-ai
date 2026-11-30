@@ -309,6 +309,7 @@ it, then disable/delete the old one. Do not share a developer account across peo
 | **Support center** | Internal ticket queue, assignment, status/priority and notes | `SUPPORT`, `SUPERADMIN` |
 | **Errors & incidents** | Durable 5xx totals, groups and recent events; no request bodies | `SUPPORT`, `SECURITY`, `SUPERADMIN` |
 | **Deployments & releases** | Current commit and boot-observed history | `SUPPORT`, `SECURITY`, `SUPERADMIN` |
+| **Backups & restore** | Archive, schedule and run status, the cleanup audit, and the encryption key's expiry | All four roles (management buttons need `SUPERADMIN`) |
 | **System checks & reports** | Configuration predicates for DB, platform auth/MFA, AI, mail and Firebase | All four roles |
 | **Audit trail** | Sign-ins, MFA events, denials, report reads and lifecycle events | `SECURITY`, `SUPERADMIN` |
 | **Team management** | Administrator roster and lifecycle actions | `SUPERADMIN` |
@@ -345,10 +346,39 @@ as a workaround.
 - Mobile crash/install/startup telemetry.
 - Durable background-job or queue history.
 - Live AI provider/model health, a spend alert or a paid-fallback kill switch.
-- Database backup/restore status, slow-query profiling or connection-pool saturation.
+- Restore execution (the Backups & restore page reports backup status and the key, but cannot
+  restore a dump), slow-query profiling or connection-pool saturation.
 - A platform pager; the console is pull-only.
 - Tenant-detail support access, dual control or an immutable external audit sink.
 - Network isolation beyond the shared outer key; the URL is internet-reachable.
+
+### 5.5 Backups & restore: the GPG key card
+
+The **Backups & restore** page opens with a row of cards, and the last one is **GPG key**. It
+answers "can new archives still be encrypted, and for how long" without ever showing key
+material:
+
+| The card shows | What it means |
+| --- | --- |
+| **Days remaining** (e.g. `412 days`) | The key is healthy: `ok` |
+| **`No expiry`** | The key records no expiration date (`no-expiry`). It cannot become due on its own, so the rotation has to be scheduled deliberately |
+| **Expired** | The key has passed its expiry date. Archives already written stay readable with its private key, but no new archive may be encrypted to it |
+| **Not checked** | The status is unavailable: no public key is configured on the API host (`BACKUP_GPG_PUBLIC_KEY` or `BACKUP_GPG_KEY_FILE`), the file cannot be read, or GnuPG cannot run there. The detail line gives the reason instead of a verdict |
+
+The detail line names the expiry date (or `no expiration date`) and the raw status — `ok`,
+`warning`, `urgent`, `expired`, `no-expiry` or `unknown`. The **Encryption key** line below the
+cards repeats the identity, fingerprint, expiry and status, plus the service's own note when the
+key needs attention. The card is built from the **public** key only, read on the API host through
+a throwaway GnuPG home; the private key and passphrase are never sent to a browser or a server
+that serves the console.
+
+The expiry is a lifecycle warning, not a backup verdict. Warnings begin at **60 days**
+(`warning`) and become urgent at **14** (`urgent`), and the scheduled workflow emails the owner at
+the same thresholds before it encrypts. An `expired` key stops new archives even though the run
+row for the previous archive still looks healthy, which is why the card is worth reading before
+the first failure. Rotating a key does not make existing archives readable anywhere: each archive
+needs the private key of the key it was encrypted to. The procedure is
+[`docs/backup/gpg-key-rotation.md`](../backup/gpg-key-rotation.md).
 
 ## 6. Security rules
 
