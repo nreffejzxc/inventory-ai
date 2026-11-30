@@ -8,6 +8,43 @@ provider's own status page.
 **Who reads it.** Whoever is on call. Every command and field below is read-only. Nothing here
 prints a secret, a token, a prompt, an answer, a tenant id or a member's identity.
 
+### The backup freshness monitor
+
+`/api/health/backup` answers the one question the other probes cannot: **was a restorable, off-machine
+backup actually made?** `/ready` proves the API can reach MongoDB, `/integrity` proves the laptop audit
+ran, and neither can see last night's encrypted archive. Nothing else polls it, so the archive and the
+alert channel are both invisible without this monitor.
+
+Create it with exactly these settings:
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| Name | `Inventory AI backup freshness` | matches the two existing monitors |
+| Monitor type | **HTTP(s)** | the verdict is the status code, not a page |
+| URL | `https://ai-inventory-l1mi.onrender.com/api/health/backup` | public, token-free, `no-store` |
+| Monitoring interval | **5 minutes** | the free-plan minimum, and the same cadence as `/ready` |
+| Timeout | **30 seconds** | a free Render instance cold-starts in tens of seconds; 15 s would page on a cold start |
+| Alert when | **DOWN** | UptimeRobot treats 4xx/5xx and a missing keyword as DOWN |
+| Keyword | `"state":"fresh"` **must exist** | a proxy or cached page answering `200` is not a verdict |
+| Alert contacts | the verified email contact (add a second when one is available) | one inbox is currently the only destination |
+| Maintenance window | none | a scheduled pause would hide exactly the failure this exists for |
+
+**What a DOWN means.** `503` is returned for three different states, and the body separates them:
+`stale` or `missing` (no verified archive inside the threshold), `unreadable` (the run history could not
+be read), and `alertingHealthy: false` (a fresh archive exists, but the newest failure's alert was never
+delivered, so the next failure would be silent too). Read the body before acting; the status code alone
+does not say which half broke.
+
+**Expect it to be DOWN until the alert configuration is complete.** A host with no `BACKUP_ALERT_KEY`
+or no `BACKUP_ALERT_EMAIL` answers `503`, by design: an alert nobody would receive is not a healthy
+verdict. Complete that configuration first, then create the monitor, so its first state is meaningful.
+
+**What it does not cover.** A single FAILED run while an older verified archive is still inside the
+threshold answers `200`, because `fresh` describes the newest *restorable* archive. The failure itself
+is published in `lastOutcome`, `lastOutcomeAt` and `detail`, and the attestation monitor reads the
+schedule question separately. Making a failed run answer `503` at once is a deliberate decision, not a
+side effect of this monitor.
+
 ---
 
 ## 1. The health endpoints
@@ -246,10 +283,11 @@ evaluation.
 
 These are the rules worth waking someone for. They are written for an outside uptime watcher
 (UptimeRobot, Better Stack, a scheduled `curl`, or the hosting provider's own check). Production is
-now watched by **UptimeRobot** with two five-minute monitors: readiness requires
+now watched by **UptimeRobot** with three five-minute monitors: readiness requires
 `/api/health/ready` to return `200`, and the health keyword monitor alerts when `"db":"connected"` is
 absent from `/api/health`. Both were **Up** after creation, and UptimeRobot accepted a test alert to
-the account's email contact. The repository also ships a GitHub-hosted probe:
+the account's email contact. The third, the backup freshness monitor, is specified below. The
+repository also ships a GitHub-hosted probe:
 `.github/workflows/production-health-watch-v2.yml` runs the read-only
 `scripts/check-production-health.mjs`; GitHub still has not emitted a `schedule` event, so its manual
 dispatch and the GitHub issue path remain a fallback. The Windows task is disabled.
@@ -260,6 +298,7 @@ dispatch and the GitHub issue path remain a fallback. The Windows task is disabl
 | Server errors | `counters.serverErrors` increases by 2 or more within 5 minutes | Two consecutive 5xx answers are a failure, not a blip; the monitoring-only integrity `503` is excluded |
 | Posture | `environment` is not `production` on the production host | A deployment booted into the wrong posture and is probably using the wrong database |
 | Build | `commit` is not the commit that was merged | A stale build or a failed deploy is serving traffic |
+| Backup freshness | `/api/health/backup` returns `503` | No restorable off-machine archive, or the alert channel that would report the next failure is broken |
 | AI failures | `failedTurns / turns > 0.10` over 15 minutes, with at least 5 turns | The assistant is failing more often than it answers |
 | AI latency | `p95Ms` more than twice the last 7-day p95, sustained for 15 minutes | A model or upstream has slowed down |
 | AI spend | `totals.cost.providerReportedUsd` for a UTC day exceeds the agreed daily allowance | Paid fallback or research is spending faster than expected |
@@ -486,6 +525,7 @@ UptimeRobot provides the five-minute automatic checks. The two monitors are:
 | --- | --- | --- | --- | --- |
 | Readiness | `https://ai-inventory-l1mi.onrender.com/api/health/ready` | HTTP `200` | 5 minutes | **Up** |
 | Health keyword | `https://ai-inventory-l1mi.onrender.com/api/health` | incident when `"db":"connected"` is absent | 5 minutes | **Up** |
+| Backup freshness | `https://ai-inventory-l1mi.onrender.com/api/health/backup` | HTTP `200` and `"state":"fresh"` present | 5 minutes | **to create** |
 
 The UptimeRobot email contact was verified during onboarding; the account inbox received both the
 built-in DOWN and UP test messages. The monitor IDs are `804639237` (readiness) and `804639270`
