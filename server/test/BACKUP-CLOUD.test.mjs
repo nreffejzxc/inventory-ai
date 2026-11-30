@@ -171,7 +171,10 @@ function runWithBothGuards(env = {}) {
  * is what breaks, never the network.
  */
 async function unlistableRemote() {
-  const config = path.join(os.tmpdir(), 'inventory-ai-rclone-empty.conf');
+  // mkdtemp, not a fixed name: the directory is unique and created 0700, so nothing else
+  // on the machine can pre-create the config rclone is pointed at or read what is in it.
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'inventory-ai-rclone-'));
+  const config = path.join(dir, 'empty.conf');
   await writeFile(config, '');
   return { remote: 'zzz-test-nonexistent:/backups', config };
 }

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 
 import { Router, type Request, type Response } from 'express';
 
+import { createBackupAlertLimiter } from '../middlewares/rateLimit.ts';
 import { deliverBackupAlert } from '../services/backupAlerts.service.ts';
 
 /**
@@ -47,7 +48,9 @@ function authorised(req: Request, expected: string): boolean {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-router.post('/', async (req: Request, res: Response) => {
+// Per address, before the key: a caller without the key never reaches the body, and a
+// caller with it cannot turn a repair loop into a mail loop.
+router.post('/', createBackupAlertLimiter(), async (req: Request, res: Response) => {
   const expected = configuredKey();
   if (!expected) {
     res.status(503).json({ error: `${KEY_ENV} is not configured; no alert can be delivered` });
