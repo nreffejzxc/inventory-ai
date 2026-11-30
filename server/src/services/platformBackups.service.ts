@@ -27,6 +27,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { listBackupRunRecords } from './backupRuns.service.ts';
+import { readConfiguredKeyStatus, type BackupKeyView } from './backupKeyStatus.service.ts';
 
 /** Refusals carry their own status so the controller can answer without a translation table. */
 export class PlatformBackupError extends Error {
@@ -425,6 +426,12 @@ export type BackupReport = {
   archives: BackupArchive[];
   runs: BackupRun[];
   history: BackupHistory;
+  /**
+   * The encryption key's own expiry. A verdict and a date, never key material: the public
+   * key is read through a throwaway GnuPG home, and a host without one reports why instead
+   * of failing the page.
+   */
+  key: BackupKeyView;
   asOf: string;
 };
 
@@ -522,6 +529,10 @@ export async function getBackupReport(): Promise<BackupReport> {
     archives,
     runs,
     history,
+    // Read here rather than in the browser: the console is served by the API and must not
+    // learn anything about a key beyond this verdict. `readConfiguredKeyStatus` never throws
+    // and never touches a private key or the owner's keyring.
+    key: readConfiguredKeyStatus({ recipient: (process.env.BACKUP_GPG_RECIPIENT ?? '').trim() }),
     asOf: new Date().toISOString(),
   };
 }
