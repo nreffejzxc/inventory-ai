@@ -40,9 +40,16 @@ at the end of every development session, newest entry first.
 
 ## Current position
 
-**Updated:** 2026-11-29
+**Updated:** 2026-11-30
 **Goal:** finish and harden Inventory AI **V1** through production testing. No Play Store or App
 Store release is being prepared.
+
+**Backup cadence (2026-11-30).** The GitHub schedule now runs the encrypted backup every six hours
+(`5 */6 * * *`): four recovery points a day instead of one. Because the day is no longer the unit,
+the schedule skips on an interval (`--skip-if-recent=5`) and keeps the eight newest archives whole
+(`--recent=8`) on top of 14/4/3. R2 is the only offsite destination. PR **#397** carries the change;
+it is open and unmerged, and no run has executed on the new cadence yet. The paragraph below is the
+2026-11-29 position, kept as history.
 
 **Backup system (2026-11-29).** `backup-daily.yml` uploads to Google Drive **and** Cloudflare R2 and
 requires both to verify; manual run `46242559543` proved it end to end, and the newest R2 archive has
@@ -119,6 +126,49 @@ Known limits, checked before spending one of them:
   bulk; a delivery failure is not a code regression until the provider log says so.
 
 ---
+
+## 2026-11-30 — Four backups a day: an interval guard, intraday retention, and the cleanups that followed
+
+**Purpose.** The owner asked for the encrypted database backup to run every six hours instead of
+daily, so a day holds four recovery points rather than one.
+
+**The cron line was the smallest part.** Two places in the pipeline were written around one run a
+day, and each would have collapsed four deliveries back into one archive:
+
+1. **The skip guard.** `backup-daily.yml` passed `--skip-if-today`, and `precheckSameDay()` skips
+   whenever every destination holds an archive stamped with today's UTC date — so runs two to four
+   would each have exited 0 as "today already exists". `precheckRecent()` asks the interval question
+   instead: every destination's newest archive must be younger than the window (5 h), and the
+   scheduled job now passes `--skip-if-recent=5`.
+2. **Retention keeps one name per day.** `planRetention()` fills each bucket with the newest archive
+   of a period, so a 14-slot daily bucket holds one archive per UTC day, and the 06:05 run would have
+   pruned the 00:05 archive it replaced. The planner gained an optional `recent` count (the newest N
+   kept unconditionally, default `0` = the old policy); the schedule passes `--recent=8`.
+
+**Measured, not asserted.** A simulated 120-day history through `planRetention()` retains **23**
+archives with `recent: 8` and **17** with `recent: 0`; at 2.1 MB each that is 0.047 GB-month. The
+operation count, not the bytes, is what the cadence multiplies — four deliveries and four delete
+pairs a day, about 4× the earlier estimate and still under 0.1% of R2's Class A allowance. Both
+figures are in `docs/guides/21-backup-and-restore.md` §9.
+
+**Cleanups from the self-review, in the same pull request.** `--skip-if-recent` went through
+`Number()`, so a value such as `5h` produced `NaN`, and `NaN > 0` silently disabled the guard: a
+workflow typo would have created duplicate archives instead of failing the job. It now rejects
+anything that is not a positive number and exits 1. `precheckRecent()` lost the single-`remote`
+parameter and the `newestAt` / `withinHours` return fields that no caller read. The `force` input
+description and `server/.env.example` now name the values the schedule actually passes.
+
+**Verification.** `node --test test/BACKUP-CLOUD.test.mjs` → **32 pass, 0 fail** (five new tests:
+interval skip inside and outside the window, a destination that lags, the run record opened before a
+listing failure, and intraday retention); the CI `server` job passes; `check-workflow-invariants.mjs`
+**PASS** (7 workflows, 21 action refs, 12 jobs); `check-docs.mjs` exit **0**; the workflow YAML parses
+with `cron: '5 */6 * * *'`; `--skip-if-recent=abc` and `=0` both exit 1 with the message.
+`BACKUP_MAX_AGE_HOURS` stays 30 deliberately — a faster cadence makes the dead-man alarm notice a
+stop sooner; it is not a reason to tighten it.
+
+**Not verified.** No run has executed on the six-hourly cadence. Four archives a day is true of the
+configuration and of the unit-tested guards, not yet of history. PR #397 is open and unmerged; this
+session pushed to a feature branch only — no merge, deploy, schedule change or production write.
 
 ## 2026-11-29 — Dual-destination guard proven against both live remotes; key escrow split into its two halves
 
