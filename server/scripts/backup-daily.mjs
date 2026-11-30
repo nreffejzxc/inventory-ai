@@ -229,24 +229,6 @@ function parseHours(raw, flag) {
   return value;
 }
 
-/**
- * The window, or the refusal that will close this run as FAILED.
- *
- * `parseHours` refuses a value it cannot read (`5h`), and that refusal must not leave the
- * execution invisible: it used to be thrown before any record existed, so the process
- * exited 1 with no FAILED row and no alert — the same silence the conflicting guard used
- * to have. The caller passes the record-opening closure, and it runs before the throw is
- * let out, so the failure path finds a run id to close and an alert to send.
- */
-async function parseSkipWindow(raw, openRecord) {
-  try {
-    return parseHours(raw, '--skip-if-recent');
-  } catch (error) {
-    await openRecord();
-    throw error;
-  }
-}
-
 async function main() {
   const outDir = argValue('--out') || process.env.BACKUP_DIR || '';
   const copyDir = argValue('--copy-to') || process.env.BACKUP_COPY_DIR || '';
@@ -255,7 +237,6 @@ async function main() {
   // exactly as it did before this option existed — which is why it is opt-in.
   const secondary = argValue('--cloud-secondary') || process.env.BACKUP_CLOUD_REMOTE_SECONDARY || '';
   const skipIfToday = process.argv.slice(2).includes('--skip-if-today');
-  // The sub-daily window is parsed below, after this run has a record to close.
   const localOnly = process.argv.slice(2).includes('--local-only');
   const recipient = argValue('--recipient') || process.env.BACKUP_GPG_RECIPIENT || '';
   const runId = argValue('--run-id') || randomUUID();
@@ -285,16 +266,24 @@ async function main() {
     recent: Number(argValue('--recent') || process.env.BACKUP_RETENTION_RECENT || 0),
   };
 
-  // A TYPO IN THE WINDOW IS A FAILED RUN, NOT A SILENT EXIT: `parseSkipWindow` opens this
-  // run's record before the refusal leaves main(), so the failure path below has a run id
-  // to close as FAILED and an alert to send. The sub-daily equivalent of `--skip-if-today`:
-  // skip only when every destination already holds an archive newer than this many hours.
-  // Without it a six-hourly schedule would treat its own earlier run as "today is done"
-  // and make one backup a day, which is the opposite of what the schedule asks for.
-  const skipIfRecent = await parseSkipWindow(
-    argValue('--skip-if-recent') || process.env.BACKUP_SKIP_IF_RECENT_HOURS,
-    () => beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary }),
-  );
+  // A TYPO IN THE WINDOW IS A FAILED RUN, NOT A SILENT EXIT. `parseHours` refuses `5h` — a
+  // bare Number() would read it as NaN and switch the guard off — so this run's record is
+  // opened first and the refusal is let out; the failure path below then closes that record
+  // as FAILED and sends its one alert.
+  //
+  // The sub-daily equivalent of `--skip-if-today`: skip only when every destination already
+  // holds an archive newer than this many hours. Without it a six-hourly schedule would
+  // treat its own earlier run as "today is done" and make one backup a day.
+  let skipIfRecent;
+  try {
+    skipIfRecent = parseHours(
+      argValue('--skip-if-recent') || process.env.BACKUP_SKIP_IF_RECENT_HOURS,
+      '--skip-if-recent',
+    );
+  } catch (error) {
+    await beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary });
+    throw error;
+  }
 
   // A previous execution that never finished has no result to write, so this is
   // the first process that can notice it. Best-effort: never affects this run.

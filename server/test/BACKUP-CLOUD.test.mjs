@@ -12,7 +12,8 @@
 // owner's OAuth token and is stated as unverified in the report rather than
 // implied by these tests.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -136,14 +137,27 @@ function runCli(args, env = {}) {
     delete base[name];
   }
   const serverRoot = path.join(REPO_ROOT, 'server');
-  const result = spawnSync(
-    process.execPath,
-    [path.join(serverRoot, 'scripts', 'backup-daily.mjs'), ...args],
-    { cwd: serverRoot, env: { ...base, ...env }, encoding: 'utf8', timeout: 120_000 },
-  );
-  // The refusal and the run-record warnings go to stderr, the skip and listing lines to
-  // stdout, so every assertion reads the two streams together.
-  return { result, output: `${result.stdout}\n${result.stderr}` };
+  // Asynchronous on purpose: a test that serves the heartbeat this run sends has to answer
+  // on this event loop, and a blocking spawn would hold it shut.
+  return new Promise((resolve) => {
+    const child = spawn(
+      process.execPath,
+      [path.join(serverRoot, 'scripts', 'backup-daily.mjs'), ...args],
+      { cwd: serverRoot, env: { ...base, ...env } },
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    const timer = setTimeout(() => child.kill(), 120_000);
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      // The refusal and the run-record warnings go to stderr, the skip and listing lines
+      // to stdout, so every assertion reads the two streams together.
+      resolve({ result: { status }, output: `${stdout}
+${stderr}` });
+    });
+  });
 }
 
 /** Both guards at once: the invocation whose contradiction used to be answered as a skip. */
@@ -452,7 +466,7 @@ describe('conflicting skip guards', () => {
     // by what the remote holds, so consulting one here fails the listing instead of reaching
     // the refusal. Nothing leaves the machine.
     const { remote, config } = await unlistableRemote();
-    const { result, output } = runWithBothGuards({ BACKUP_CLOUD_REMOTE: remote, RCLONE_CONFIG: config });
+    const { result, output } = await runWithBothGuards({ BACKUP_CLOUD_REMOTE: remote, RCLONE_CONFIG: config });
 
     assert.equal(result.status, 1, output);
     assert.match(output, CONFLICT);
@@ -513,14 +527,14 @@ describe('conflicting skip guards against each destination state', () => {
     // proof the skip never happened is that the destination was never asked: an unlistable
     // one would have failed the listing.
     const { remote, config } = await unlistableRemote();
-    const { result, output } = runWithBothGuards({ BACKUP_CLOUD_REMOTE: remote, RCLONE_CONFIG: config });
+    const { result, output } = await runWithBothGuards({ BACKUP_CLOUD_REMOTE: remote, RCLONE_CONFIG: config });
     assert.equal(result.status, 1, output);
     assert.match(output, CONFLICT);
     assert.doesNotMatch(output, /could not list/);
   });
 
-  it('fails the run with no remote configured, and still records it', () => {
-    const { result, output } = runWithBothGuards();
+  it('fails the run with no remote configured, and still records it', async () => {
+    const { result, output } = await runWithBothGuards();
     assert.equal(result.status, 1, output);
     assert.match(output, CONFLICT);
 
@@ -1217,16 +1231,27 @@ describe('GET /api/health/backup', () => {
 // a record the console can show and an alert can be written for — it used to be thrown
 // before any record existed, so the run exited 1 with no row and no mail.
 describe('invalid skip window', () => {
-  it('records the run it refuses, instead of exiting without a row', () => {
-    const { result, output } = runCli(['--skip-if-recent=5h']);
+  it('opens a run record before refusing the window', async () => {
+    // The failure heartbeat is sent only from the branch that holds a run id, and only
+    // `beginRunRecord` sets one. A stub endpoint that receives exactly one POST to /fail
+    // therefore proves the record existed — no log line, no database, no parsing.
+    const paths = [];
+    const server = createServer((request, response) => {
+      paths.push(request.url);
+      response.writeHead(200);
+      response.end('ok');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { result, output } = await runCli(['--skip-if-recent=5h'], {
+        BACKUP_HEARTBEAT_URL: `http://127.0.0.1:${server.address().port}`,
+      });
 
-    assert.equal(result.status, 1, output);
-    assert.match(output, /--skip-if-recent must be a positive number of hours, got "5h"/);
-
-    // A database attempt AFTER the refusal is the proof the record was opened before it:
-    // `beginRunRecord` ran, so the failure path had a run id to close as FAILED and send
-    // its one alert for.
-    const afterRefusal = output.slice(output.search(/must be a positive number of hours/));
-    assert.match(afterRefusal, /\[backup:run-record\]/);
+      assert.equal(result.status, 1, output);
+      assert.match(output, /--skip-if-recent must be a positive number of hours, got "5h"/);
+      assert.deepEqual(paths, ['/fail']);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });
