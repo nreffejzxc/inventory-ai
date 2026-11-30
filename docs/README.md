@@ -45,6 +45,21 @@ Terms are explained where they appear, and nothing there contradicts the referen
 The numbered filenames are stable links. Guides 3 and 14 were consolidated into Guide 2; Guides 9–13
 and Guide 6 own the data commands.
 
+### Backup and recovery — owner-facing set
+
+Start at [`backup/README.md`](backup/README.md). It is written for the application owner and separates
+what is implemented and verified from what is assumed.
+
+| Document | Answers |
+| --- | --- |
+| [`backup/README.md`](backup/README.md) | The five-minute overview, status at a glance, important facts and reading order |
+| [`backup/architecture.md`](backup/architecture.md) | The complete architecture, every backup step, source references, failure behaviour, and the cloud-runner versus laptop distinction |
+| [`backup/gpg-key-management.md`](backup/gpg-key-management.md) | GPG concepts, the verified Inventory AI key facts, keyring layout and what happens when a key or passphrase is lost |
+| [`backup/key-custody.md`](backup/key-custody.md) | Where the private key and passphrase are kept (Bitwarden plus an offline copy), how to create and store the armoured export, and how to prove the copies work |
+| [`backup/windows-powershell-runbook.md`](backup/windows-powershell-runbook.md) | Safe PowerShell commands for inspection, key management, encryption and decryption, with safety labels |
+| [`backup/recovery-runbook.md`](backup/recovery-runbook.md) | Find, download, checksum, decrypt, verify and restore a backup, including the restore guards and the separate-machine requirements |
+| [`backup/security-and-limitations.md`](backup/security-and-limitations.md) | Verified facts versus assumptions, DPAPI portability, escrow gaps, owner actions, and outdated statements found elsewhere |
+
 ## 2. What the system is — reference
 
 | Document | Answers |
@@ -54,7 +69,7 @@ and Guide 6 own the data commands.
 | [`AUTHENTICATION_AND_USER_VERIFICATION_TARGET_ARCHITECTURE.md`](AUTHENTICATION_AND_USER_VERIFICATION_TARGET_ARCHITECTURE.md) | How identity, sessions, verification and recovery are meant to work |
 | [`AUTH_SECURITY_MASTER_CHECKLIST.md`](AUTH_SECURITY_MASTER_CHECKLIST.md) | The security invariants (the one invariant register), control status, open decisions and gates |
 | [`SECURITY_DEPENDENCY_DECISIONS.md`](SECURITY_DEPENDENCY_DECISIONS.md) | Advisories accepted rather than patched, and when that ends |
-| [`SECURITY_CHANGE_2026-11-27.md`](SECURITY_CHANGE_2026-11-27.md) | The dated note for the Atlas database-role reduction and what was deliberately left alone |
+| [`SECURITY_CHANGE_2026-11-27.md`](SECURITY_CHANGE_2026-11-27.md) | The dated note for the Atlas database-role reduction, the verified AI paid-spend guard (not yet active in production), the CodeQL triage of 22 alerts, and the first verified encrypted production backup |
 | [`BACKUP_AND_RECOVERY_OPTIONS.md`](BACKUP_AND_RECOVERY_OPTIONS.md) | Free backup options evaluated, the paid tiers priced, and why M10 is the first tier that actually recovers |
 | [`SOURCE_PROTECTION.md`](SOURCE_PROTECTION.md) | What protects the source, what does not, and the public-window caveat |
 | [`ACCOUNT_MIGRATION_RUNBOOK.md`](ACCOUNT_MIGRATION_RUNBOOK.md) | The current owner and repository, the paused migration decision, provider anchors, read-only checks and approval gates |

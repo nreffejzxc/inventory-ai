@@ -88,7 +88,7 @@ Register-ScheduledTask `
     -Action $action `
     -Trigger $trigger `
     -Settings $settings `
-    -Description 'Daily 03:00 Asia/Manila encrypted backup of inventoryai_prod_db, copied with its checksum to OneDrive; retention 14 daily / 4 weekly / 3 monthly.' `
+    -Description 'Daily 03:00 Asia/Manila encrypted backup of inventoryai_prod_db into the local archive folder, which is the restore drill source; retention 14 daily / 4 weekly / 3 monthly. The offsite Cloudflare R2 copy is made by the GitHub job, not by this task.' `
     -Force | Out-Null
 
 $task = Get-ScheduledTask -TaskName $taskName

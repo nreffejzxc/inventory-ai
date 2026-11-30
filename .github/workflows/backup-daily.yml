@@ -11,33 +11,26 @@ name: backup-daily
 # workflow; removing it removes a credential and a deployment with it.
 #
 # WHAT MAKES A RUN COUNT. Not this job succeeding. `backup:daily --cloud` writes
-# `offsite: 'verified'` only after the archive has been re-downloaded from Google
-# Drive and its SHA-256 matched the sidecar; a job that exits 0 without that is
-# impossible, and `/api/health/backup` alarms on the record, not on the run.
+# `offsite: 'verified'` only after the archive has been re-downloaded from
+# Cloudflare R2 and its SHA-256 matched the sidecar; a job that exits 0 without
+# that is impossible, and `/api/health/backup` alarms on the record, not on the run.
+#
+# ONE DESTINATION: CLOUDFLARE R2. The owner chose R2 as the only offsite copy
+# (2026-11-30). The Google Drive leg and its dedicated OAuth client are no longer
+# used here; `BACKUP_CLOUD_REMOTE_SECONDARY` stays supported by the runner but is
+# deliberately unset, so a run has exactly one destination to prove.
 #
 # SECRETS THIS JOB USES, AND THE ONE IT MUST NEVER SEE.
 #   MONGODB_URI                    read-only dump (least-privilege Atlas user) and
 #                                  the run record in `backup_runs`
 #   BACKUP_GPG_PUBLIC_KEY          the PUBLIC key only, armored
 #   BACKUP_GPG_RECIPIENT           its 40-character fingerprint
-#   RCLONE_DRIVE_CLIENT_ID         the dedicated OAuth client (`rclone backup`)
-#   RCLONE_DRIVE_CLIENT_SECRET     that client's secret
-#   RCLONE_DRIVE_TOKEN_DEDICATED   the refresh token issued BY that client. A
-#                                  Google refresh token only refreshes with the
-#                                  client that issued it, so the older shared-client
-#                                  `RCLONE_DRIVE_TOKEN` is deliberately NOT used
-#                                  here: with the dedicated client it answers
-#                                  `unauthorized_client`. That secret and the
-#                                  `gdrive` remote are kept unchanged for rollback.
+#   BACKUP_R2_ACCESS_KEY_ID        the R2 API token. All three must be set: they
+#   BACKUP_R2_SECRET_ACCESS_KEY    supply the RCLONE_CONFIG_R2_* values, and the
+#   BACKUP_R2_ENDPOINT             repository VARIABLE BACKUP_CLOUD_REMOTE names
+#                                  the remote (`r2:inventoryai-backups/backups`
+#                                  by default). A partial set fails before the dump.
 #   MAIL_PROVIDER/BREVO_API_KEY/MAIL_FROM/BACKUP_ALERT_EMAIL   optional failure alert
-#   BACKUP_R2_ACCESS_KEY_ID        the OPTIONAL second offsite destination
-#   BACKUP_R2_SECRET_ACCESS_KEY    (Cloudflare R2). All three must be set, or none:
-#   BACKUP_R2_ENDPOINT             each supplies one RCLONE_CONFIG_R2_* value, and
-#                                  the repository VARIABLE
-#                                  BACKUP_CLOUD_REMOTE_SECONDARY names the remote
-#                                  (`r2:inventoryai-backups/backups` by default).
-#                                  With them absent this job uploads to Drive only,
-#                                  exactly as it did before R2 existed.
 # The GPG private key and its passphrase are NOT here and have no secret name in
 # this file: this job only ever encrypts to the public key.
 
@@ -88,7 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           # gpg and tar build and encrypt the archive; rclone is the only thing
-          # that talks to Drive. Nothing else is installed.
+          # that talks to R2. Nothing else is installed.
           sudo apt-get update -qq
           sudo apt-get install -y -qq gnupg tar rclone
           gpg --version | head -1
@@ -133,22 +126,15 @@ jobs:
           # The dead-man heartbeat. A URL here is a write capability, so it is a secret; when
           # it is absent the runner stays silent instead of failing the backup.
           BACKUP_HEARTBEAT_URL: ${{ secrets.BACKUP_HEARTBEAT_URL }}
-          BACKUP_CLOUD_REMOTE: ${{ vars.BACKUP_CLOUD_REMOTE || 'gdrive:InventoryAI-Backups' }}
+          BACKUP_CLOUD_REMOTE: ${{ vars.BACKUP_CLOUD_REMOTE || 'r2:inventoryai-backups/backups' }}
           BACKUP_ALERT_EMAIL: ${{ secrets.BACKUP_ALERT_EMAIL }}
           MAIL_PROVIDER: ${{ secrets.MAIL_PROVIDER }}
           MAIL_FROM: ${{ secrets.MAIL_FROM }}
           BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
-          # rclone reads its remote from the environment, so no config file is
-          # written to disk and the token never appears in an argument.
-          RCLONE_CONFIG_GDRIVE_TYPE: drive
-          RCLONE_CONFIG_GDRIVE_SCOPE: drive.file
-          RCLONE_CONFIG_GDRIVE_TOKEN: ${{ secrets.RCLONE_DRIVE_TOKEN_DEDICATED }}
-          RCLONE_DRIVE_CLIENT_ID: ${{ secrets.RCLONE_DRIVE_CLIENT_ID }}
-          RCLONE_DRIVE_CLIENT_SECRET: ${{ secrets.RCLONE_DRIVE_CLIENT_SECRET }}
-          # Read into neutral names, NOT into RCLONE_CONFIG_R2_*: a remote defined through
-          # the environment with empty values would turn "R2 is not configured" into a
-          # hard credential failure. The run step exports the real RCLONE_CONFIG_R2_* names
-          # only when all three values are present. Nothing here is ever printed.
+          # Read into neutral names, NOT into RCLONE_CONFIG_R2_*: a partial set here
+          # must fail with one clear message instead of becoming a half-defined
+          # remote. The run step exports the real RCLONE_CONFIG_R2_* names after it
+          # has proved all three are present. Nothing here is ever printed.
           R2_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
           R2_ENDPOINT: ${{ secrets.BACKUP_R2_ENDPOINT }}
@@ -160,37 +146,32 @@ jobs:
           if [ "${{ inputs.force }}" != "true" ]; then
             args+=(--skip-if-today)
           fi
-          # CLOUDFLARE R2 — the optional second offsite destination.
+          # CLOUDFLARE R2 — the only offsite destination.
           #
-          # Enabled only when ALL THREE values exist. A partial set is a broken set and
-          # fails here, before the dump, rather than producing a backup that silently has
-          # one destination. Only variable names and the non-secret remote path print.
+          # All three values are REQUIRED. A missing one fails here, before the dump,
+          # rather than producing a run whose archive never left the runner. Only
+          # variable names and the non-secret remote path print.
           #
           # The remote is passed as a FLAG, never as BACKUP_CLOUD_REMOTE_SECONDARY in the
           # step environment: the runner also reads that variable from the environment, so
-          # setting it here would enable R2 even with no credential at all.
-          if [ -n "${R2_ACCESS_KEY_ID:-}" ] && [ -n "${R2_SECRET_ACCESS_KEY:-}" ] && [ -n "${R2_ENDPOINT:-}" ]; then
-            R2_REMOTE="${{ vars.BACKUP_CLOUD_REMOTE_SECONDARY || 'r2:inventoryai-backups/backups' }}"
-            export RCLONE_CONFIG_R2_TYPE=s3
-            export RCLONE_CONFIG_R2_PROVIDER=Cloudflare
-            export RCLONE_CONFIG_R2_REGION=auto
-            # A bucket-scoped "Object Read & Write" token is refused the HeadBucket/ListBuckets
-            # probe rclone runs before its first upload, and rclone reacts by trying to CREATE
-            # the bucket — which the same token is refused. The upload then fails with
-            # `AccessDenied` on `CreateBucket`. Skipping the probe is the supported fix: the copy
-            # itself still fails loudly if the bucket name or the permission is wrong.
-            export RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true
-            export RCLONE_CONFIG_R2_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID"
-            export RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
-            export RCLONE_CONFIG_R2_ENDPOINT="$R2_ENDPOINT"
-            args+=(--cloud-secondary="$R2_REMOTE")
-            echo "r2      : second destination enabled at $R2_REMOTE"
-          elif [ -n "${R2_ACCESS_KEY_ID:-}${R2_SECRET_ACCESS_KEY:-}${R2_ENDPOINT:-}" ]; then
-            echo "::error::R2 is partially configured: set BACKUP_R2_ACCESS_KEY_ID, BACKUP_R2_SECRET_ACCESS_KEY and BACKUP_R2_ENDPOINT, or none of them."
+          # setting it here would enable a second destination the job does not intend.
+          if [ -z "${R2_ACCESS_KEY_ID:-}" ] || [ -z "${R2_SECRET_ACCESS_KEY:-}" ] || [ -z "${R2_ENDPOINT:-}" ]; then
+            echo "::error::R2 is not configured: set BACKUP_R2_ACCESS_KEY_ID, BACKUP_R2_SECRET_ACCESS_KEY and BACKUP_R2_ENDPOINT."
             exit 1
-          else
-            echo "r2      : not configured — uploading to $BACKUP_CLOUD_REMOTE only"
           fi
+          export RCLONE_CONFIG_R2_TYPE=s3
+          export RCLONE_CONFIG_R2_PROVIDER=Cloudflare
+          export RCLONE_CONFIG_R2_REGION=auto
+          # A bucket-scoped "Object Read & Write" token is refused the HeadBucket/ListBuckets
+          # probe rclone runs before its first upload, and rclone reacts by trying to CREATE
+          # the bucket — which the same token is refused. The upload then fails with
+          # `AccessDenied` on `CreateBucket`. Skipping the probe is the supported fix: the copy
+          # itself still fails loudly if the bucket name or the permission is wrong.
+          export RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true
+          export RCLONE_CONFIG_R2_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID"
+          export RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
+          export RCLONE_CONFIG_R2_ENDPOINT="$R2_ENDPOINT"
+          echo "r2      : offsite destination enabled at $BACKUP_CLOUD_REMOTE"
           node scripts/backup-daily.mjs "${args[@]}"
 
       - name: Remove the plaintext staging directory

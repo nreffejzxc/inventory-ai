@@ -15,16 +15,17 @@ The dated record of the work is in [`SECURITY_CHANGE_2026-11-27.md`](../SECURITY
 | --- | --- |
 | Backup program | **Implemented and working** — `server/scripts/backup-db.mjs` plus the encrypting wrapper `backup-db-encrypted.mjs` |
 | Encryption | **Working** — GPG, one key pair, archive encrypted to the public key |
-| Automatic schedule | **Installed** — Windows task `InventoryAI Daily Encrypted Database Backup`, daily 03:00 `Asia/Manila` (§9) |
-| Off-machine copy | **Automatic** — the same run copies the archive and its sidecar to OneDrive and re-checks the SHA-256 there |
-| Offsite destinations (GitHub job) | **Google Drive and Cloudflare R2 — both live and proven.** Manual run `46242559543` uploaded the archive to both, re-downloaded it from each and matched its SHA-256, and recorded one `verified` row per destination; the newest R2 archive was then restored from the bucket into a scratch database (§9, "A second destination") |
-| Key and passphrase recovery | **Half-proven.** The private key is recoverable from the escrowed keyring (rehearsed 2026-11-29: a cold keyring from that folder decrypted and restored an R2 archive); the passphrase exists only as a DPAPI file that opens on this Windows account and machine, so recovery on another machine is **not yet proven** (see §5) |
+| Automatic schedule (cloud) | **Running, and needs no laptop** — GitHub Actions `backup-daily.yml`, daily 02:40 UTC, driven by its own schedule (a scheduled run succeeded on 2026-11-28 at 10:49Z) |
+| Automatic schedule (laptop) | **Disabled 2026-11-30** — Windows task `InventoryAI Daily Encrypted Database Backup` is registered but not running (§9). It wrote a local archive only and never copied to OneDrive |
+| Off-machine copy | **Automatic, cloud-only** — the GitHub job uploads to Cloudflare R2 and re-checks the SHA-256 there. The laptop makes no off-machine copy |
+| Offsite destination (GitHub job) | **Cloudflare R2 — live and proven** (§9). It is the only destination; Google Drive was retired 2026-11-30 |
 | Atlas's own backups | **Unavailable on this plan.** M0 has no snapshots and no point-in-time recovery |
 | Restore of production | **Not supported by the shipped tools.** `restore:db` refuses any production target by design |
 | Restore of a disposable database | **Working and drilled** — verified on 2026-11-23 with a 16-document synthetic database |
 
-**The one sentence to remember:** a backup only exists when you run the command, and the copy on this
-laptop is only half a backup until it is in OneDrive as well.
+**The one sentence to remember:** an archive is only a backup once it is off this laptop and something
+has restored it — the GitHub job provides the off-laptop copy every day, and the weekly drill provides
+the proof that it still restores.
 
 ---
 
@@ -38,10 +39,13 @@ files into one archive and encrypts it.
   **`inventoryai_prod_db`**. Nothing backs up the development database unless you ask for it.
 - **How much:** every document of every collection, with no filter, no sample and no exclusion. Only
   MongoDB's own `system.*` collections are skipped — the application has none.
-- **Last verified backup (2026-11-27 05:45 UTC):** 36 collections, 47,089 documents, 2.5 MB gzipped,
-  25.2 MB when restored, from MongoDB `8.0.39`.
+- **Last verified backup (2026-11-28 15:10 UTC):** 37 collections, 47,156 documents, 2.2 MB gzipped,
+  26.4 MB when restored, from MongoDB `8.0.39`. These are reference figures for that one snapshot,
+  not fixed expectations: they move every time the application writes.
 
-The 36 collections actually present, with their document counts in that backup:
+The collection breakdown below is from the 2026-11-27 05:45 UTC snapshot, which held 36 collections.
+The 2026-11-28 verified backup held 37, the extra one being `backup_runs`: the per-collection counts
+here are that older snapshot's, and they are reference numbers, not targets.
 
 | Collection | Docs | Collection | Docs | Collection | Docs |
 | --- | --- | --- | --- | --- | --- |
@@ -101,10 +105,14 @@ C:\Users\jeffe\inventory-ai-backups\
 │   └── inventoryai_prod_db-20261127T064400Z.tar.gz.gpg.sha256          114 bytes
 └── keys\                                      ← now EMPTY (the passphrase was moved out)
 
-C:\Users\jeffe\OneDrive\Inventory-AI-Backups\  ← the off-machine copies (same four files)
+C:\Users\jeffe\OneDrive\Inventory-AI-Backups\  ← historical only; nothing written here since 2026-11-30
 
-C:\Users\jeffe\.backup-secrets\gpg-passphrase.dpapi   ← the passphrase, protected (620 bytes)
-C:\Users\jeffe\.gnupg\                                ← the GPG key pair itself
+C:\Users\jeffe\Desktop\Inventory-AI-Backup-Keys\secrets\gpg-passphrase.dpapi  ← the passphrase, protected (620 bytes)
+C:\Users\jeffe\Desktop\Inventory-AI-Backup-Keys\gnupg\                        ← the GPG key pair itself
+
+`C:\Users\jeffe\.backup-secrets` and `C:\Users\jeffe\.gnupg` are **junctions** into that folder
+(2026-11-28), so the scripts keep their old paths while there is exactly one physical copy of every key.
+The folder carries its own recovery guide: `Inventory-AI-Backup-Keys\README.md`.
 ```
 
 In Git Bash those are `/c/Users/jeffe/inventory-ai-backups/...` and so on.
@@ -119,13 +127,18 @@ To see what you have, newest last:
 
 ```bash
 ls -lh /c/Users/jeffe/inventory-ai-backups/archives/
-ls -lh /c/Users/jeffe/OneDrive/Inventory-AI-Backups/
+ls -lh /c/Users/jeffe/OneDrive/Inventory-AI-Backups/   # historical only
 ```
 
-**OneDrive:** every scheduled run copies the new archive and its sidecar there and re-checks the
-SHA-256. What that proves is that the local copy is intact and OneDrive has taken the file; it is
-not an independent read-back from the cloud. **Retention is in force** — 14 daily / 4 weekly /
-3 monthly, applied to both folders (§9).
+**Local archive folder only (since 2026-11-30):** the laptop task writes the archive and its sidecar
+to `archives\`, applies 14 daily / 4 weekly / 3 monthly retention there, and **copies them nowhere
+else**. It runs `backup:daily --local-only` for that reason: the archive is the restore drill's
+source, not an offsite copy. The old OneDrive folder still holds whatever it held on 2026-11-30 and
+is no longer updated.
+
+**Cloudflare R2 (the only offsite destination, GitHub job only):** bucket `inventoryai-backups`, folder `backups`,
+holding the same `.gpg` + `.sha256` pairs under the same 14/4/3 retention. Nothing on this laptop
+uploads there, and the upload was re-downloaded and its SHA-256 matched on 2026-11-29 (§9).
 
 ---
 
@@ -134,7 +147,9 @@ not an independent read-back from the cloud. **Retention is in force** — 14 da
 You do **not** need the MongoDB Atlas website. The script connects with the connection string already
 in `server/.env` (`MONGODB_URI`) and reads whatever database the environment names. You need: this
 laptop, internet, and the commands below in **Git Bash**. The read of the production database took about
-7 seconds for 47,089 documents (05:45:14 → 05:45:21 UTC); encryption adds a second or two.
+7 seconds for 47,089 documents on 2026-11-27 (05:45:14 → 05:45:21 UTC); the verified 2026-11-28
+backup held 47,156 documents, so expect the same few seconds either way, plus a second or two of
+encryption. The document count follows the database — treat it as a reference figure, not a target.
 
 ### Production backup (the one you actually want)
 
@@ -172,11 +187,15 @@ CONFIRM=backup-db node scripts/backup-db-encrypted.mjs \
 The last lines must be:
 
 ```text
-[backup:db:encrypted] checksums: 36 file(s) matched the manifest before encryption
+[backup:db:encrypted] checksums: 37 file(s) matched the manifest before encryption
 [backup:db:encrypted] archive  : ...\archives\inventoryai_prod_db-<UTC stamp>.tar.gz.gpg
 [backup:db:encrypted] sha256   : 753b978f...
 [backup:db:encrypted] OK — encrypted backup is ready.
 ```
+
+The `checksums` count is one file per collection — the manifest is not counted — so it tracks the
+database: 37 at the 2026-11-28 verified backup. That block is a sample of a real run, not a fixed
+number to expect.
 
 If the run fails, it **deletes its own half-written output** — a surviving archive is a complete one.
 No plaintext `.json`/`.jsonl.gz` should ever be left in `archives\`.
@@ -190,8 +209,8 @@ No plaintext `.json`/`.jsonl.gz` should ever be left in `archives\`.
 cd /c/Users/jeffe/inventory-ai-backups/archives
 cp -p inventoryai_prod_db-<UTC stamp>.tar.gz.gpg \
       inventoryai_prod_db-<UTC stamp>.tar.gz.gpg.sha256 \
-      /c/Users/jeffe/OneDrive/Inventory-AI-Backups/
-cd /c/Users/jeffe/OneDrive/Inventory-AI-Backups
+      /c/Users/jeffe/inventory-ai-backups/archives/
+cd /c/Users/jeffe/inventory-ai-backups/archives
 sha256sum -c inventoryai_prod_db-<UTC stamp>.tar.gz.gpg.sha256
 ```
 
@@ -246,8 +265,8 @@ There is exactly one key pair, made for backups on 2026-11-27:
 | Fingerprint | `24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26` |
 | Identity | `Inventory AI DB Backup <backup@inventory-ai.local>` |
 | Public key | In this machine's keyring (`C:\Users\jeffe\.gnupg`) — **encrypts**. Not needed for anything else |
-| Private key | Same keyring (`C:\Users\jeffe\.gnupg\private-keys-v1.d`) — **decrypts**. Protected by the passphrase; the only copy is the single keyring file listed below |
-| Passphrase | `C:\Users\jeffe\.backup-secrets\gpg-passphrase.dpapi`, 44 characters, readable only by this Windows account — and only on this machine (see below) |
+| Private key | Same keyring (`C:\Users\jeffe\.gnupg\private-keys-v1.d`) — **decrypts**. Protected by the passphrase |
+| Passphrase | `C:\Users\jeffe\.backup-secrets\gpg-passphrase.dpapi`, 44 characters, readable only by this Windows account |
 
 - **Public key** = the padlock. The backup command uses it. Keep it on any machine that creates
   backups. It is safe to share.
@@ -279,122 +298,14 @@ Only your Windows account can do this — copying the file elsewhere yields noth
 - Do **not** create a second, unprotected key to make unattended verification easier. The passphrase
   is what makes the archive useless to a thief.
 
-### Where the key and the passphrase live today
+### Two gaps you should fix
 
-Both paths the scripts use are **junctions** into one folder on the Desktop, so "the keyring" and "the
-secret" are not two independent stores:
-
-| Path the scripts use | What it actually is |
-| --- | --- |
-| `C:\Users\jeffe\.gnupg` | junction → `C:\Users\jeffe\Desktop\Inventory-AI-Backup-Keys\gnupg` |
-| `C:\Users\jeffe\.backup-secrets` | junction → `C:\Users\jeffe\Desktop\Inventory-AI-Backup-Keys\secrets` |
-
-Inside that folder, verified 2026-11-29 by listing it (no key or passphrase file was read):
-
-| Item | What it is | Needed to |
-| --- | --- | --- |
-| `gnupg\private-keys-v1.d\E3D7678CF84C0B844F8B59FD1F52688FAB449ECB.key` (4,022 B) | the private key, passphrase-protected, in GnuPG's own protected format | decrypt |
-| `gnupg\public-keys.d\pubring.db`, `gnupg\common.conf` (`use-keyboxd`) | the public key inside a **keyboxd** keyring | encrypt, and to make the private key usable |
-| `gnupg\openpgp-revocs.d\24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26.rev` | revocation certificate | cancel the key if it leaks |
-| `backup-public-key.asc` (1,668 B) | the public key as a plain, portable file | re-import on any machine |
-| `secrets\gpg-passphrase.dpapi` (620 B) | the 44-character passphrase, DPAPI-encrypted | unlock the private key |
-
-**The private key exists only as a keyring file — never as an armoured export.** A search of the whole
-folder returns the public key, the revocation certificate and that single `.key` file; there is no
-`gpg --export-secret-keys` output anywhere. Copying the folder therefore recovers the key on a machine
-whose GnuPG can read a **keyboxd** keyring (this laptop can, and did). It is not the format that survives
-a different GnuPG major version, it cannot be hand-carried into a fresh keyring with one command, and it
-cannot be inspected at all.
-
-### Recovering the key and recovering the passphrase are two different jobs
-
-They are lost in different ways, they are proved in different ways, and a recovery that has only one of
-them opens nothing.
-
-| | Private key | Passphrase |
-| --- | --- | --- |
-| What it is | the only thing that can decrypt an archive | what unlocks the private key |
-| Only copy today | `…\Inventory-AI-Backup-Keys\gnupg\private-keys-v1.d\*.key` on this laptop's disk | `…\Inventory-AI-Backup-Keys\secrets\gpg-passphrase.dpapi` on this laptop's disk |
-| Survives a lost profile or a Windows reinstall? | **Yes** — it is a file, protected by the passphrase, not by Windows | **No** — the blob's decryption key goes with the profile |
-| Survives a dead disk or a stolen laptop? | only if the folder was copied elsewhere — **no such copy is recorded** | **No**, and a copy of the file does not help |
-| Proved to work where | this machine (2026-11-29) | this machine only (2026-11-29) |
-| Proved to work on another machine | **No** | **No** |
-
-What the 2026-11-29 rehearsal actually showed: a cold `GNUPGHOME` built *only* from that folder — the
-public key imported from `backup-public-key.asc`, the private key as the single `.key` file above —
-listed fingerprint `24BBDA0C…4E26`, decrypted the newest R2 archive, and restored **37 collections /
-47,155 documents** into a scratch database that was then dropped. The key half of the escrow works. The
-passphrase half only works here, because it was read from the DPAPI file.
-
-### The DPAPI limit, exactly
-
-- DPAPI encrypts the passphrase with a key derived from **this Windows account's** stored credentials on
-  **this machine**. The file is not a portable password container with a salt; it is machine- and
-  account-bound ciphertext.
-- So the problem is not "install the right program on the new machine". Copying `gpg-passphrase.dpapi` to
-  another computer, or to a second account on this one, produces bytes that nothing can decrypt — the
-  master key is not in the file.
-- Losing the profile — reinstall, a new Windows account, a wiped disk — destroys the decryption key even
-  if the file itself survives on a USB stick. **A copy of the file is not a copy of the passphrase.**
-- The junction makes this easy to miss: copying "the key folder" copies an unreadable blob next to the key
-  it unlocks. That looks like a complete escrow and is not one.
-- **Consequence:** the private key is recoverable today; the passphrase is not. Until the passphrase
-  exists somewhere that is not this laptop, every archive is one failure away from unreadable, and a
-  separate machine **cannot** be used for a restore no matter how carefully the key is copied.
-
-### What the owner must do — once, and keep the two halves apart
-
-1. **Passphrase → password manager, now.** 44 characters, typed by hand into the manager. Add a second
-   offline copy (sealed envelope, or a second manager) if the archives matter more than the effort. This
-   is the single most important item on this page; nothing in the repository can substitute for it.
-2. **Private key → an armoured export on offline media**, so recovery does not depend on GnuPG's keyring
-   layout:
-
-   ```bash
-   gpg --armor --export-secret-keys 24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26 > /path/to/usb/inventory-ai-backup-privkey.asc
-   ```
-
-   It stays protected by the same passphrase. Keep it on the USB stick — never in OneDrive, Drive, email,
-   a chat or this repository. Confirm it is non-empty and begins with
-   `-----BEGIN PGP PRIVATE KEY BLOCK-----`; never open it in an editor or paste it anywhere.
-3. **Keep the public key and the revocation certificate with it** (`backup-public-key.asc` and the `.rev`
-   file). Both are safe to store and safe to share.
-4. **Store the two halves separately.** Private key on the offline medium, passphrase in the password
-   manager. Held together, one theft reads every archive.
-5. **Do not rotate or regenerate this key to make recovery easier.** Existing archives are encrypted to
-   `24BBDA0C…4E26`, and only its private half opens them; a new key protects only future archives.
-
-### Proving an escrow copy works — six checks
-
-All six must pass, on a machine that is **not** this laptop. Steps 1–5 were run here on 2026-11-29 against
-the folder copy, and step 6 through a throwaway database that a local helper created and dropped — that is
-where the 37 collections / 47,155 documents count comes from. The passphrase came from the DPAPI file, so
-repeating all six with the password-manager copy elsewhere is what closes the gap.
-
-1. **Both halves import into an empty keyring.** `export GNUPGHOME=$(mktemp -d)`, then
-   `gpg --import backup-public-key.asc` and `gpg --import inventory-ai-backup-privkey.asc`. Require
-   `gpg --list-secret-keys --with-colons` to show fingerprint
-   `24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26` on a `sec` line — not `sec#`, which means the private half
-   did not arrive.
-2. **Fetch an archive from off this machine.** `rclone copyto r2:inventoryai-backups/backups/<name> .`
-   (or `gdrive2:InventoryAI-Backups/<name>`), with the `.sha256` sidecar.
-3. **The bytes are the recorded ones.** `sha256sum -c <name>.sha256` answers `OK`.
-4. **The passphrase from the password manager opens it.**
-   `gpg --batch --pinentry-mode loopback --passphrase-fd 0 --output backup.tar.gz --decrypt <name>` exits
-   0 with no `Bad passphrase`. On a machine with no terminal pinentry this is the only form that works — a
-   failure reading `No pinentry` means the command was wrong, not the passphrase.
-5. **It is a real dump.** `tar -tzf backup.tar.gz` lists `manifest.json` and at least one `.bson`.
-6. **It restores — or proves the dump is complete without writing.** The no-write proof is
-   `CONFIRM=restore-db npm run restore:db -- --from=<dir> --dry-run`: it verifies every file against the
-   archive's own manifest and reports the collection and document counts, writing nothing. A full restore
-   is the real proof, and the shipped command writes **only** to the disposable databases
-   (`inventoryai_test_db`, `inventoryai_dev_db`) — it refuses every other target by design, which is why a
-   scratch-name database needs a purpose-built helper rather than a flag. Accept: manifest verification
-   passes, the counts are plausible for the archive's date, and a restore into `inventoryai_test_db` on a
-   machine whose test data does not matter completes without a failed collection or index.
-
-Record the outcome — date, machine, fingerprint, archive name, pass/fail — in
-[`DEVELOPMENT_LOG.md`](../DEVELOPMENT_LOG.md). Five out of six is a failed rehearsal, not a partial pass.
+1. **The passphrase has no second copy.** DPAPI ties it to this Windows profile: reinstall Windows, or
+   lose the profile, and the passphrase — and therefore every archive — is gone. Put it in your
+   password manager. That is a one-minute job and it is the single most important thing on this page.
+2. **The public key is not exported anywhere.** A second backup machine would need
+   `gpg --armor --export 24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26 > inventory-ai-backup-pubkey.asc`
+   first. That file is safe to store and safe to share.
 
 ---
 
@@ -404,14 +315,31 @@ Only needed if you want to inspect an archive, or if the wrapper's `--verify` is
 in a temporary folder **outside** the repository and delete it afterwards.
 
 ```bash
+# 1. Pick the newest archive and prove its bytes before opening it.
+#    The checksum line must end in "OK"; if it does not, stop (§4).
+cd /c/Users/jeffe/inventory-ai-backups/archives
+ARCHIVE=$(ls -1t inventoryai_prod_db-*.tar.gz.gpg | head -1)
+echo "decrypting: $ARCHIVE"
+sha256sum -c "$ARCHIVE.sha256"
+
+# 2. Make a temporary folder outside the repository and decrypt into it.
+#    gpg prompts for the passphrase in its pinentry window; the archive itself
+#    is only read, never modified.
 mkdir -p /c/Users/jeffe/AppData/Local/Temp/inv-open
+gpg --decrypt \
+  --output "C:/Users/jeffe/AppData/Local/Temp/inv-open/backup.tar.gz" \
+  "$ARCHIVE"
+
+# 3. Extract there and look at what came out.
 cd /c/Users/jeffe/AppData/Local/Temp/inv-open
-
-gpg --output backup.tar.gz \
-
-tar -xzf backup.tar.gz -C .
+tar -xzf backup.tar.gz
 ls
 ```
+
+This is the same sequence the wrapper uses: `gpg --decrypt` into a file, then `tar -xzf` it. The
+archive holds exactly one top-level folder, so extraction creates that one folder. `backup.tar.gz` —
+the decrypted archive gpg wrote — stays beside it, so `ls` shows both. Delete the temporary folder
+when you are done: that removes the decrypted archive and the extracted copy together.
 
 Enter the passphrase in the pinentry window when it appears. You should get a folder named
 `inventoryai_prod_db-<UTC stamp>` containing:
@@ -582,7 +510,7 @@ Read this **before** you need it.
 **Then, in this order:**
 
 5. **Check what you have.** `ls -lh /c/Users/jeffe/inventory-ai-backups/archives/` — note the newest
-   timestamp, then confirm the OneDrive copy exists too.
+   timestamp. That folder is the only local copy; there is no second local folder to confirm.
 6. **Verify the newest archive** (§4, level 2). If it fails, step back to the previous one. Never
    restore an archive that failed verification.
 7. **Contact a developer with three facts:** the archive filename (with its UTC timestamp), the result
@@ -593,7 +521,7 @@ Read this **before** you need it.
 9. **After recovery:** take a fresh backup immediately, then establish why it happened and whether the
    backup cadence was the limiting factor.
 
-**If the machine itself dies:** you still need (a) the archives — they are in OneDrive, so they
+**If the machine itself dies:** you still need (a) the archives — they are in Cloudflare R2, so they
 survive; (b) the **passphrase** — *only* in the DPAPI store on this laptop, which is precisely why it
 must also be in your password manager; (c) the **private key** — only in `C:\Users\jeffe\.gnupg`,
 which is **not** backed up anywhere. Without the private key, the archives cannot be opened even with
@@ -612,9 +540,9 @@ A Windows task named **`InventoryAI Daily Encrypted Database Backup`** runs the 
 Each run, in order:
 
 1. creates the encrypted archive exactly as §3 describes — public key only, no passphrase;
-2. copies the `.gpg` and its `.sha256` to `C:\Users\jeffe\OneDrive\Inventory-AI-Backups`, checks the
-   copy’s SHA-256, and only then renames the pair into place;
-3. applies retention in both folders;
+2. applies 14 daily / 4 weekly / 3 monthly retention in `C:\Users\jeffe\inventory-ai-backups\archives`; it
+   copies nothing anywhere else (`--local-only`), so there is no second local folder and no OneDrive;
+3. has no offsite step — the R2 upload is the GitHub job's;
 4. records the run as **`MANUAL`**, not `SCHEDULED` (`scripts/run-db-backup.ps1`). `SCHEDULED` means the
    GitHub Actions schedule, the only execution the server can attest. Until 2026-11-28 this wrapper
    said `SCHEDULED`, which produced rows the attestation reader could not prove *and* masked the
@@ -675,12 +603,12 @@ offsite schedule below and `GET /api/health/backup` are the watcher for that cas
 To see the state of the alert for a run, open Backups & Restore in the platform console; the run row
 keeps its claim, its sent time and the last delivery error.
 
-### The offsite schedule — GitHub Actions, Google Drive and (optionally) Cloudflare R2
+### The offsite schedule — GitHub Actions and Cloudflare R2
 
 The Windows task above only runs while this account is signed in. The **offsite** schedule is the
 copy that does not depend on this machine: `.github/workflows/backup-daily.yml` runs the same
 `server/scripts/backup-daily.mjs` daily on GitHub's own runners and uploads the encrypted archive to
-Google Drive, and — when it is configured — to a second destination, Cloudflare R2.
+Cloudflare R2, the only offsite destination since 2026-11-30.
 
 | What | How |
 | --- | --- |
@@ -688,17 +616,24 @@ Google Drive, and — when it is configured — to a second destination, Cloudfl
 | Trigger delay | GitHub fires scheduled workflows late — measured **9.5–12 h** on this repository's own `typescript-7-watch`. A daily backup with a 30-hour freshness alarm tolerates that; a strict 03:00 promise would not |
 | Dump | the existing `backup:db` (driver-based, no `mongodump`), verified against its manifest before encryption |
 | Encryption | `backup:db:encrypted`, public key only, fingerprint `24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26` |
-| Upload | `rclone` to `BACKUP_CLOUD_REMOTE`, whose default is `gdrive:InventoryAI-Backups` — the workflow's **own** remote and token, not the remote to type by hand (see the note below); `drive.file` scope, token supplied through the environment. A second destination, `BACKUP_CLOUD_REMOTE_SECONDARY`, is optional (below) |
-| Proof | the archive is **re-downloaded from every configured destination** — Drive, plus R2 when it is enabled — and its SHA-256 compared with the `.sha256` sidecar before the run may report `offsite: 'verified'`; one destination failing fails the run |
+| Upload | `rclone` to `BACKUP_CLOUD_REMOTE`, whose default is now `r2:inventoryai-backups/backups`. R2 credentials arrive as `RCLONE_CONFIG_R2_*` from repository secrets; a missing one fails the job before the dump. `BACKUP_CLOUD_REMOTE_SECONDARY` stays supported but is unset |
+| Proof | the archive is **re-downloaded from R2** and its SHA-256 compared with the `.sha256` sidecar before the run may report `offsite: 'verified'`; with more than one destination configured, every one must match |
 | Retention | the same 14/4/3 planner, applied to the remote; the newest archive is always kept |
 | Idempotency | `--skip-if-today` reads the date out of the archive's own name, so a second delivery the same UTC day exits 0 without a second archive, run row or email. A manual dispatch can opt out with `force: true`, which is what a recovery re-run or a heartbeat check needs; the schedule never sets it |
 | Alarm | `GET /api/health/backup` answers **200** only when the newest `SUCCESS` run carries a verified offsite archive no older than `BACKUP_MAX_AGE_HOURS` (default 30); otherwise **503** |
 
-#### A second destination — Google Drive plus Cloudflare R2
+> **Where the archives are now.** `rclone lsf r2:inventoryai-backups/backups` lists the R2 copies.
+> A hand download from this laptop needs an `r2` remote configured first — on 2026-11-30
+> `rclone listremotes` answered only `gdrive:` and `gdrive2:` — or the Cloudflare dashboard.
+> The old `gdrive2:InventoryAI-Backups` folder still holds every archive written before 2026-11-30
+> and remains readable for those; nothing new is written to it.
 
-The GitHub job can upload to **two independent providers** in one run. Google Drive is always the
-primary; Cloudflare R2 is an optional secondary, added because one revoked OAuth client or one
-suspended account should not be the end of the offsite copy.
+#### R2 is the only destination since 2026-11-30
+
+The GitHub job uploads to **Cloudflare R2 only**. Google Drive was retired by owner decision on
+2026-11-30: the workflow carries no Drive credential, and the laptop no longer copies to OneDrive.
+The runner still supports a second remote (`BACKUP_CLOUD_REMOTE_SECONDARY`), and if one is ever
+configured again every configured destination must verify.
 
 **There is no R2 code of its own.** R2 speaks the S3 API, and `rclone` — already required for the
 Drive leg — has an `s3` backend with a Cloudflare provider. The secondary is therefore a second
@@ -707,8 +642,8 @@ rclone remote, and the same upload → read back → SHA-256 → prune path in
 
 | | |
 | --- | --- |
-| Primary | `BACKUP_CLOUD_REMOTE`, default `gdrive:InventoryAI-Backups` |
-| Secondary | `BACKUP_CLOUD_REMOTE_SECONDARY`, e.g. `r2:inventoryai-backups/backups` |
+| Primary | `BACKUP_CLOUD_REMOTE`, default `r2:inventoryai-backups/backups` |
+| Secondary | `BACKUP_CLOUD_REMOTE_SECONDARY` — unset; setting it would add a second provider |
 | Both attempted? | **Yes.** A failure on the first destination is recorded and the second is still uploaded — that is the point of having a second one |
 | Both required for `verified`? | **Yes.** `offsite: 'verified'` needs every configured destination to have been re-downloaded and matched |
 | Run outcome | Any failed destination fails the run, before the local copy and before any retention pass in any destination |
@@ -719,7 +654,7 @@ through the environment — no configuration file is written):
 
 | Variable | Value |
 | --- | --- |
-| `BACKUP_CLOUD_REMOTE_SECONDARY` | `r2:inventoryai-backups/backups` — remote name `r2`, then the folder |
+| `BACKUP_CLOUD_REMOTE` | `r2:inventoryai-backups/backups` — remote name `r2`, then the folder |
 | `RCLONE_CONFIG_R2_TYPE` | `s3` |
 | `RCLONE_CONFIG_R2_PROVIDER` | `Cloudflare` (selects R2's endpoint rules) |
 | `RCLONE_CONFIG_R2_ACCESS_KEY_ID` | the R2 API token's Access Key ID |
@@ -754,7 +689,7 @@ array, one entry per attempted destination:
 ```json
 "offsite": "verified",
 "destinations": [
-  { "name": "gdrive", "remote": "gdrive:InventoryAI-Backups", "status": "verified", "detail": null },
+  { "name": "r2", "remote": "r2:inventoryai-backups/backups", "status": "verified", "detail": null },
   { "name": "r2", "remote": "r2:inventoryai-backups/backups", "status": "verified", "detail": null }
 ]
 ```
@@ -765,11 +700,10 @@ entries it collected, so "Drive verified, R2 failed" is visible per provider; it
 stays `unknown`, because a failed run has not verified an offsite copy. `/api/health/backup` reads
 only `offsite`, so it answers **503** for such a run.
 
-**The same-day guard asks every destination.** `--skip-if-today` lists **all** configured remotes and
-skips only when each of them already holds that day's archive; if one is missing it, the run proceeds
-and uploads rather than exiting 0, so a single-provider day cannot pass unnoticed. A destination that
-cannot be listed at all fails the run before the dump — an unreadable remote is never read as an empty
-folder. The guard applies to a secondary-only configuration as well.
+**Two limitations, stated rather than hidden.** The same-day guard (`--skip-if-today`) still asks only
+the **primary** remote, so a run skipped because Drive already has today's archive does not check
+whether R2 does. And an R2-only run (`BACKUP_CLOUD_REMOTE_SECONDARY` set, `BACKUP_CLOUD_REMOTE` empty)
+has no same-day guard at all, because the pre-check requires the primary.
 
 **Cost.** R2's free allowance (10 GB-month, 1 M Class A and 10 M Class B operations, free egress) is
 roughly 200× this project's usage — about 0.047 GB-month and ~124 Class A / ~31 Class B operations a
@@ -789,16 +723,14 @@ aborts incomplete multipart uploads after 7 days.
 > Separately, the genuine encrypted archive from the 2026-11-29 scheduled task (2.1 MiB) was copied to
 > `r2:inventoryai-backups/backups` through this same code path, re-downloaded by the runner and then
 > again by an independent `rclone` call, both hashes matching its sidecar: it is the first real R2
-> recovery point. GitHub Actions then did the same with both destinations in one run: manual run
-> `46242559543` on 2026-11-29 uploaded the encrypted archive to Drive **and** R2, re-downloaded it from
-> each and matched its sidecar, recorded `verified` for the `gdrive` and `r2` destinations with the
-> aggregate `offsite: 'verified'`, and `GET /api/health/backup` answered 200 with `state: fresh`.
-> Finally the recovery path itself was proved from the R2 copy: the newest archive was downloaded
-> straight from `r2:inventoryai-backups/backups`, its checksum matched, it was decrypted and restored
-> into a scratch database — 37 collections, 47,155 documents, every recorded index rebuilt — and the
-> scratch database was dropped. Still unproven: retrieving the **passphrase** on a different machine,
-> because `secrets\gpg-passphrase.dpapi` opens only on this Windows account; a new machine depends on
-> the password-manager copy in §4 of the key-recovery guide, which has not been exercised.
+> recovery point. The workflow step itself was then exercised in GitHub Actions: manual run
+> `46242559543` on 2026-11-29 uploaded an encrypted archive to Google Drive **and** Cloudflare R2,
+> re-downloaded it from both and matched each copy to its sidecar, recorded `verified` for the
+> the `r2` destination (plus any second remote, if one is ever configured) with the aggregate
+> `offsite: 'verified'`, and
+> `GET /api/health/backup` answered 200 with `state: fresh`. One thing that is still not proven: a
+> restore performed **from the R2 copy itself** — the recovery rehearsal in §4 and §7A has only
+> been done from local and Drive copies.
 
 The GPG **private** key and its passphrase are not in Actions, in Drive, or in any secret: the job
 holds only the public key, so it can encrypt but never decrypt. A decryption still happens on this

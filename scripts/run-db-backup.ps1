@@ -1,20 +1,29 @@
 # One unattended production database backup, for the Windows Scheduled Task.
 #
-# Creates the encrypted archive, copies it and its sidecar to OneDrive, verifies
-# the copy's SHA-256 and applies 14 daily / 4 weekly / 3 monthly retention. All
-# of that is server/scripts/backup-daily.mjs; this wrapper only supplies the
-# environment and the log, so the task definition stays one line and the same
-# command can be run by hand.
+# Creates the encrypted archive in the local archive folder and applies
+# 14 daily / 4 weekly / 3 monthly retention to it. That is the whole job.
+#
+# THE OFFSITE COPY IS NOT MADE HERE ANY MORE. Cloudflare R2 is the only offsite
+# destination, and the GitHub Actions schedule (`.github/workflows/backup-daily.yml`)
+# is what writes to it — with credentials this laptop does not have. This task's
+# archive exists so the weekly restore drill has a local archive to restore; it is
+# not, on its own, a backup.
+#
+# All of the work below is server/scripts/backup-daily.mjs; this wrapper only
+# supplies the environment and the log, so the task definition stays one line and
+# the same command can be run by hand.
 #
 # No passphrase, private key or database credential is stored here: encryption
 # uses the public key only, and the connection string comes from server/.env.
 #
 # Run by hand:  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-db-backup.ps1
-# Exit codes:   0 = archive created, copied and verified; anything else = failed.
+# Exit codes:   0 = archive created, verified and pruned; anything else = failed.
 
 param(
-    [string]$ArchiveDir = 'C:\Users\jeffe\inventory-ai-backups\archives',
-    [string]$CopyDir = 'C:\Users\jeffe\OneDrive\Inventory-AI-Backups',
+    # Defaulted from $env:USERPROFILE, not from a fixed path: the same script has
+    # to work on whatever machine the task is registered on. A new laptop needs no
+    # edit here — it registers its own task and uses its own profile.
+    [string]$ArchiveDir = "$env:USERPROFILE\inventory-ai-backups\archives",
     [string]$Recipient = '24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26',
     [int]$Daily = 14,
     [int]$Weekly = 4,
@@ -27,7 +36,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $serverRoot = Join-Path $repoRoot 'server'
 $logDir = Join-Path $env:LOCALAPPDATA 'InventoryAI'
 $logPath = Join-Path $logDir 'db-backup-scheduler.log'
-New-Item -ItemType Directory -Force -Path $logDir, $CopyDir | Out-Null
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
 # A scheduled job writes to this file forever; cap it so it cannot grow without
 # bound. The previous log is kept as .1 — enough to see two consecutive runs.
@@ -60,8 +69,9 @@ function Invoke-Node {
 
 try {
     # The console owns the schedule. When it has written a configuration file, that
-    # file decides the directories, recipient and retention for this run; an
+    # file decides the directory, recipient and retention for this run; an
     # explicitly passed parameter still wins, so a manual invocation can override.
+    # `copyDir` is deliberately no longer read: there is no local second copy.
     $consoleConfig = $env:PLATFORM_BACKUP_CONFIG
     if (-not $consoleConfig) {
         $consoleConfig = Join-Path $env:USERPROFILE 'inventory-ai-backups\console-config.json'
@@ -71,9 +81,6 @@ try {
             $settings = Get-Content -LiteralPath $consoleConfig -Raw | ConvertFrom-Json
             if (-not $PSBoundParameters.ContainsKey('ArchiveDir') -and $settings.archiveDir) {
                 $ArchiveDir = [string]$settings.archiveDir
-            }
-            if (-not $PSBoundParameters.ContainsKey('CopyDir') -and $settings.copyDir) {
-                $CopyDir = [string]$settings.copyDir
             }
             if (-not $PSBoundParameters.ContainsKey('Recipient') -and $settings.recipient) {
                 $Recipient = [string]$settings.recipient
@@ -95,7 +102,7 @@ try {
         }
     }
 
-    Write-SchedulerLog "target    : $ArchiveDir -> $CopyDir (retention $Daily/$Weekly/$Monthly)"
+    Write-SchedulerLog "target    : $ArchiveDir (local archive only; R2 upload is the GitHub job's; retention $Daily/$Weekly/$Monthly)"
 
     # The production target is named explicitly. `NODE_ENV=production` is what
     # env.ts requires before it will resolve inventoryai_prod_db at all, and
@@ -169,10 +176,13 @@ try {
     }
 
     Write-SchedulerLog "starting encrypted production backup (task run)"
+    # `--local-only` is what replaces the removed OneDrive copy: it tells the runner
+    # that this archive is meant to stay in this folder (the drill's source), so the
+    # "a backup on one disk is not a backup" refusal does not apply. It never uploads.
     $nodeArgs = @(
         $scriptPath,
         "--out=$ArchiveDir",
-        "--copy-to=$CopyDir",
+        "--local-only",
         "--recipient=$Recipient",
         "--daily=$Daily",
         "--weekly=$Weekly",
