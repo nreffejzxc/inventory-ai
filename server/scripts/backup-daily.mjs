@@ -245,6 +245,15 @@ async function main() {
     argValue('--skip-if-recent') || process.env.BACKUP_SKIP_IF_RECENT_HOURS,
     '--skip-if-recent',
   );
+  // ONE QUESTION, NOT TWO. The two guards answer different questions — "has today been
+  // backed up?" and "has this interval been covered?" — and letting the interval guard
+  // silently win would make a caller that passed both behave unlike what it says. A
+  // caller that wants no pre-check passes neither.
+  if (skipIfToday && skipIfRecent > 0) {
+    throw new BackupSafetyError(
+      'pass either --skip-if-today or --skip-if-recent, not both: they answer different questions.',
+    );
+  }
   const localOnly = process.argv.slice(2).includes('--local-only');
   const recipient = argValue('--recipient') || process.env.BACKUP_GPG_RECIPIENT || '';
   const runId = argValue('--run-id') || randomUUID();

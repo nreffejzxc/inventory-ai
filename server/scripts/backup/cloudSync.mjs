@@ -286,7 +286,9 @@ export async function precheckSameDay({
 export async function precheckRecent({
   run,
   remotes,
-  withinHours = 5,
+  // Required, with no default: the window is a property of the schedule that calls it,
+  // and a hidden 5 here would quietly disagree with a workflow that said something else.
+  withinHours,
   now = new Date(),
   beginRun,
   log = () => {},
