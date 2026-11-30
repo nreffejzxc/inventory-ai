@@ -1123,7 +1123,7 @@ describe('GET /api/health/backup', () => {
         assert.equal(body.fresh, true);
         assert.equal(body.archive, 'inventoryai_prod_db-20261127T024501Z.tar.gz.gpg');
         assert.equal(body.sha256, 'c'.repeat(64));
-        assert.equal(body.maxAgeHours, 30);
+        assert.equal(body.maxAgeHours, 18);
         assert.ok(body.ageHours > 0);
         // Nothing failed to be reported for this run, so the field is present and empty.
         assert.equal(body.lastAlertError, null);
@@ -1152,6 +1152,7 @@ describe('GET /api/health/backup', () => {
             'sha256',
             'state',
             'timestamp',
+            'verifiedLast24h',
           ],
         );
       },
