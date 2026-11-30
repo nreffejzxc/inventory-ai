@@ -24,7 +24,7 @@ The dated record of the work is in [`SECURITY_CHANGE_2026-11-27.md`](../SECURITY
 | Restore of a disposable database | **Working and drilled** — verified on 2026-11-23 with a 16-document synthetic database |
 
 **The one sentence to remember:** an archive is only a backup once it is off this laptop and something
-has restored it — the GitHub job provides the off-laptop copy every day, and the weekly drill provides
+has restored it — the GitHub job provides the off-laptop copy four times a day, and the weekly drill provides
 the proof that it still restores.
 
 ---
