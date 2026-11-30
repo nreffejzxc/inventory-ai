@@ -213,6 +213,22 @@ async function beginRunRecord({ runId, trigger, outDir, copyDir, cloud }) {
   });
 }
 
+/**
+ * A positive hours window, or 0 when the option is absent.
+ *
+ * A TYPO MUST NOT TURN THE GUARD OFF. `Number('5h')` is `NaN`, and `NaN > 0` is
+ * false, so a bare `Number()` would quietly disable the idempotency guard and let a
+ * workflow typo produce duplicate archives instead of a failed job.
+ */
+function parseHours(raw, flag) {
+  if (raw === undefined || raw === null || raw === '') return 0;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new BackupSafetyError(`${flag} must be a positive number of hours, got "${raw}".`);
+  }
+  return value;
+}
+
 async function main() {
   const outDir = argValue('--out') || process.env.BACKUP_DIR || '';
   const copyDir = argValue('--copy-to') || process.env.BACKUP_COPY_DIR || '';
@@ -225,8 +241,9 @@ async function main() {
   // already holds an archive newer than this many hours. Without it a six-hourly
   // schedule would treat its own earlier run as "today is done" and make one backup
   // a day, which is the opposite of what the schedule asks for.
-  const skipIfRecent = Number(
-    argValue('--skip-if-recent') || process.env.BACKUP_SKIP_IF_RECENT_HOURS || 0,
+  const skipIfRecent = parseHours(
+    argValue('--skip-if-recent') || process.env.BACKUP_SKIP_IF_RECENT_HOURS,
+    '--skip-if-recent',
   );
   const localOnly = process.argv.slice(2).includes('--local-only');
   const recipient = argValue('--recipient') || process.env.BACKUP_GPG_RECIPIENT || '';

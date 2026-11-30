@@ -57,7 +57,7 @@ on:
       # a backup now — a recovery re-run, or a check that the pipeline's heartbeat still
       # works — and without this it would be skipped whenever a recent archive exists.
       force:
-        description: 'Run even if an archive for today already exists'
+        description: 'Run even if an archive newer than five hours already exists'
         type: boolean
         default: false
 

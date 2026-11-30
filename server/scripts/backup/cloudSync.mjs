@@ -272,14 +272,13 @@ export async function precheckSameDay({
  */
 export async function precheckRecent({
   run,
-  remote,
   remotes,
   withinHours = 5,
   now = new Date(),
   beginRun,
   log = () => {},
 }) {
-  const targets = (Array.isArray(remotes) && remotes.length > 0 ? remotes : [remote]).filter(Boolean);
+  const targets = (Array.isArray(remotes) ? remotes : []).filter(Boolean);
   if (targets.length === 0) {
     throw new BackupSafetyError('the recent-archive pre-check was given no destination to check.');
   }
@@ -305,11 +304,7 @@ export async function precheckRecent({
     // its stamped timestamp is the same fact the name carries — never the remote's mtime.
     const newest = archives[0] ?? null;
     const recent = newest && newest.at.getTime() >= cutoff ? newest : null;
-    checked.push({
-      remote: target,
-      archive: recent ? recent.name : null,
-      newestAt: newest ? newest.at.toISOString() : null,
-    });
+    checked.push({ remote: target, archive: recent ? recent.name : null });
     if (recent) {
       log(`precheck : ${recent.name} is newer than ${hours}h on ${target} — no second backup`);
     } else {
@@ -319,9 +314,9 @@ export async function precheckRecent({
 
   const missing = checked.filter((entry) => !entry.archive).map((entry) => entry.remote);
   if (missing.length > 0) {
-    return { skip: false, archive: null, withinHours: hours, destinations: checked, missing };
+    return { skip: false, archive: null, destinations: checked, missing };
   }
-  return { skip: true, archive: checked[0].archive, withinHours: hours, destinations: checked, missing: [] };
+  return { skip: true, archive: checked[0].archive, destinations: checked, missing: [] };
 }
 
 /**
