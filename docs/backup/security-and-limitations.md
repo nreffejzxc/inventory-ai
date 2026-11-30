@@ -163,9 +163,12 @@ hostile tar archives.
 - The exporter is Node/Mongoose-based and does **not** invoke `mongodump`.
 - The workflow imports only a public key; no private-key or passphrase secret
   name appears in it.
-- Retention is 14 daily / 4 weekly / 3 monthly, implemented as a union.
+- Retention is 14 daily / 4 weekly / 3 monthly, implemented as a union, plus the eight
+  newest archives kept whole (`--recent=8`) for the four-runs-a-day schedule: a
+  simulated 120-day history retains **23** archives (`recent=0` retains 17).
+- Both skip guards check **every configured destination**: `--skip-if-today` (the
+  day's archive) and `--skip-if-recent=<hours>` (the newest archive's age).
 - Restore targets are exactly `inventoryai_test_db` and `inventoryai_dev_db`.
-- The same-day guard checks **every configured destination**.
 - `/api/health/backup` requires a verified offsite archive within 30 hours.
 
 ### Recorded in the repository, not re-run here
@@ -189,7 +192,10 @@ hostile tar archives.
 - That the private key is still passphrase-protected (recorded, not re-proved).
 - That a second machine can import the key and restore (not tested).
 - That the workflow's schedule will keep firing on time (GitHub schedules are
-  best-effort and have been measured 9.5–12 hours late).
+  best-effort and have been measured 9.5–12 hours late). The schedule is
+  `5 */6 * * *` since 2026-11-30 (four deliveries a day); no run on that cadence
+  had executed when this line was written, so four-archives-a-day is configuration
+  and unit-test evidence, not history.
 - That this laptop can reach R2 at all: `rclone listremotes` answered
   `gdrive:` and `gdrive2:` only on 2026-11-30, so a manual download from R2
   needs an `r2` remote configured first.
@@ -204,7 +210,7 @@ owner can decide.
 | Location | Statement | What the code/record shows |
 | --- | --- | --- |
 | `docs/guides/21-backup-and-restore.md` §7B | "The only measured drill was 16 documents / 7 collections." | `docs/DEVELOPMENT_LOG.md` (2026-11-28) records a drill that restored **47,158 documents** from the newest archive after a cold agent. The 16-document figure is an older measurement. |
-| `docs/guides/21-backup-and-restore.md` §9, "Two limitations" | "The same-day guard still asks only the primary remote… an R2-only run has no same-day guard." | `backup-daily.mjs` now passes `[cloud, secondary].filter(Boolean)` to `precheckSameDay`, which skips only when **every** destination holds the day's archive and fails if any cannot be listed. |
+| `docs/guides/21-backup-and-restore.md` §9, "Two limitations" | "The same-day guard still asks only the primary remote… an R2-only run has no same-day guard." | `backup-daily.mjs` passes `[cloud, secondary].filter(Boolean)` to whichever pre-check runs, which skips only when **every** destination qualifies and fails if any cannot be listed. **Corrected 2026-11-30** in the guide itself; the guide now states the remaining, accurate limit (the interval is a time window, not a scheduled-slot ledger). |
 | `docs/guides/21-backup-and-restore.md` §2 | "**no authenticated R2 upload has been proven yet**." | Contradicted the guide's own §9, which records a verified R2 upload and read-back on 2026-11-29. **Corrected 2026-11-30**, when R2 also became the only offsite destination. |
 | `docs/guides/21-backup-and-restore.md` §9 | "the weekly drill" / implied schedule. | No weekly drill scheduler was found in the repository. `drill:restore` exists, but its cadence is not established by any script inspected here. |
 | `.github/workflows/production-health-watch-v2.yml` comment vs `.github/workflows/backup-daily.yml` comment | The health-watch comment says this repository has never received a GitHub `schedule` event and `backup-daily` shows zero scheduled runs; the backup workflow comment says schedules do fire here. | The two comments disagree. The working tree's guide records a successful scheduled run on 2026-11-28; that live fact was not re-verified in this pass. |

@@ -26,6 +26,7 @@ import {
   assertRemote,
   hasArchiveForDay,
   listRemoteArchives,
+  precheckRecent,
   precheckSameDay,
   pruneRemote,
   readSidecarDigest,
@@ -208,6 +209,49 @@ describe('upload, read back, and retention on the remote', () => {
 
     assert.equal(result.digest, digest);
     assert.equal(await readSidecarDigest(path.join(remoteDir, name)), digest);
+  });
+
+  it('keeps the intraday archives whole when --recent asks for them', async () => {
+    // Three UTC days, four six-hourly runs each — what the schedule writes in its
+    // first three days. One name per day is what the daily bucket keeps.
+    const days = ['20261127', '20261128', '20261129'];
+    const hours = ['000501', '060501', '120501', '180501'];
+    const names = days.flatMap((day) =>
+      hours.map((hour) => `inventoryai_prod_db-${day}T${hour}Z.tar.gz.gpg`),
+    );
+
+    const seed = async (remoteDir) => {
+      for (const name of names) {
+        await writeFile(path.join(remoteDir, name), name);
+        await writeFile(path.join(remoteDir, `${name}.sha256`), `${'b'.repeat(64)}  ${name}\n`);
+      }
+    };
+
+    // Without the window, the 00:05 archive of a day is pruned by a later run of the
+    // same day: three days of four runs retain exactly three archives.
+    const plain = await workspace();
+    await mkdir(plain.remoteDir, { recursive: true });
+    await seed(plain.remoteDir);
+    const withoutRecent = await pruneRemote(plain.run, REMOTE, {
+      counts: { daily: 14, weekly: 4, monthly: 3 },
+    });
+    assert.equal(withoutRecent.kept, 3);
+
+    // `recent: 4` keeps today's four runs as recovery points of their own.
+    const windowed = await workspace();
+    await mkdir(windowed.remoteDir, { recursive: true });
+    await seed(windowed.remoteDir);
+    const withRecent = await pruneRemote(windowed.run, REMOTE, {
+      counts: { daily: 14, weekly: 4, monthly: 3, recent: 4 },
+    });
+    assert.equal(withRecent.kept, 6);
+    const remaining = await readdir(windowed.remoteDir);
+    for (const hour of hours) {
+      assert.ok(remaining.includes(`inventoryai_prod_db-20261129T${hour}Z.tar.gz.gpg`));
+    }
+    // The window is a guarantee about the newest archives only; the older intraday
+    // copies still go, which is what keeps the policy bounded.
+    assert.equal(remaining.includes('inventoryai_prod_db-20261128T120501Z.tar.gz.gpg'), false);
   });
 
   it('applies 14/4/3 on the remote and never deletes the newest archive', async () => {
@@ -462,6 +506,70 @@ describe('same-day pre-check across destinations', () => {
     assert.deepEqual(result.missing, [DRIVE]);
   });
 
+  it('skips on the interval, not the day, for a six-hourly schedule', async () => {
+    const { driveDir, r2Dir, run } = await twoRemotes();
+    const archived = 'inventoryai_prod_db-20261127T060501Z.tar.gz.gpg';
+    await writeFile(path.join(driveDir, archived), 'x');
+    await writeFile(path.join(r2Dir, archived), 'x');
+
+    // Two hours later the interval is covered, even though a later run would be the
+    // same UTC day — which is exactly what `--skip-if-today` got wrong at four a day.
+    const inside = await precheckRecent({
+      run,
+      remotes: [DRIVE, R2],
+      withinHours: 5,
+      now: new Date('2026-11-27T08:00:00Z'),
+    });
+    assert.equal(inside.skip, true);
+    assert.equal(inside.archive, archived);
+
+    // 12:30 is more than five hours past 06:05, so the next delivery must make one.
+    const expired = await precheckRecent({
+      run,
+      remotes: [DRIVE, R2],
+      withinHours: 5,
+      now: new Date('2026-11-27T12:30:00Z'),
+    });
+    assert.equal(expired.skip, false);
+    assert.deepEqual(expired.missing, [DRIVE, R2]);
+  });
+
+  it('does not skip on the interval when one destination is behind', async () => {
+    const { driveDir, r2Dir, run } = await twoRemotes();
+    await writeFile(path.join(driveDir, 'inventoryai_prod_db-20261127T060501Z.tar.gz.gpg'), 'x');
+    await writeFile(path.join(r2Dir, 'inventoryai_prod_db-20261127T000501Z.tar.gz.gpg'), 'x');
+
+    const result = await precheckRecent({
+      run,
+      remotes: [DRIVE, R2],
+      withinHours: 5,
+      now: new Date('2026-11-27T08:00:00Z'),
+    });
+
+    assert.equal(result.skip, false);
+    assert.deepEqual(result.missing, [R2]);
+  });
+
+  it('opens the run record before throwing when the interval pre-check cannot list', async () => {
+    let opened = 0;
+
+    await assert.rejects(
+      () =>
+        precheckRecent({
+          run: async () => {
+            throw new Error('connection refused');
+          },
+          remotes: [DRIVE],
+          withinHours: 5,
+          beginRun: async () => {
+            opened += 1;
+          },
+        }),
+      /could not list/,
+    );
+    assert.equal(opened, 1);
+  });
+
   it('keeps the single-destination behaviour when one remote is configured', async () => {
     const { driveDir, run } = await twoRemotes();
     await writeFile(path.join(driveDir, TODAY), 'x');
@@ -683,7 +791,9 @@ describe('workflow and runner guards', () => {
   it('schedules itself and needs no PAT or Worker', () => {
     // A comment sits between the key and the entry in this file, so the cron is
     // matched across the intervening lines rather than on the next one.
-    assert.match(workflow, /\n\s{2}schedule:[\s\S]{0,240}?- cron: '\d+ \d+ \* \* \*'/);
+    // Six-hourly: four deliveries a day. The cron is matched through the comment
+    // block that explains the cadence, so the value and the reason stay together.
+    assert.match(workflow, /\n\s{2}schedule:[\s\S]{0,600}?- cron: '\d+ \*\/6 \* \* \*'/);
     assert.match(workflow, /workflow_dispatch:/);
     // The Worker design existed only to mint an Actions-write token; nothing here
     // may reintroduce one.
@@ -702,16 +812,19 @@ describe('workflow and runner guards', () => {
     assert.doesNotMatch(workflow, /rclone config|--config /);
   });
 
-  it('runs the cloud mode with the same-day guard, and verifies before recording', () => {
+  it('runs the cloud mode with the interval guard, and verifies before recording', () => {
     // The guard is dispatch-conditional: the schedule (where `inputs.force` is empty)
-    // always sets it, and only an explicit `force: true` omits it, so one UTC day still
-    // cannot gain two archives from two scheduled deliveries.
+    // always sets it, and only an explicit `force: true` omits it, so two deliveries
+    // inside the five-hour window cannot gain two archives.
     assert.match(workflow, /args=\(--cloud="\$BACKUP_CLOUD_REMOTE"\)/);
-    assert.match(workflow, /if \[ "\$\{\{ inputs\.force \}\}" != "true" \]; then\s*\n\s*args\+=\(--skip-if-today\)/);
+    assert.match(workflow, /if \[ "\$\{\{ inputs\.force \}\}" != "true" \]; then\s*\n\s*args\+=\(--skip-if-recent=5\)/);
+    // The interval guard must not be the day-based one: that one suppresses three of
+    // every four runs, which is the failure this cadence change exists to avoid.
+    assert.match(workflow, /args\+=\(--recent=8\)/);
     assert.match(workflow, /force:[\s\S]{0,200}?default: false/);
     assert.doesNotMatch(
       workflow,
-      /node scripts\/backup-daily\.mjs --cloud="\$BACKUP_CLOUD_REMOTE" --skip-if-today/,
+      /node scripts\/backup-daily\.mjs --cloud="\$BACKUP_CLOUD_REMOTE" --skip-if-recent=5/,
       'the guard must not be unconditional, or a dispatch could never run a backup',
     );
     // `offsite: 'verified'` may only be recorded for a run whose every configured

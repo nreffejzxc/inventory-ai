@@ -15,7 +15,7 @@ The dated record of the work is in [`SECURITY_CHANGE_2026-11-27.md`](../SECURITY
 | --- | --- |
 | Backup program | **Implemented and working** — `server/scripts/backup-db.mjs` plus the encrypting wrapper `backup-db-encrypted.mjs` |
 | Encryption | **Working** — GPG, one key pair, archive encrypted to the public key |
-| Automatic schedule (cloud) | **Running, and needs no laptop** — GitHub Actions `backup-daily.yml`, daily 02:40 UTC, driven by its own schedule (a scheduled run succeeded on 2026-11-28 at 10:49Z) |
+| Automatic schedule (cloud) | **Running, and needs no laptop** — GitHub Actions `backup-daily.yml`, four times a day since 2026-11-30 (`5 */6 * * *`: 00:05, 06:05, 12:05, 18:05 UTC), driven by its own schedule. Only the daily cadence has run history (a scheduled run succeeded on 2026-11-28 at 10:49Z); the six-hourly one has not executed yet |
 | Automatic schedule (laptop) | **Disabled 2026-11-30** — Windows task `InventoryAI Daily Encrypted Database Backup` is registered but not running (§9). It wrote a local archive only and never copied to OneDrive |
 | Off-machine copy | **Automatic, cloud-only** — the GitHub job uploads to Cloudflare R2 and re-checks the SHA-256 there. The laptop makes no off-machine copy |
 | Offsite destination (GitHub job) | **Cloudflare R2 — live and proven** (§9). It is the only destination; Google Drive was retired 2026-11-30 |
@@ -24,7 +24,7 @@ The dated record of the work is in [`SECURITY_CHANGE_2026-11-27.md`](../SECURITY
 | Restore of a disposable database | **Working and drilled** — verified on 2026-11-23 with a 16-document synthetic database |
 
 **The one sentence to remember:** an archive is only a backup once it is off this laptop and something
-has restored it — the GitHub job provides the off-laptop copy every day, and the weekly drill provides
+has restored it — the GitHub job provides the off-laptop copy four times a day, and the weekly drill provides
 the proof that it still restores.
 
 ---
@@ -607,19 +607,19 @@ keeps its claim, its sent time and the last delivery error.
 
 The Windows task above only runs while this account is signed in. The **offsite** schedule is the
 copy that does not depend on this machine: `.github/workflows/backup-daily.yml` runs the same
-`server/scripts/backup-daily.mjs` daily on GitHub's own runners and uploads the encrypted archive to
+`server/scripts/backup-daily.mjs` four times a day on GitHub's own runners and uploads the encrypted archive to
 Cloudflare R2, the only offsite destination since 2026-11-30.
 
 | What | How |
 | --- | --- |
-| When | `schedule: '40 2 * * *'` (02:40 UTC daily), plus `workflow_dispatch` for a manual run |
-| Trigger delay | GitHub fires scheduled workflows late — measured **9.5–12 h** on this repository's own `typescript-7-watch`. A daily backup with a 30-hour freshness alarm tolerates that; a strict 03:00 promise would not |
+| When | `schedule: '5 */6 * * *'` — 00:05, 06:05, 12:05, 18:05 UTC, four runs a day — plus `workflow_dispatch` for a manual run |
+| Trigger delay | GitHub fires scheduled workflows late — measured **9.5–12 h** on this repository's own `typescript-7-watch`. A 30-hour freshness alarm tolerates that; a strict 03:00 promise would not. The lateness does not collapse the cadence, because the guard is an interval (below), not a day |
 | Dump | the existing `backup:db` (driver-based, no `mongodump`), verified against its manifest before encryption |
 | Encryption | `backup:db:encrypted`, public key only, fingerprint `24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26` |
 | Upload | `rclone` to `BACKUP_CLOUD_REMOTE`, whose default is now `r2:inventoryai-backups/backups`. R2 credentials arrive as `RCLONE_CONFIG_R2_*` from repository secrets; a missing one fails the job before the dump. `BACKUP_CLOUD_REMOTE_SECONDARY` stays supported but is unset |
 | Proof | the archive is **re-downloaded from R2** and its SHA-256 compared with the `.sha256` sidecar before the run may report `offsite: 'verified'`; with more than one destination configured, every one must match |
-| Retention | the same 14/4/3 planner, applied to the remote; the newest archive is always kept |
-| Idempotency | `--skip-if-today` reads the date out of the archive's own name, so a second delivery the same UTC day exits 0 without a second archive, run row or email. A manual dispatch can opt out with `force: true`, which is what a recovery re-run or a heartbeat check needs; the schedule never sets it |
+| Retention | the same 14/4/3 planner, applied to the remote; the newest archive is always kept, and `--recent=8` keeps the eight newest whole so the intraday copies survive the next run |
+| Idempotency | `--skip-if-recent=5`: a delivery is skipped only when every destination already holds an archive younger than five hours, read from the timestamp in the archive's own name. A second run inside the window exits 0 without a second archive, run row or email, and the next six-hourly delivery is past the window so it always runs. A manual dispatch can opt out with `force: true`, which is what a recovery re-run or a heartbeat check needs; the schedule never sets it |
 | Alarm | `GET /api/health/backup` answers **200** only when the newest `SUCCESS` run carries a verified offsite archive no older than `BACKUP_MAX_AGE_HOURS` (default 30); otherwise **503** |
 
 > **Where the archives are now.** `rclone lsf r2:inventoryai-backups/backups` lists the R2 copies.
@@ -700,15 +700,20 @@ entries it collected, so "Drive verified, R2 failed" is visible per provider; it
 stays `unknown`, because a failed run has not verified an offsite copy. `/api/health/backup` reads
 only `offsite`, so it answers **503** for such a run.
 
-**Two limitations, stated rather than hidden.** The same-day guard (`--skip-if-today`) still asks only
-the **primary** remote, so a run skipped because Drive already has today's archive does not check
-whether R2 does. And an R2-only run (`BACKUP_CLOUD_REMOTE_SECONDARY` set, `BACKUP_CLOUD_REMOTE` empty)
-has no same-day guard at all, because the pre-check requires the primary.
+**Stated rather than hidden.** The guard's old limitation — asking only the primary remote — is fixed:
+both `--skip-if-today` and `--skip-if-recent` require **every** configured destination to hold the
+qualifying archive before a run is skipped, and an R2-only run is guarded like any other. What remains
+true is that the interval is a time window, not a scheduled-slot ledger: if GitHub delivers two
+runs more than five hours apart on one day, both make an archive, which is the intended behaviour.
 
 **Cost.** R2's free allowance (10 GB-month, 1 M Class A and 10 M Class B operations, free egress) is
-roughly 200× this project's usage — about 0.047 GB-month and ~124 Class A / ~31 Class B operations a
-month for the ~15 retained archives. That is an estimate, not a ceiling: **R2 has no hard spend cap**,
-so usage above the allowance is billed to the card on file automatically. The bucket
+roughly 200× this project's usage — about 0.047 GB-month for the **23** archives a four-runs-a-day
+schedule retains (simulated 120-day history through `planRetention()`: 14 daily + 4 weekly + 3
+monthly in union, plus the 8 newest kept whole), and roughly 600 Class A / 125 Class B operations a
+month. Operations, not bytes, are what the cadence multiplies: four deliveries and four delete pairs
+a day instead of one, about 4× the earlier ~124 / ~31 estimate, still under 0.1% of the Class A
+allowance. That is an estimate, not a ceiling: **R2 has no hard spend cap**, so usage above the
+allowance is billed to the card on file automatically. The bucket
 `inventoryai-backups` is Standard class, public access disabled, with one lifecycle rule that only
 aborts incomplete multipart uploads after 7 days.
 

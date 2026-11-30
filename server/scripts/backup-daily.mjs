@@ -13,8 +13,10 @@
 //      reads the archive back from the remote before claiming `verified`), and
 //      optionally onto a SECOND cloud remote (`--cloud-secondary`); every
 //      configured remote is attempted, and any of them failing fails the run;
-//   3. applies the retention policy (14 daily / 4 weekly / 3 monthly) in every
-//      destination, independently, never touching the archive just created.
+//   3. applies the retention policy (14 daily / 4 weekly / 3 monthly, plus the newest
+//      `--recent=N` archives when a sub-daily schedule asks for intraday recovery
+//      points) in every destination, independently, never touching the archive just
+//      created.
 //
 // `--local-only` IS THE ONE EXCEPTION to the off-machine requirement. It writes the
 // archive and applies retention in `--out` only, and records `offsite: 'present'`.
@@ -43,6 +45,7 @@ import { describeHeartbeat, sendHeartbeat } from './backup/heartbeat.mjs';
 import { deriveTrigger, readProvenance } from './backup/provenance.mjs';
 import {
   assertRemote,
+  precheckRecent,
   precheckSameDay,
   rcloneRunner,
   readSidecarDigest,
@@ -210,6 +213,22 @@ async function beginRunRecord({ runId, trigger, outDir, copyDir, cloud }) {
   });
 }
 
+/**
+ * A positive hours window, or 0 when the option is absent.
+ *
+ * A TYPO MUST NOT TURN THE GUARD OFF. `Number('5h')` is `NaN`, and `NaN > 0` is
+ * false, so a bare `Number()` would quietly disable the idempotency guard and let a
+ * workflow typo produce duplicate archives instead of a failed job.
+ */
+function parseHours(raw, flag) {
+  if (raw === undefined || raw === null || raw === '') return 0;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new BackupSafetyError(`${flag} must be a positive number of hours, got "${raw}".`);
+  }
+  return value;
+}
+
 async function main() {
   const outDir = argValue('--out') || process.env.BACKUP_DIR || '';
   const copyDir = argValue('--copy-to') || process.env.BACKUP_COPY_DIR || '';
@@ -218,6 +237,14 @@ async function main() {
   // exactly as it did before this option existed — which is why it is opt-in.
   const secondary = argValue('--cloud-secondary') || process.env.BACKUP_CLOUD_REMOTE_SECONDARY || '';
   const skipIfToday = process.argv.slice(2).includes('--skip-if-today');
+  // The sub-daily equivalent of `--skip-if-today`: skip only when every destination
+  // already holds an archive newer than this many hours. Without it a six-hourly
+  // schedule would treat its own earlier run as "today is done" and make one backup
+  // a day, which is the opposite of what the schedule asks for.
+  const skipIfRecent = parseHours(
+    argValue('--skip-if-recent') || process.env.BACKUP_SKIP_IF_RECENT_HOURS,
+    '--skip-if-recent',
+  );
   const localOnly = process.argv.slice(2).includes('--local-only');
   const recipient = argValue('--recipient') || process.env.BACKUP_GPG_RECIPIENT || '';
   const runId = argValue('--run-id') || randomUUID();
@@ -240,6 +267,11 @@ async function main() {
     daily: Number(argValue('--daily') || RETENTION_DEFAULTS.daily),
     weekly: Number(argValue('--weekly') || RETENTION_DEFAULTS.weekly),
     monthly: Number(argValue('--monthly') || RETENTION_DEFAULTS.monthly),
+    // Archives the newest-first window keeps regardless of the day/week/month buckets.
+    // 0 (the default) is the daily policy; a six-hourly schedule sets it to 8 so the
+    // intraday recovery points survive the next run instead of being pruned as a
+    // second archive of a day the daily bucket has already filled.
+    recent: Number(argValue('--recent') || process.env.BACKUP_RETENTION_RECENT || 0),
   };
 
   // A previous execution that never finished has no result to write, so this is
@@ -264,17 +296,28 @@ async function main() {
   // error in any log. A destination that cannot be listed fails the run before the dump,
   // rather than being read as "nothing there".
   const offsiteRemotes = [cloud, secondary].filter(Boolean);
-  if (skipIfToday && offsiteRemotes.length > 0) {
-    const precheck = await precheckSameDay({
-      run: rcloneRunner(),
-      remotes: offsiteRemotes,
-      log: (line) => console.log(`[${COMMAND}] ${line}`),
-      beginRun: () => beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary }),
-    });
+  if (offsiteRemotes.length > 0 && (skipIfRecent > 0 || skipIfToday)) {
+    const precheck = skipIfRecent > 0
+      ? await precheckRecent({
+          run: rcloneRunner(),
+          remotes: offsiteRemotes,
+          withinHours: skipIfRecent,
+          log: (line) => console.log(`[${COMMAND}] ${line}`),
+          beginRun: () => beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary }),
+        })
+      : await precheckSameDay({
+          run: rcloneRunner(),
+          remotes: offsiteRemotes,
+          log: (line) => console.log(`[${COMMAND}] ${line}`),
+          beginRun: () => beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary }),
+        });
     if (precheck.skip) {
       console.log(
-        `[${COMMAND}] skip     : ${precheck.archive} already exists for ${precheck.dayKey} on ` +
-          `every destination (${offsiteRemotes.join(', ')}); no second backup was made.`,
+        skipIfRecent > 0
+          ? `[${COMMAND}] skip     : ${precheck.archive} is newer than ${skipIfRecent}h on ` +
+              `every destination (${offsiteRemotes.join(', ')}); no second backup was made.`
+          : `[${COMMAND}] skip     : ${precheck.archive} already exists for ${precheck.dayKey} on ` +
+              `every destination (${offsiteRemotes.join(', ')}); no second backup was made.`,
       );
       return;
     }
