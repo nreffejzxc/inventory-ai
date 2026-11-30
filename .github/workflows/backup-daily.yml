@@ -151,6 +151,24 @@ jobs:
               fromHasDisplayName: /</.test(from),
               fromDomain: addr.split("@")[1] ?? null,
             }));
+            (async () => {
+              try {
+                const res = await fetch("https://api.brevo.com/v3/account", {
+                  headers: { "api-key": key, accept: "application/json" },
+                });
+                let body = null;
+                try {
+                  body = await res.json();
+                } catch {}
+                console.log(JSON.stringify({
+                  accountStatus: res.status,
+                  code: body?.code ?? null,
+                  message: body?.message ?? null,
+                }));
+              } catch (error) {
+                console.log(JSON.stringify({ accountStatus: "error", message: String(error.message).slice(0, 200) }));
+              }
+            })();
           '
 
       - name: Run the encrypted backup and verify the offsite copy
