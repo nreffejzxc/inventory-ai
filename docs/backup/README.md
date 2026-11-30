@@ -119,8 +119,8 @@ listed in [`security-and-limitations.md`](security-and-limitations.md) §7.
 | Archive name | `<database>-<YYYYMMDD>T<HHMMSS>Z.tar.gz.gpg` |
 | Sidecar name | `<archive>.sha256` |
 | Archive contents | one gzipped Extended-JSON file per collection + `manifest.json` |
-| Retention | 14 daily, 4 weekly, 3 monthly (union of buckets) |
-| GitHub schedule | `40 2 * * *` (02:40 UTC daily) |
+| Retention | 14 daily, 4 weekly, 3 monthly (union of buckets), plus the 8 newest archives kept whole (`--recent=8`) |
+| GitHub schedule | `5 */6 * * *` (00:05, 06:05, 12:05, 18:05 UTC — four runs a day) |
 | Laptop schedule | daily 03:00 Asia/Manila (UTC+8) |
 | Offsite destination | `r2:inventoryai-backups/backups` — the only one |
 | Manual download | needs an rclone `r2` remote; this laptop has only `gdrive:` and `gdrive2:` configured |

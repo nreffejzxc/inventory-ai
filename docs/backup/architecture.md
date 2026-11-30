@@ -106,8 +106,8 @@ There are three independent entry points.
 
 | Trigger | What starts it | Notes |
 | --- | --- | --- |
-| **GitHub schedule** | `on.schedule.cron: '40 2 * * *'` in `backup-daily.yml` | Only runs when `github.ref == 'refs/heads/main'`. GitHub fires schedules late (the workflow comments record 9.5–12 h on this account), which the 30-hour freshness window tolerates. |
-| **Manual GitHub dispatch** | Actions → `backup-daily` → Run workflow | Input `force` defaults to `false`. With `force: false` the same-day guard still applies; `force: true` skips it for a recovery re-run or a heartbeat check. A dispatch is recorded as `MANUAL`, not `SCHEDULED`. |
+| **GitHub schedule** | `on.schedule.cron: '5 */6 * * *'` in `backup-daily.yml` | Four runs a day (00:05, 06:05, 12:05, 18:05 UTC). Only runs when `github.ref == 'refs/heads/main'`. GitHub fires schedules late (the workflow comments record 9.5–12 h on this account), which the 30-hour freshness window tolerates. |
+| **Manual GitHub dispatch** | Actions → `backup-daily` → Run workflow | Input `force` defaults to `false`. With `force: false` the interval guard still applies; `force: true` skips it for a recovery re-run or a heartbeat check. A dispatch is recorded as `MANUAL`, not `SCHEDULED`. |
 | **Windows Scheduled Task** | Daily 03:00 Asia/Manila while the user is signed in | Calls `scripts/run-db-backup.ps1`, which runs `backup-daily.mjs` and records the run as `MANUAL`. |
 | **By hand** | `npm run backup:daily -- ...` or the two lower-level commands | Same code path; no special status. |
 
@@ -324,22 +324,31 @@ directory, and each verified remote.
 
 ---
 
-## 5. The same-day guard
+## 5. The idempotency guards
 
-`precheckSameDay()` in `backup/cloudSync.mjs`:
+Two guards in `backup/cloudSync.mjs`, one per cadence. Both list **every configured
+remote** the same way — `assertRemote`, then `rclone mkdir` (idempotent, creates the
+folder on the first ever run), then `rclone lsf --files-only --max-depth 1` — and
+both throw when a destination cannot be listed, so the caller opens a run record,
+writes `FAILED`, and alerts.
 
-1. receives **every configured remote**;
-2. for each, calls `assertRemote`, then `rclone mkdir` (idempotent, creates the
-   folder on the first ever run), then `rclone lsf --files-only --max-depth 1`;
-3. parses archive names and asks whether any archive's stamped date equals the
-   current UTC day;
-4. **skips only when every destination already holds today's archive**;
-5. if any destination cannot be listed, throws — the caller opens a run record,
-   writes `FAILED`, and alerts.
+| Guard | Flag | Skips when | Used by |
+| --- | --- | --- | --- |
+| `precheckSameDay()` | `--skip-if-today` | every destination holds an archive whose stamped date is the current UTC day | local runs, manual scripts |
+| `precheckRecent()` | `--skip-if-recent=<hours>` | every destination's **newest** archive is younger than the window | the six-hourly GitHub schedule (`5`) |
 
-`backup-daily.mjs` passes `--skip-if-today` unless the workflow input
-`force == 'true'`. This makes a duplicate delivery a clean no-op: no second
-archive, no second run row, no second email.
+**Why two.** "Has today been backed up?" is the right question for one run a day and
+the wrong one for four: the day-based answer would suppress three of the four runs.
+The workflow therefore passes `--skip-if-recent=5` unless its `force` input is true.
+A duplicate delivery inside the window is still a clean no-op — no second archive, no
+second run row, no second email.
+
+**Retention had to follow.** `planRetention()` keeps one name per bucket period, so
+a 14-slot daily bucket holds one archive per UTC day. With four runs a day the 06:05
+run would have pruned the 00:05 archive it replaced. `--recent=8` (/`BACKUP_RETENTION_RECENT`)
+adds the eight newest archives to the keep set unconditionally — two days of intraday
+recovery points on top of the 14/4/3 union. The default is `0`, which is exactly the
+old daily policy.
 
 > The older owner guide still says the guard checks only the primary remote.
 > That is no longer true; see [`security-and-limitations.md`](security-and-limitations.md) §7.

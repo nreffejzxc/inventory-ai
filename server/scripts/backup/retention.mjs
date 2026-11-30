@@ -70,7 +70,7 @@ function positiveCount(value, label) {
 
 /**
  * @param {string[]} names archive file names in ONE directory (sidecars are ignored)
- * @param {{daily?: number, weekly?: number, monthly?: number, protect?: string[]}} [options]
+ * @param {{daily?: number, weekly?: number, monthly?: number, recent?: number, protect?: string[]}} [options]
  * @returns {{keep: string[], remove: string[], buckets: {daily: string[], weekly: string[], monthly: string[]}, unknown: string[]}}
  */
 export function planRetention(names, options = {}) {
@@ -109,8 +109,20 @@ export function planRetention(names, options = {}) {
     }
   }
 
+  // THE NEWEST `recent` ARCHIVES ARE KEPT WHOLE. A six-hourly schedule writes four
+  // archives per UTC day, and each bucket keeps only ONE name per day — so without
+  // this the 00:00 copy would be deleted by the 06:00 run the moment a newer
+  // same-day archive exists. `recent` is the caller saying how many of the newest
+  // archives are recovery points in their own right; 0 (the default) is exactly
+  // the daily policy this module has always applied.
+  const recent = options.recent === undefined ? 0 : Number(options.recent);
+  if (!Number.isInteger(recent) || recent < 0) {
+    throw new TypeError(`retention recent must be a non-negative integer, got ${options.recent}`);
+  }
+
   const protectedNames = new Set(options.protect ?? []);
   const keep = new Set([...Object.values(buckets).flat(), ...protectedNames]);
+  for (const entry of parsed.slice(0, recent)) keep.add(entry.name);
   if (parsed.length > 0) keep.add(parsed[0].name);
 
   const keepList = parsed.filter((entry) => keep.has(entry.name)).map((entry) => entry.name);
