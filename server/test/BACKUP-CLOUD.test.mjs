@@ -121,28 +121,34 @@ const CONFLICT =
   /pass either --skip-if-today or --skip-if-recent, not both: they answer different questions\./;
 
 /**
- * Run the CLI with both skip guards and nothing it could reach: no database, no heartbeat
- * endpoint, and whichever cloud configuration the caller passes.
+ * Run the CLI with nothing it could reach: no database, no heartbeat endpoint, and
+ * whichever cloud and window configuration the caller passes.
  */
-function runWithBothGuards(env = {}) {
+function runCli(args, env = {}) {
   const base = { ...process.env };
   for (const name of [
     'MONGODB_URI',
     'BACKUP_HEARTBEAT_URL',
     'BACKUP_CLOUD_REMOTE',
     'BACKUP_CLOUD_REMOTE_SECONDARY',
+    'BACKUP_SKIP_IF_RECENT_HOURS',
   ]) {
     delete base[name];
   }
   const serverRoot = path.join(REPO_ROOT, 'server');
   const result = spawnSync(
     process.execPath,
-    [path.join(serverRoot, 'scripts', 'backup-daily.mjs'), '--skip-if-today', '--skip-if-recent=5'],
+    [path.join(serverRoot, 'scripts', 'backup-daily.mjs'), ...args],
     { cwd: serverRoot, env: { ...base, ...env }, encoding: 'utf8', timeout: 120_000 },
   );
   // The refusal and the run-record warnings go to stderr, the skip and listing lines to
   // stdout, so every assertion reads the two streams together.
   return { result, output: `${result.stdout}\n${result.stderr}` };
+}
+
+/** Both guards at once: the invocation whose contradiction used to be answered as a skip. */
+function runWithBothGuards(env = {}) {
+  return runCli(['--skip-if-today', '--skip-if-recent=5'], env);
 }
 
 /**
@@ -1172,5 +1178,25 @@ describe('GET /api/health/backup', () => {
         assert.doesNotMatch(JSON.stringify(body), /mongodb(\+|:\/\/)/i);
       },
     );
+  });
+});
+
+
+// A WINDOW THAT CANNOT BE READ IS A FAILED RUN. `parseHours` refuses `5h` rather than
+// reading it as NaN and silently switching the guard off, and that refusal must still leave
+// a record the console can show and an alert can be written for — it used to be thrown
+// before any record existed, so the run exited 1 with no row and no mail.
+describe('invalid skip window', () => {
+  it('records the run it refuses, instead of exiting without a row', () => {
+    const { result, output } = runCli(['--skip-if-recent=5h']);
+
+    assert.equal(result.status, 1, output);
+    assert.match(output, /--skip-if-recent must be a positive number of hours, got "5h"/);
+
+    // A database attempt AFTER the refusal is the proof the record was opened before it:
+    // `beginRunRecord` ran, so the failure path had a run id to close as FAILED and send
+    // its one alert for.
+    const afterRefusal = output.slice(output.search(/must be a positive number of hours/));
+    assert.match(afterRefusal, /\[backup:run-record\]/);
   });
 });
