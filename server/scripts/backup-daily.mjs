@@ -16,6 +16,11 @@
 //   3. applies the retention policy (14 daily / 4 weekly / 3 monthly) in every
 //      destination, independently, never touching the archive just created.
 //
+// `--local-only` IS THE ONE EXCEPTION to the off-machine requirement. It writes the
+// archive and applies retention in `--out` only, and records `offsite: 'present'`.
+// It exists for the laptop's local archive folder, which is the restore drill's
+// source — an artifact for testing recovery, not a backup on its own.
+//
 // WHAT IT DOES NOT DO. It never restores, never writes to a database, never
 // needs the private key or the passphrase (encryption uses only the public key),
 // and never deletes the newest archive. A failure at any step exits non-zero and
@@ -213,6 +218,7 @@ async function main() {
   // exactly as it did before this option existed — which is why it is opt-in.
   const secondary = argValue('--cloud-secondary') || process.env.BACKUP_CLOUD_REMOTE_SECONDARY || '';
   const skipIfToday = process.argv.slice(2).includes('--skip-if-today');
+  const localOnly = process.argv.slice(2).includes('--local-only');
   const recipient = argValue('--recipient') || process.env.BACKUP_GPG_RECIPIENT || '';
   const runId = argValue('--run-id') || randomUUID();
   // PROVENANCE FIRST, THEN THE TRIGGER IT JUSTIFIES. Under GitHub Actions the platform's
@@ -281,7 +287,7 @@ async function main() {
   if (!outDir) {
     throw new BackupSafetyError('no archive directory. Pass --out=<dir> or set BACKUP_DIR.');
   }
-  if (!copyDir && !cloud && !secondary) {
+  if (!copyDir && !cloud && !secondary && !localOnly) {
     throw new BackupSafetyError(
       'no off-machine destination. Pass --copy-to=<dir> or --cloud=<remote:path>, or set ' +
         'BACKUP_COPY_DIR / BACKUP_CLOUD_REMOTE — a backup on one disk is not a backup.',
@@ -352,7 +358,7 @@ async function main() {
     );
   }
   const copy = copyTarget ? await copyArchive(archive, copyTarget) : null;
-  const digest = allVerified ? offsite[0].digest : copy.digest;
+  const digest = allVerified ? offsite[0].digest : copy ? copy.digest : await readSidecarDigest(archive);
 
   const pruned = [
     ...(await prune(target, counts, [created.name])),
@@ -364,7 +370,9 @@ async function main() {
     `[${COMMAND}] OK — ${created.name} created, ` +
       (allVerified
         ? `placed on ${offsite.map((entry) => entry.remote).join(' and ')} and read back verified`
-        : 'copied off-machine and verified') +
+        : localOnly
+          ? 'written to the local archive directory only (--local-only: not an offsite copy)'
+          : 'copied off-machine and verified') +
       '.',
   );
   console.log(`[${COMMAND}] finish   : ${new Date().toISOString()}`);
