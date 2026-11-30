@@ -135,6 +135,7 @@ Until steps 1–4 are done, the system has **one machine** of recovery depth.
 | Real restore / `drill:restore` | Documents, counts and (v2) indexes come back | That production can be restored — no supported path exists |
 | GitHub run record `offsite: verified` | The archive was re-downloaded from **every configured destination** and matched its sidecar | That the archive was decrypted or restored |
 | `scheduledAttested` | The newest `SCHEDULED` claim came from this workflow file on `main`, via a GitHub `schedule` event on Linux | That the backup content is good |
+| `lastAlertError` | A failure alert was rejected by the mail provider, and with what answer, clipped to 300 characters | That any alert reached the operator, or anything about the archive |
 | Healthchecks.io ping | A run reached the point after a verified archive and a written record | That the archive is restorable |
 
 ### Trust boundary

@@ -11,6 +11,7 @@ import requestId from './middlewares/requestId.ts';
 import requestLogger from './middlewares/httpLogger.ts';
 import recordFeatureUsage from './middlewares/featureUsage.ts';
 import healthRoutes from './routes/health.routes.ts';
+import backupAlertRoutes from './routes/backupAlert.routes.ts';
 import { createHealthHandlers } from './routes/health.routes.ts';
 import { createAuthRouter } from './routes/auth.routes.ts';
 import authActionRoutes from './routes/authAction.routes.ts';
@@ -193,6 +194,10 @@ export function createApp({
 
   // API routes
   app.use('/api/health', healthRoutes);
+  // The runner's only route to the mail provider. It posts a run id here instead of
+  // holding a mail credential: Brevo rejects the hosted runner's address, and this
+  // process's address is one it accepts. Guarded by BACKUP_ALERT_KEY, not by a session.
+  app.use('/api/backup-alerts', backupAlertRoutes);
   // Backward-compatible monitor aliases. They are the SAME handlers as the
   // canonical endpoints, not a second implementation: `/health` is the legacy
   // process/build view and `/ready` is the readiness gate. `/live` deliberately

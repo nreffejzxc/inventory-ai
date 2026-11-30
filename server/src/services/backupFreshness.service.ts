@@ -40,6 +40,11 @@ export type BackupFreshnessView = {
   lastOutcomeAt: string | null;
   detail: string | null;
   /**
+   * Why the newest failure alert never reached the operator, if it did not: the run row
+   * always kept it (`alert.error`), but only whoever opened the history could see it.
+   */
+  lastAlertError: string | null;
+  /**
    * Whether the newest run that CLAIMS a scheduled execution can be proved to have come
    * from the GitHub schedule. Separate from `fresh` on purpose: `fresh` answers "is there a
    * restorable recent archive", which a legitimate manual recovery run satisfies, while this
@@ -87,6 +92,7 @@ export async function readBackupFreshness({
     lastOutcome: null,
     lastOutcomeAt: null,
     detail: null,
+    lastAlertError: null,
     scheduledAttested: false,
     attestationReason: null,
     attestedAt: null,
@@ -113,6 +119,10 @@ export async function readBackupFreshness({
     detail: latest ? latest.detail : null,
   };
 
+  // The newest delivery failure, not the newest run's: a later run that reported fine does
+  // not mean the earlier one was. The writer already clips `alert.error` to 300 characters.
+  const lastAlertError = runs.find((run) => run.alert.error)?.alert.error?.slice(0, 300) ?? null;
+
   // The scheduled claim is judged on the NEWEST run that makes it, not on the newest run
   // overall: a manual recovery backup must not silence the question of whether the schedule
   // is working, and a fresh manual run must not make an unattested claim look proved.
@@ -131,6 +141,7 @@ export async function readBackupFreshness({
     return {
       ...empty,
       ...outcome,
+      lastAlertError,
       ...scheduled,
       state: 'missing',
       fresh: false,
@@ -158,6 +169,7 @@ export async function readBackupFreshness({
     archive: verified.archive,
     sha256: verified.sha256,
     ...outcome,
+    lastAlertError,
     ...scheduled,
   };
 }

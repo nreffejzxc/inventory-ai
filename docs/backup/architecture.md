@@ -308,6 +308,10 @@ directory, and each verified remote.
 - `scheduledAttested` is a separate question: it is true only when the newest
   `SCHEDULED` claim carries GitHub provenance for this workflow file on
   `refs/heads/main`, a numeric run id, a 40-hex SHA and a Linux platform.
+- `lastAlertError` explains a silent alert: the most recent of the newest 20 rows
+  whose alert was rejected, with the provider's own answer clipped to 300
+  characters. It is `null` when no such run is among them, so it does not change
+  `fresh` and does not by itself make the route fail.
 
 ### Step 13 — What happens when a destination fails
 

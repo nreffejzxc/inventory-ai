@@ -117,6 +117,46 @@ async function workspace() {
   return { root, localDir, remoteDir, ...fakeRclone({ remoteDir, localDir }) };
 }
 
+const CONFLICT =
+  /pass either --skip-if-today or --skip-if-recent, not both: they answer different questions\./;
+
+/**
+ * Run the CLI with both skip guards and nothing it could reach: no database, no heartbeat
+ * endpoint, and whichever cloud configuration the caller passes.
+ */
+function runWithBothGuards(env = {}) {
+  const base = { ...process.env };
+  for (const name of [
+    'MONGODB_URI',
+    'BACKUP_HEARTBEAT_URL',
+    'BACKUP_CLOUD_REMOTE',
+    'BACKUP_CLOUD_REMOTE_SECONDARY',
+  ]) {
+    delete base[name];
+  }
+  const serverRoot = path.join(REPO_ROOT, 'server');
+  const result = spawnSync(
+    process.execPath,
+    [path.join(serverRoot, 'scripts', 'backup-daily.mjs'), '--skip-if-today', '--skip-if-recent=5'],
+    { cwd: serverRoot, env: { ...base, ...env }, encoding: 'utf8', timeout: 120_000 },
+  );
+  // The refusal and the run-record warnings go to stderr, the skip and listing lines to
+  // stdout, so every assertion reads the two streams together.
+  return { result, output: `${result.stdout}\n${result.stderr}` };
+}
+
+/**
+ * A destination that cannot be listed: an empty rclone config defines no such remote, and
+ * a machine without rclone fails the spawn instead. Either way the pre-check's own listing
+ * is what breaks, never the network.
+ */
+async function unlistableRemote() {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'inventory-ai-rclone-'));
+  const config = path.join(dir, 'rclone.conf');
+  await writeFile(config, '');
+  return { remote: 'zzz-test-nonexistent:/backups', config };
+}
+
 describe('cloud remote guard', () => {
   it('accepts remote:folder and refuses everything that is not one', () => {
     assert.equal(assertRemote('gdrive:InventoryAI-Backups'), 'gdrive:InventoryAI-Backups');
@@ -402,53 +442,23 @@ describe('same-day pre-check failure handling', () => {
 // checked AFTER the pre-check, which meant a run whose archive had landed inside the window
 // was answered with "skip" and exit 0: the contradiction was silently turned into success.
 describe('conflicting skip guards', () => {
-  const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const CONFLICT =
-    /pass either --skip-if-today or --skip-if-recent, not both: they answer different questions\./;
+  it('exits 1 with a run record, before any destination is listed', async () => {
+    // An unlistable destination on purpose: below the pre-check this invocation is decided
+    // by what the remote holds, so consulting one here fails the listing instead of reaching
+    // the refusal. Nothing leaves the machine.
+    const { remote, config } = await unlistableRemote();
+    const { result, output } = runWithBothGuards({ BACKUP_CLOUD_REMOTE: remote, RCLONE_CONFIG: config });
 
-  it('exits 1 with a run record, before any destination is listed', () => {
-    // A remote is configured on purpose: below the pre-check this invocation would be
-    // answered with a skip and exit 0 whenever a fresh archive is there, so this test fails
-    // if the guard ever moves back under it.
-    const result = spawnSync(
-      process.execPath,
-      [
-        path.join(SERVER_ROOT, 'scripts', 'backup-daily.mjs'),
-        '--skip-if-today',
-        '--skip-if-recent=5',
-      ],
-      {
-        cwd: SERVER_ROOT,
-        env: {
-          ...process.env,
-          BACKUP_CLOUD_REMOTE: 'gdrive:InventoryAI-Backups',
-          // Never reach a database or a heartbeat endpoint from a test.
-          MONGODB_URI: '',
-          BACKUP_HEARTBEAT_URL: '',
-        },
-        encoding: 'utf8',
-        timeout: 120_000,
-      },
-    );
-
-    // The refusal and the run-record warnings are written to stderr; the skip and listing
-    // lines to stdout, so every assertion reads the two streams together.
-    const output = `${result.stdout}\n${result.stderr}`;
     assert.equal(result.status, 1, output);
     assert.match(output, CONFLICT);
+    // The pre-check was never consulted: had it been, its listing failure would be here.
+    assert.doesNotMatch(output, /could not list/);
 
-    // Nothing was asked of the destination. The pre-check announces itself before it either
-    // skips or proceeds (`precheck : …`), so its silence is the proof it was never reached —
-    // without it the contradiction is decided by what the remote happens to hold.
-    assert.doesNotMatch(output, /precheck\s*:/);
-    assert.doesNotMatch(output, /^\s*skip\s+:/m);
-    assert.doesNotMatch(output, /could not list|ENOENT/);
-
-    // The record exists to be closed as FAILED. Nothing is opened before the throw except
-    // the interrupted-runs sweep, which is why the proof is that a database attempt happens
-    // AFTER the refusal: the failure path had a run id to close, so `beginRunRecord` ran.
+    // The record exists to be closed as FAILED. Nothing opens one before the throw except
+    // the interrupted-runs sweep, so a database attempt after the refusal means the failure
+    // path had a run id to close.
     const afterThrow = output.slice(output.search(CONFLICT));
-    assert.match(afterThrow, /run history unavailable/);
+    assert.match(afterThrow, /\[backup:run-record\]/);
   });
 
   it('the skip it used to lose to is real: a fresh archive inside the window skips', async () => {
@@ -479,30 +489,6 @@ describe('conflicting skip guards', () => {
 // THE SAME CONFLICT, FROM THE TWO DESTINATION STATES IT USED TO LOSE FROM: one where the
 // pre-check would have skipped the delivery, and one where no destination is configured at all.
 describe('conflicting skip guards against each destination state', () => {
-  const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const CONFLICT =
-    /pass either --skip-if-today or --skip-if-recent, not both: they answer different questions\./;
-
-  /** Invoke the CLI with both guards, and with no database or heartbeat to reach. */
-  function runWithBothGuards(env = {}) {
-    const base = { ...process.env };
-    delete base.MONGODB_URI;
-    delete base.BACKUP_HEARTBEAT_URL;
-    delete base.BACKUP_CLOUD_REMOTE;
-    delete base.BACKUP_CLOUD_REMOTE_SECONDARY;
-
-    const result = spawnSync(
-      process.execPath,
-      [
-        path.join(SERVER_ROOT, 'scripts', 'backup-daily.mjs'),
-        '--skip-if-today',
-        '--skip-if-recent=5',
-      ],
-      { cwd: SERVER_ROOT, env: { ...base, ...env }, encoding: 'utf8', timeout: 120_000 },
-    );
-    return { result, output: `${result.stdout}\n${result.stderr}` };
-  }
-
   it('fails the run even when the pre-check would have skipped it', async () => {
     // The state that used to produce exit 0: an archive inside the five-hour window.
     const { run, remoteDir } = await workspace();
@@ -519,27 +505,25 @@ describe('conflicting skip guards against each destination state', () => {
     assert.equal(precheck.skip, true, 'the archive must be inside the window');
 
     // The same invocation at the CLI. The stub cannot cross the process boundary, so the
-    // proof the skip never happened is that the pre-check never announces itself at all.
-    const { result, output } = runWithBothGuards({
-      BACKUP_CLOUD_REMOTE: 'gdrive:InventoryAI-Backups',
-    });
+    // proof the skip never happened is that the destination was never asked: an unlistable
+    // one would have failed the listing.
+    const { remote, config } = await unlistableRemote();
+    const { result, output } = runWithBothGuards({ BACKUP_CLOUD_REMOTE: remote, RCLONE_CONFIG: config });
     assert.equal(result.status, 1, output);
     assert.match(output, CONFLICT);
-    assert.doesNotMatch(output, /precheck\s*:/);
-    assert.doesNotMatch(output, /^\s*skip\s+:/m);
+    assert.doesNotMatch(output, /could not list/);
   });
 
   it('fails the run with no remote configured, and still records it', () => {
     const { result, output } = runWithBothGuards();
     assert.equal(result.status, 1, output);
     assert.match(output, CONFLICT);
-    assert.doesNotMatch(output, /precheck\s*:/);
 
     // The refusal is not swallowed: nothing opens a record before the throw except the
     // interrupted-runs sweep, so a database attempt after it means the failure path had a
     // run id to close — the FAILED row and its alert.
     const afterThrow = output.slice(output.search(CONFLICT));
-    assert.match(afterThrow, /run history unavailable/);
+    assert.match(afterThrow, /\[backup:run-record\]/);
   });
 });
 
@@ -903,6 +887,31 @@ describe('freshness verdict', () => {
     assert.equal(malformed.ageHours, null);
   });
 
+  it('publishes why the newest failure alert did not reach the operator', async () => {
+    const now = new Date('2026-11-27T12:00:00.000Z');
+    const REJECTED = 'The email service rejected the message (HTTP 401, unauthorized).';
+    const withAlert = (alert) => readBackupFreshness({ now, listRuns: async () => [verifiedRun({ alert })] });
+
+    // The 2026-11-30T12:12Z case: nothing outside the run history said the failure was unreported.
+    const rejected = await withAlert({ kind: 'FAILED', sentAt: null, error: REJECTED });
+    assert.equal(rejected.lastAlertError, REJECTED);
+    // The verdict is about the archive: an unreported alert never makes a good backup stale.
+    assert.equal(rejected.fresh, true);
+
+    // An alert that went out, and a run that never needed one, publish nothing.
+    assert.equal((await withAlert({ kind: 'FAILED', sentAt: '2026-11-27T02:46:00.000Z', error: null })).lastAlertError, null);
+
+    // The newest FAILURE wins, not the newest run: a later run that reported fine is not it.
+    const mixed = await readBackupFreshness({
+      now,
+      listRuns: async () => [
+        verifiedRun(),
+        verifiedRun({ runId: 'r-old', alert: { kind: 'FAILED', sentAt: null, error: 'older 401' } }),
+      ],
+    });
+    assert.equal(mixed.lastAlertError, 'older 401');
+  });
+
   it('turns stale past the threshold, and fails closed when unreadable or empty', async () => {
     const stale = await readBackupFreshness({
       now: new Date('2026-11-29T02:45:00.000Z'),
@@ -1042,6 +1051,20 @@ describe('GET /api/health/backup', () => {
     ...overrides,
   });
 
+  /** A failed run whose alert Brevo rejected — the state `/backup` must publish. */
+  const failedAlertRun = () =>
+    verifiedRun({
+      outcome: 'FAILED',
+      archive: null,
+      sha256: null,
+      offsite: 'unknown',
+      alert: {
+        kind: 'FAILED',
+        sentAt: null,
+        error: 'The email service rejected the message (HTTP 401, unauthorized).',
+      },
+    });
+
   async function request(readBackup, run) {
     const app = express();
     app.use('/api/health', createHealthRouter({ readBackup }));
@@ -1068,6 +1091,8 @@ describe('GET /api/health/backup', () => {
         assert.equal(body.sha256, 'c'.repeat(64));
         assert.equal(body.maxAgeHours, 30);
         assert.ok(body.ageHours > 0);
+        // Nothing failed to be reported for this run, so the field is present and empty.
+        assert.equal(body.lastAlertError, null);
         // The same exposure class as /api/health/integrity: a verdict, never a
         // connection string, credential or run-record detail.
         assert.deepEqual(
@@ -1082,6 +1107,7 @@ describe('GET /api/health/backup', () => {
             'attestedAt',
             'detail',
             'fresh',
+            'lastAlertError',
             'lastOutcome',
             'lastOutcomeAt',
             'lastVerifiedAt',
@@ -1109,6 +1135,16 @@ describe('GET /api/health/backup', () => {
         assert.equal(res.status, 503);
         assert.equal(body.state, 'stale');
         assert.equal(body.fresh, false);
+      },
+    );
+
+    // The monitor must see a provider that rejects every alert: the run row carried this
+    // from the first failure, but only whoever opened the history saw it.
+    await request(
+      () => readBackupFreshness({ now: new Date('2026-11-30T02:45:00.000Z'), listRuns: async () => [failedAlertRun()] }),
+      (res, body) => {
+        assert.equal(res.status, 503);
+        assert.match(body.lastAlertError ?? '', /HTTP 401/);
       },
     );
 

@@ -246,6 +246,9 @@ export function createHealthHandlers({
           lastOutcome: null,
           lastOutcomeAt: null,
           detail: 'the backup freshness check could not run',
+          // Nothing can be said about alert delivery when the history itself is
+          // unreadable, so the field is present and empty rather than absent.
+          lastAlertError: null,
           // Same shape as a successful answer, so a monitor never has to parse a reason:
           // an unreadable history cannot attest anything.
           scheduledAttested: false,
