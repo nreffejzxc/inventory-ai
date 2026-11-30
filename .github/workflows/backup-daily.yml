@@ -129,6 +129,26 @@ jobs:
           # Prove the configured fingerprint is in this keyring before the run.
           gpg --batch --list-keys --with-colons "$BACKUP_GPG_RECIPIENT" > /dev/null
 
+      - name: Fingerprint the mail configuration
+        working-directory: server
+        shell: bash
+        run: |
+          # Metadata only: the length and a SHA-256 prefix of the credential, never the
+          # value. Enough to tell "the runner holds the same key" from "it does not".
+          node -e '
+            const c = require("node:crypto");
+            const key = process.env.BREVO_API_KEY || "";
+            const from = process.env.MAIL_FROM || "";
+            const addr = /<([^>]+)>/.exec(from)?.[1]?.trim() || from.trim();
+            console.log(JSON.stringify({
+              keyLength: key.length,
+              keySha8: c.createHash("sha256").update(key).digest("hex").slice(0, 8),
+              provider: process.env.MAIL_PROVIDER ?? null,
+              fromHasDisplayName: /</.test(from),
+              fromDomain: addr.split("@")[1] ?? null,
+            }));
+          '
+
       - name: Run the encrypted backup and verify the offsite copy
         working-directory: server
         shell: bash
