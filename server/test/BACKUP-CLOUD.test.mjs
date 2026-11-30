@@ -476,6 +476,73 @@ describe('conflicting skip guards', () => {
   });
 });
 
+// THE SAME CONFLICT, FROM THE TWO DESTINATION STATES IT USED TO LOSE FROM: one where the
+// pre-check would have skipped the delivery, and one where no destination is configured at all.
+describe('conflicting skip guards against each destination state', () => {
+  const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const CONFLICT =
+    /pass either --skip-if-today or --skip-if-recent, not both: they answer different questions\./;
+
+  /** Invoke the CLI with both guards, and with no database or heartbeat to reach. */
+  function runWithBothGuards(env = {}) {
+    const base = { ...process.env };
+    delete base.MONGODB_URI;
+    delete base.BACKUP_HEARTBEAT_URL;
+    delete base.BACKUP_CLOUD_REMOTE;
+    delete base.BACKUP_CLOUD_REMOTE_SECONDARY;
+
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.join(SERVER_ROOT, 'scripts', 'backup-daily.mjs'),
+        '--skip-if-today',
+        '--skip-if-recent=5',
+      ],
+      { cwd: SERVER_ROOT, env: { ...base, ...env }, encoding: 'utf8', timeout: 120_000 },
+    );
+    return { result, output: `${result.stdout}\n${result.stderr}` };
+  }
+
+  it('fails the run even when the pre-check would have skipped it', async () => {
+    // The state that used to produce exit 0: an archive inside the five-hour window.
+    const { run, remoteDir } = await workspace();
+    const fresh = 'inventoryai_prod_db-20261127T024501Z.tar.gz.gpg';
+    await writeFile(path.join(remoteDir, fresh), 'x');
+
+    const precheck = await precheckRecent({
+      run,
+      remotes: [REMOTE],
+      withinHours: 5,
+      now: new Date('2026-11-27T06:00:00Z'),
+      beginRun: async () => {},
+    });
+    assert.equal(precheck.skip, true, 'the archive must be inside the window');
+
+    // The same invocation at the CLI. The stub cannot cross the process boundary, so the
+    // proof the skip never happened is that the pre-check never announces itself at all.
+    const { result, output } = runWithBothGuards({
+      BACKUP_CLOUD_REMOTE: 'gdrive:InventoryAI-Backups',
+    });
+    assert.equal(result.status, 1, output);
+    assert.match(output, CONFLICT);
+    assert.doesNotMatch(output, /precheck\s*:/);
+    assert.doesNotMatch(output, /^\s*skip\s+:/m);
+  });
+
+  it('fails the run with no remote configured, and still records it', () => {
+    const { result, output } = runWithBothGuards();
+    assert.equal(result.status, 1, output);
+    assert.match(output, CONFLICT);
+    assert.doesNotMatch(output, /precheck\s*:/);
+
+    // The refusal is not swallowed: nothing opens a record before the throw except the
+    // interrupted-runs sweep, so a database attempt after it means the failure path had a
+    // run id to close — the FAILED row and its alert.
+    const afterThrow = output.slice(output.search(CONFLICT));
+    assert.match(afterThrow, /run history unavailable/);
+  });
+});
+
 // THE SAME-DAY GUARD ACROSS DESTINATIONS.
 //
 // Skipping a delivery is only safe when EVERY configured destination already holds the
