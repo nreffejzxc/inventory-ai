@@ -313,7 +313,7 @@ directory, and each verified remote.
   clipped to 300 characters. An older rejection stops counting as soon as a later
 
 - The same field also records an alert that could not be **attempted** at all: no
-  `BACKUP_ALERT_EMAIL`, no configured mail provider, or a relay key missing on either
+  `BACKUP_ALERT_EMAIL`, no configured mail provider, or a relay key missing or refused on either
   side. Those used to leave the row untouched and the endpoint green, which is the one
   failure that never clears by itself.
   failure's alert goes out, so a repaired channel clears the field.

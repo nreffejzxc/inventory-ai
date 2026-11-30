@@ -206,6 +206,38 @@ it('records the host answering 503 — its key is unset, so nothing was attempte
   }
 });
 
+it('records a relay that refuses the key — a mismatch is a misconfigured key too', async () => {
+  const saved = {
+    url: process.env.BACKUP_ALERT_API_URL,
+    key: process.env.BACKUP_ALERT_KEY,
+  };
+  process.env.BACKUP_ALERT_API_URL = 'https://host.example';
+  process.env.BACKUP_ALERT_KEY = 'wrong-key';
+  const marked = [];
+  try {
+    const result = await requestAlert(RUN.runId, 'FAILED', {
+      fetchImpl: async () => ({
+        ok: false,
+        status: 401,
+        json: async () => ({ error: 'unauthorized' }),
+      }),
+      markUndelivered: async (runId, detail) => {
+        marked.push({ runId, detail });
+        return true;
+      },
+    });
+
+    assert.equal(result.reason, 'delivery-failed');
+    assert.equal(marked.length, 1);
+    assert.equal(marked[0].detail, 'unauthorized');
+  } finally {
+    if (saved.url === undefined) delete process.env.BACKUP_ALERT_API_URL;
+    else process.env.BACKUP_ALERT_API_URL = saved.url;
+    if (saved.key === undefined) delete process.env.BACKUP_ALERT_KEY;
+    else process.env.BACKUP_ALERT_KEY = saved.key;
+  }
+});
+
 it('records nothing when the relay delivered the alert', async () => {
   const saved = {
     url: process.env.BACKUP_ALERT_API_URL,

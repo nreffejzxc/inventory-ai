@@ -81,11 +81,14 @@ export async function requestAlert(runId, kind, {
   // A non-JSON body is reported by the status check below.
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
-    // 503 is the host saying ITS BACKUP_ALERT_KEY is unset; nothing was attempted there either.
-    if (response.status === 503) {
-      await recordUnattempted(markUndelivered, runId, payload?.error ?? `HTTP ${response.status}`);
-    }
-    return { sent: false, reason: 'delivery-failed', detail: payload?.error ?? `HTTP ${response.status}` };
+    // ANY refusal means no mail left this host: a 401 is a key that does not match the one
+    // the relay expects, a 404 is a relay that was never deployed, a 503 is the relay saying
+    // ITS key is unset, a 429 is the limiter, a 500 is the delivery crashing. All of them are
+    // the operator not being told, so all of them are recorded — the write is filtered on
+    // `alert.sentAt`, so a message that did go out cannot be turned red by a lost response.
+    const detail = payload?.error ?? `HTTP ${response.status}`;
+    await recordUnattempted(markUndelivered, runId, detail);
+    return { sent: false, reason: 'delivery-failed', detail };
   }
   return { sent: payload?.sent === true, reason: payload?.reason ?? 'unknown', detail: payload?.detail ?? null };
 }
