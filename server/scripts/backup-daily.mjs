@@ -297,27 +297,25 @@ async function main() {
   // rather than being read as "nothing there".
   const offsiteRemotes = [cloud, secondary].filter(Boolean);
   if (offsiteRemotes.length > 0 && (skipIfRecent > 0 || skipIfToday)) {
+    // The two guards take the same wiring and differ only in the question they ask, so
+    // the wiring is built once here: a lambda that captured a stale `runId` or `outDir`
+    // in one branch only would be a silent asymmetry.
+    const precheckOptions = {
+      run: rcloneRunner(),
+      remotes: offsiteRemotes,
+      log: (line) => console.log(`[${COMMAND}] ${line}`),
+      beginRun: () => beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary }),
+    };
     const precheck = skipIfRecent > 0
-      ? await precheckRecent({
-          run: rcloneRunner(),
-          remotes: offsiteRemotes,
-          withinHours: skipIfRecent,
-          log: (line) => console.log(`[${COMMAND}] ${line}`),
-          beginRun: () => beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary }),
-        })
-      : await precheckSameDay({
-          run: rcloneRunner(),
-          remotes: offsiteRemotes,
-          log: (line) => console.log(`[${COMMAND}] ${line}`),
-          beginRun: () => beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary }),
-        });
+      ? await precheckRecent({ ...precheckOptions, withinHours: skipIfRecent })
+      : await precheckSameDay(precheckOptions);
     if (precheck.skip) {
+      const covered = skipIfRecent > 0
+        ? `${precheck.archive} is newer than ${skipIfRecent}h`
+        : `${precheck.archive} already exists for ${precheck.dayKey}`;
       console.log(
-        skipIfRecent > 0
-          ? `[${COMMAND}] skip     : ${precheck.archive} is newer than ${skipIfRecent}h on ` +
-              `every destination (${offsiteRemotes.join(', ')}); no second backup was made.`
-          : `[${COMMAND}] skip     : ${precheck.archive} already exists for ${precheck.dayKey} on ` +
-              `every destination (${offsiteRemotes.join(', ')}); no second backup was made.`,
+        `[${COMMAND}] skip     : ${covered} on every destination ` +
+          `(${offsiteRemotes.join(', ')}); no second backup was made.`,
       );
       return;
     }

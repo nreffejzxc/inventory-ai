@@ -169,6 +169,22 @@ export function hasArchiveForDay(archives, dayKey) {
 }
 
 /**
+ * The destinations a pre-check will ask, or a stop.
+ *
+ * `remote` is the legacy single-destination argument `precheckSameDay()` still accepts;
+ * `precheckRecent()` has only the list. A caller that passes neither is a bug in the
+ * caller, not an empty schedule, so it stops here instead of reporting "nothing to
+ * check" as a skip.
+ */
+function guardTargets({ remotes, remote, label }) {
+  const targets = (Array.isArray(remotes) && remotes.length > 0 ? remotes : [remote]).filter(Boolean);
+  if (targets.length === 0) {
+    throw new BackupSafetyError(`the ${label} was given no destination to check.`);
+  }
+  return targets;
+}
+
+/**
  * List every destination, or stop with one message that names the remote.
  *
  * THE RECORD IS OPENED BEFORE THE THROW. A listing happens before any archive exists,
@@ -227,10 +243,7 @@ export async function precheckSameDay({
   // skip on Drive's evidence alone leaves the second provider a day behind with no error
   // in any log or run row. `remote` is still accepted so a single-destination caller reads
   // exactly as it did before this list existed.
-  const targets = (Array.isArray(remotes) && remotes.length > 0 ? remotes : [remote]).filter(Boolean);
-  if (targets.length === 0) {
-    throw new BackupSafetyError('the same-day pre-check was given no destination to check.');
-  }
+  const targets = guardTargets({ remotes, remote, label: 'same-day pre-check' });
 
   const checked = [];
   const listed = await listGuardedRemotes({
@@ -278,10 +291,7 @@ export async function precheckRecent({
   beginRun,
   log = () => {},
 }) {
-  const targets = (Array.isArray(remotes) ? remotes : []).filter(Boolean);
-  if (targets.length === 0) {
-    throw new BackupSafetyError('the recent-archive pre-check was given no destination to check.');
-  }
+  const targets = guardTargets({ remotes, label: 'recent-archive pre-check' });
   const hours = Number(withinHours);
   if (!Number.isFinite(hours) || hours <= 0) {
     throw new BackupSafetyError(
