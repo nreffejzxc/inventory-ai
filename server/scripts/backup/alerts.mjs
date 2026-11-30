@@ -15,8 +15,16 @@ import { deliverBackupAlert } from '../../src/services/backupAlerts.service.ts';
 import { listInterruptedBackupRuns } from '../../src/services/backupRuns.service.ts';
 import { ensureRunStore } from './runStore.mjs';
 
-/** Upper bound for one alert attempt, including the SMTP/API round trip. */
-const ALERT_BUDGET_MS = 15_000;
+/**
+ * Upper bound for one alert attempt, including the SMTP/API round trip.
+ *
+ * SIXTY SECONDS, NOT FIFTEEN. When the alert is delivered by the API host, this budget
+ * has to cover that host waking up: a free instance that has been idle since the last
+ * scheduled run takes tens of seconds to answer, and a bound shorter than the cold start
+ * would lose the alert it is trying to deliver. The job is not held open by this: the
+ * alert runs after the archive work and the run row are recorded.
+ */
+const ALERT_BUDGET_MS = 60_000;
 
 function warn(message) {
   console.warn(`[backup:alert] ${message}`);
@@ -38,6 +46,42 @@ async function bounded(work) {
 }
 
 /**
+ * Ask for one alert to be delivered.
+ *
+ * On the scheduled runner, `BACKUP_ALERT_API_URL` points at the API host: the mail
+ * provider rejects the runner's own address, so the credential and the delivery live
+ * there. With no URL (a laptop) this keeps delivering in-process, which is the path the
+ * local scripts use. A URL without a key refuses instead of falling back — silently
+ * returning to a route known to be rejected is worse than a warning.
+ */
+async function requestAlert(runId, kind) {
+  let base = (process.env.BACKUP_ALERT_API_URL || '').trim();
+  while (base.endsWith('/')) base = base.slice(0, -1);
+  if (!base) return deliverBackupAlert(runId, kind);
+  const key = (process.env.BACKUP_ALERT_KEY || '').trim();
+  if (!key) {
+    warn(`${kind} run ${runId}: BACKUP_ALERT_API_URL is set but BACKUP_ALERT_KEY is not; no alert was requested.`);
+    return { sent: false, reason: 'not-configured' };
+  }
+  let response;
+  try {
+    response = await fetch(`${base}/api/backup-alerts`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-backup-alert-key': key },
+      body: JSON.stringify({ runId, kind }),
+    });
+  } catch (error) {
+    return { sent: false, reason: 'delivery-failed', detail: error instanceof Error ? error.message : String(error) };
+  }
+  // A non-JSON body is reported by the status check below.
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    return { sent: false, reason: 'delivery-failed', detail: payload?.error ?? `HTTP ${response.status}` };
+  }
+  return { sent: payload?.sent === true, reason: payload?.reason ?? 'unknown', detail: payload?.detail ?? null };
+}
+
+/**
  * Report one failed run. Never throws, never rejects, never returns a value the
  * caller has to act on.
  */
@@ -45,7 +89,7 @@ export async function notifyRunFailure(runId) {
   if (!runId) return;
   try {
     if (!(await ensureRunStore())) return;
-    const result = await bounded(deliverBackupAlert(runId, 'FAILED'));
+    const result = await bounded(requestAlert(runId, 'FAILED'));
     if (result && result.sent === false && result.reason !== 'duplicate') {
       warn(`failed run ${runId}: no alert delivered (${result.reason})`);
     }
@@ -68,7 +112,7 @@ export async function notifyInterruptedRuns() {
     const runs = await listInterruptedBackupRuns(5);
     for (const run of runs) {
       if (run.alert && run.alert.sentAt) continue;
-      const result = await bounded(deliverBackupAlert(run.runId, 'INTERRUPTED'));
+      const result = await bounded(requestAlert(run.runId, 'INTERRUPTED'));
       if (result && result.sent === false && result.reason !== 'duplicate') {
         warn(`interrupted run ${run.runId}: no alert delivered (${result.reason})`);
       }

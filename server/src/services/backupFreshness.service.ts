@@ -40,6 +40,13 @@ export type BackupFreshnessView = {
   lastOutcomeAt: string | null;
   detail: string | null;
   /**
+   * Why the newest failure alert never reached the operator, if it did not: the run row
+   * always kept it (`alert.error`), but only whoever opened the history could see it.
+   */
+  lastAlertError: string | null;
+  /** Nothing rejected is still owed to the operator: false makes the route answer 503. */
+  alertingHealthy: boolean;
+  /**
    * Whether the newest run that CLAIMS a scheduled execution can be proved to have come
    * from the GitHub schedule. Separate from `fresh` on purpose: `fresh` answers "is there a
    * restorable recent archive", which a legitimate manual recovery run satisfies, while this
@@ -87,6 +94,8 @@ export async function readBackupFreshness({
     lastOutcome: null,
     lastOutcomeAt: null,
     detail: null,
+    lastAlertError: null,
+    alertingHealthy: true,
     scheduledAttested: false,
     attestationReason: null,
     attestedAt: null,
@@ -113,6 +122,15 @@ export async function readBackupFreshness({
     detail: latest ? latest.detail : null,
   };
 
+  // THE NEWEST RUN THAT NEEDED AN ALERT DECIDES. Keying on any rejected row kept an old 401
+  // published for days, even after a later failure's alert went out; keying on the newest run
+  // would hide a lost alert behind the next success. So: the newest non-SUCCESS run, and only
+  // its own alert error. A repaired channel clears the moment a later failure is reported.
+  // The writer already clips the stored value to 300 characters.
+  const newestFailure = runs.find((run) => run.outcome !== 'SUCCESS') ?? null;
+  const lastAlertError = newestFailure?.alert.error?.slice(0, 300) ?? null;
+  const alertingHealthy = lastAlertError === null;
+
   // The scheduled claim is judged on the NEWEST run that makes it, not on the newest run
   // overall: a manual recovery backup must not silence the question of whether the schedule
   // is working, and a fresh manual run must not make an unattested claim look proved.
@@ -131,6 +149,8 @@ export async function readBackupFreshness({
     return {
       ...empty,
       ...outcome,
+      lastAlertError,
+      alertingHealthy,
       ...scheduled,
       state: 'missing',
       fresh: false,
@@ -158,6 +178,8 @@ export async function readBackupFreshness({
     archive: verified.archive,
     sha256: verified.sha256,
     ...outcome,
+    lastAlertError,
+    alertingHealthy,
     ...scheduled,
   };
 }

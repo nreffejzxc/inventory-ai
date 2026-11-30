@@ -237,14 +237,6 @@ async function main() {
   // exactly as it did before this option existed — which is why it is opt-in.
   const secondary = argValue('--cloud-secondary') || process.env.BACKUP_CLOUD_REMOTE_SECONDARY || '';
   const skipIfToday = process.argv.slice(2).includes('--skip-if-today');
-  // The sub-daily equivalent of `--skip-if-today`: skip only when every destination
-  // already holds an archive newer than this many hours. Without it a six-hourly
-  // schedule would treat its own earlier run as "today is done" and make one backup
-  // a day, which is the opposite of what the schedule asks for.
-  const skipIfRecent = parseHours(
-    argValue('--skip-if-recent') || process.env.BACKUP_SKIP_IF_RECENT_HOURS,
-    '--skip-if-recent',
-  );
   const localOnly = process.argv.slice(2).includes('--local-only');
   const recipient = argValue('--recipient') || process.env.BACKUP_GPG_RECIPIENT || '';
   const runId = argValue('--run-id') || randomUUID();
@@ -274,9 +266,44 @@ async function main() {
     recent: Number(argValue('--recent') || process.env.BACKUP_RETENTION_RECENT || 0),
   };
 
+  // A TYPO IN THE WINDOW IS A FAILED RUN, NOT A SILENT EXIT. `parseHours` refuses `5h` — a
+  // bare Number() would read it as NaN and switch the guard off — so this run's record is
+  // opened first and the refusal is let out; the failure path below then closes that record
+  // as FAILED and sends its one alert.
+  //
+  // The sub-daily equivalent of `--skip-if-today`: skip only when every destination already
+  // holds an archive newer than this many hours. Without it a six-hourly schedule would
+  // treat its own earlier run as "today is done" and make one backup a day.
+  let skipIfRecent;
+  try {
+    skipIfRecent = parseHours(
+      argValue('--skip-if-recent') || process.env.BACKUP_SKIP_IF_RECENT_HOURS,
+      '--skip-if-recent',
+    );
+  } catch (error) {
+    await beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary });
+    throw error;
+  }
+
   // A previous execution that never finished has no result to write, so this is
   // the first process that can notice it. Best-effort: never affects this run.
   await notifyInterruptedRuns();
+
+  // ONE QUESTION, NOT TWO. The two guards answer different questions — "has today been
+  // backed up?" and "has this interval been covered?" — and letting the interval guard
+  // silently win would make a caller that passed both behave unlike what it says. A caller
+  // that wants no pre-check passes neither.
+  //
+  // Checked BEFORE the pre-check on purpose: once the pre-check is allowed to run, a skip
+  // returns success and this error is never reached, so a contradictory invocation could be
+  // answered with "nothing to do". The record is opened first so the failure path still
+  // closes a FAILED row and sends its one alert.
+  if (skipIfToday && skipIfRecent > 0) {
+    await beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary });
+    throw new BackupSafetyError(
+      'pass either --skip-if-today or --skip-if-recent, not both: they answer different questions.',
+    );
+  }
 
   // SAME-DAY IDEMPOTENCY. GitHub can deliver both its schedule and a manual
   // dispatch on one day; the second must not create a second archive, a second
@@ -297,27 +324,25 @@ async function main() {
   // rather than being read as "nothing there".
   const offsiteRemotes = [cloud, secondary].filter(Boolean);
   if (offsiteRemotes.length > 0 && (skipIfRecent > 0 || skipIfToday)) {
+    // The two guards take the same wiring and differ only in the question they ask, so
+    // the wiring is built once here: a lambda that captured a stale `runId` or `outDir`
+    // in one branch only would be a silent asymmetry.
+    const precheckOptions = {
+      run: rcloneRunner(),
+      remotes: offsiteRemotes,
+      log: (line) => console.log(`[${COMMAND}] ${line}`),
+      beginRun: () => beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary }),
+    };
     const precheck = skipIfRecent > 0
-      ? await precheckRecent({
-          run: rcloneRunner(),
-          remotes: offsiteRemotes,
-          withinHours: skipIfRecent,
-          log: (line) => console.log(`[${COMMAND}] ${line}`),
-          beginRun: () => beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary }),
-        })
-      : await precheckSameDay({
-          run: rcloneRunner(),
-          remotes: offsiteRemotes,
-          log: (line) => console.log(`[${COMMAND}] ${line}`),
-          beginRun: () => beginRunRecord({ runId, trigger, outDir, copyDir, cloud: cloud || secondary }),
-        });
+      ? await precheckRecent({ ...precheckOptions, withinHours: skipIfRecent })
+      : await precheckSameDay(precheckOptions);
     if (precheck.skip) {
+      const covered = skipIfRecent > 0
+        ? `${precheck.archive} is newer than ${skipIfRecent}h`
+        : `${precheck.archive} already exists for ${precheck.dayKey}`;
       console.log(
-        skipIfRecent > 0
-          ? `[${COMMAND}] skip     : ${precheck.archive} is newer than ${skipIfRecent}h on ` +
-              `every destination (${offsiteRemotes.join(', ')}); no second backup was made.`
-          : `[${COMMAND}] skip     : ${precheck.archive} already exists for ${precheck.dayKey} on ` +
-              `every destination (${offsiteRemotes.join(', ')}); no second backup was made.`,
+        `[${COMMAND}] skip     : ${covered} on every destination ` +
+          `(${offsiteRemotes.join(', ')}); no second backup was made.`,
       );
       return;
     }

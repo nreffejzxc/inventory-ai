@@ -198,90 +198,80 @@ async function listGuardedRemotes({ run, targets, beginRun, label }) {
 }
 
 /**
- * The same-day pre-check, and what failing it means.
+ * The pre-check both cadences are built on: does every destination already hold the
+ * archive that would make this run pointless? Only the recognition differs — the stamped
+ * UTC date for a daily schedule, the newest archive's age for a sub-daily one — so it
+ * arrives as `covers`, and the listing, the every-destination rule and the failure path
+ * exist once. A precheck that cannot run is a failed run: `beginRun` opens the row the
+ * caller's failure path closes, and a test pins it being called once before the throw.
+ */
+async function precheckDestinations({ run, remotes, label, covers, describe, beginRun, log }) {
+  // EVERY destination must be NAMED — a caller that passes none is a bug in the caller, not
+  // an empty schedule — and every named one must QUALIFY, because a destination without the
+  // archive makes this a run, not a skip.
+  const targets = (Array.isArray(remotes) ? remotes : []).filter(Boolean);
+  if (targets.length === 0) {
+    throw new BackupSafetyError(`the ${label} was given no destination to check.`);
+  }
+  const listed = await listGuardedRemotes({ run, targets, beginRun, label });
+  const checked = listed.map(({ remote: target, archives }) => {
+    const cover = archives.find(covers) ?? null;
+    log(describe(cover, target));
+    return { remote: target, archive: cover ? cover.name : null };
+  });
+  const missing = checked.filter((entry) => !entry.archive).map((entry) => entry.remote);
+  if (missing.length > 0) {
+    return { skip: false, archive: null, destinations: checked, missing };
+  }
+  return { skip: true, archive: checked[0].archive, destinations: checked, missing: [] };
+}
+
+/**
+ * The same-day guard: skip when every destination already holds today's archive.
  *
- * WHY THIS IS A FUNCTION AND NOT THREE LINES IN THE RUNNER. The listing is the
- * first thing a scheduled run does that depends on Drive, and it happens before
- * any archive exists — so a failure here used to exit non-zero having written no
- * run record and sent no alert. A run that cannot even ask Drive whether today is
- * done is a failed execution, and it must be recorded as one. Putting the
- * decision here keeps that rule in one place and lets it be pinned without
- * rclone, credentials or a database: `beginRun` is injected, and the tests assert
- * it is called exactly once before the throw.
- *
- * THE FOLDER IS CREATED FIRST. On the first ever run the destination folder does
- * not exist, and listing a missing folder is an error on most backends; `mkdir`
- * is idempotent, so it makes the first run work without turning a real
- * credential or connectivity failure into "nothing there".
+ * A THIN WRAPPER over `precheckDestinations`, kept because the day-based question is
+ * still the one local runs and older scripts ask, and because its tests pin the result
+ * shape (including `dayKey`).
  */
 export async function precheckSameDay({
   run,
-  remote,
   remotes,
   dayKey = utcDayKey(),
   beginRun,
   log = () => {},
 }) {
-  // ONE REMOTE OR EVERY REMOTE. A run may only be skipped when today's archive is on
-  // ALL of the configured destinations: Drive holding it says nothing about R2, and a
-  // skip on Drive's evidence alone leaves the second provider a day behind with no error
-  // in any log or run row. `remote` is still accepted so a single-destination caller reads
-  // exactly as it did before this list existed.
-  const targets = (Array.isArray(remotes) && remotes.length > 0 ? remotes : [remote]).filter(Boolean);
-  if (targets.length === 0) {
-    throw new BackupSafetyError('the same-day pre-check was given no destination to check.');
-  }
-
-  const checked = [];
-  const listed = await listGuardedRemotes({
+  // ONE REMOTE OR EVERY REMOTE: skip only when every destination holds the day's archive,
+  // so one provider's evidence cannot stand in for another's absence.
+  const result = await precheckDestinations({
     run,
-    targets,
-    beginRun,
+    remotes,
     label: 'same-day pre-check',
+    beginRun,
+    log,
+    covers: (entry) => hasArchiveForDay([entry], dayKey),
+    describe: (cover, target) =>
+      cover
+        ? `precheck : ${cover.name} already exists for ${dayKey} on ${target}`
+        : `precheck : no archive for ${dayKey} on ${target} — the backup will run`,
   });
-  for (const { remote: target, archives: existing } of listed) {
-    const today = existing.find((entry) => hasArchiveForDay([entry], dayKey));
-    checked.push({ remote: target, archive: today ? today.name : null });
-    if (today) log(`precheck : ${today.name} already exists for ${dayKey} on ${target}`);
-    else log(`precheck : no archive for ${dayKey} on ${target} — the backup will run`);
-  }
-
-  // EVERY destination must hold the day's archive. One that does not makes this a run,
-  // not a skip: a duplicate archive costs a few megabytes, while a silently
-  // single-destination day is exactly what the guard exists to prevent.
-  const missing = checked.filter((entry) => !entry.archive).map((entry) => entry.remote);
-  if (missing.length > 0) {
-    return { skip: false, archive: null, dayKey, destinations: checked, missing };
-  }
-  return { skip: true, archive: checked[0].archive, dayKey, destinations: checked, missing: [] };
+  return { ...result, dayKey };
 }
 
 /**
- * The interval pre-check for a sub-daily schedule.
- *
- * WHY IT IS NOT `precheckSameDay`. That guard answers "has today been backed up?",
- * which is the right question for one run a day: a second delivery on the same UTC
- * day must be a no-op. A six-hourly schedule asks a different question — "has this
- * interval already been covered?" — and the day-based answer would suppress three
- * of every four runs, turning four backups a day back into one.
- *
- * THE RULE IS THE SAME SHAPE. Skip only when EVERY configured destination holds an
- * archive stamped within the window, so one slow provider cannot silently hold the
- * others a day behind. A destination that cannot be listed fails the run, exactly as
- * the same-day guard does.
+ * The interval guard for a sub-daily schedule: skip when every destination's newest
+ * archive is younger than the window. The day question would make three of four
+ * deliveries no-ops — four runs a day turned back into one.
  */
 export async function precheckRecent({
   run,
   remotes,
-  withinHours = 5,
+  // Required, with no default: the window is a property of the schedule that calls it,
+  // and a hidden 5 here would quietly disagree with a workflow that said something else.
+  withinHours,
   now = new Date(),
   beginRun,
   log = () => {},
 }) {
-  const targets = (Array.isArray(remotes) ? remotes : []).filter(Boolean);
-  if (targets.length === 0) {
-    throw new BackupSafetyError('the recent-archive pre-check was given no destination to check.');
-  }
   const hours = Number(withinHours);
   if (!Number.isFinite(hours) || hours <= 0) {
     throw new BackupSafetyError(
@@ -292,31 +282,20 @@ export async function precheckRecent({
   // being skipped forever: the guard must expire before the next delivery arrives.
   const cutoff = new Date(now).getTime() - hours * 3_600_000;
 
-  const checked = [];
-  const listed = await listGuardedRemotes({
+  return precheckDestinations({
     run,
-    targets,
-    beginRun,
+    remotes,
     label: 'recent-archive pre-check',
+    beginRun,
+    log,
+    // `listRemoteArchives` returns newest first, so the first entry inside the window is
+    // the newest archive, and its stamped timestamp is what the name already carries.
+    covers: (entry) => entry.at.getTime() >= cutoff,
+    describe: (cover, target) =>
+      cover
+        ? `precheck : ${cover.name} is newer than ${hours}h on ${target} — no second backup`
+        : `precheck : no archive newer than ${hours}h on ${target} — the backup will run`,
   });
-  for (const { remote: target, archives } of listed) {
-    // `listRemoteArchives` returns newest first, so the head is the newest archive and
-    // its stamped timestamp is the same fact the name carries — never the remote's mtime.
-    const newest = archives[0] ?? null;
-    const recent = newest && newest.at.getTime() >= cutoff ? newest : null;
-    checked.push({ remote: target, archive: recent ? recent.name : null });
-    if (recent) {
-      log(`precheck : ${recent.name} is newer than ${hours}h on ${target} — no second backup`);
-    } else {
-      log(`precheck : no archive newer than ${hours}h on ${target} — the backup will run`);
-    }
-  }
-
-  const missing = checked.filter((entry) => !entry.archive).map((entry) => entry.remote);
-  if (missing.length > 0) {
-    return { skip: false, archive: null, destinations: checked, missing };
-  }
-  return { skip: true, archive: checked[0].archive, destinations: checked, missing: [] };
 }
 
 /**

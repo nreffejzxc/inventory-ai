@@ -12,6 +12,8 @@
 // owner's OAuth token and is stated as unverified in the report rather than
 // implied by these tests.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -114,6 +116,67 @@ async function workspace() {
   await mkdir(localDir, { recursive: true });
   await mkdir(remoteDir, { recursive: true });
   return { root, localDir, remoteDir, ...fakeRclone({ remoteDir, localDir }) };
+}
+
+const CONFLICT =
+  /pass either --skip-if-today or --skip-if-recent, not both: they answer different questions\./;
+
+/**
+ * Run the CLI with nothing it could reach: no database, no heartbeat endpoint, and
+ * whichever cloud and window configuration the caller passes.
+ */
+function runCli(args, env = {}) {
+  const base = { ...process.env };
+  for (const name of [
+    'MONGODB_URI',
+    'BACKUP_HEARTBEAT_URL',
+    'BACKUP_CLOUD_REMOTE',
+    'BACKUP_CLOUD_REMOTE_SECONDARY',
+    'BACKUP_SKIP_IF_RECENT_HOURS',
+  ]) {
+    delete base[name];
+  }
+  const serverRoot = path.join(REPO_ROOT, 'server');
+  // Asynchronous on purpose: a test that serves the heartbeat this run sends has to answer
+  // on this event loop, and a blocking spawn would hold it shut.
+  return new Promise((resolve) => {
+    const child = spawn(
+      process.execPath,
+      [path.join(serverRoot, 'scripts', 'backup-daily.mjs'), ...args],
+      { cwd: serverRoot, env: { ...base, ...env } },
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+    const timer = setTimeout(() => child.kill(), 120_000);
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      // The refusal and the run-record warnings go to stderr, the skip and listing lines
+      // to stdout, so every assertion reads the two streams together.
+      resolve({ result: { status }, output: `${stdout}
+${stderr}` });
+    });
+  });
+}
+
+/** Both guards at once: the invocation whose contradiction used to be answered as a skip. */
+function runWithBothGuards(env = {}) {
+  return runCli(['--skip-if-today', '--skip-if-recent=5'], env);
+}
+
+/**
+ * A destination that cannot be listed: an empty rclone config defines no such remote, and
+ * a machine without rclone fails the spawn instead. Either way the pre-check's own listing
+ * is what breaks, never the network.
+ */
+async function unlistableRemote() {
+  // mkdtemp, not a fixed name: the directory is unique and created 0700, so nothing else
+  // on the machine can pre-create the config rclone is pointed at or read what is in it.
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'inventory-ai-rclone-'));
+  const config = path.join(dir, 'empty.conf');
+  await writeFile(config, '');
+  return { remote: 'zzz-test-nonexistent:/backups', config };
 }
 
 describe('cloud remote guard', () => {
@@ -311,7 +374,7 @@ describe('same-day pre-check failure handling', () => {
 
     const result = await precheckSameDay({
       run,
-      remote: REMOTE,
+      remotes: [REMOTE],
       dayKey: DAY,
       beginRun: async () => {
         opened += 1;
@@ -330,7 +393,7 @@ describe('same-day pre-check failure handling', () => {
 
     const result = await precheckSameDay({
       run,
-      remote: REMOTE,
+      remotes: [REMOTE],
       dayKey: DAY,
       beginRun: async () => {
         opened += 1;
@@ -354,7 +417,7 @@ describe('same-day pre-check failure handling', () => {
       () =>
         precheckSameDay({
           run: runner,
-          remote: REMOTE,
+          remotes: [REMOTE],
           dayKey: DAY,
           beginRun: async () => {
             order.push('record');
@@ -382,7 +445,7 @@ describe('same-day pre-check failure handling', () => {
       () =>
         precheckSameDay({
           run: runner,
-          remote: REMOTE,
+          remotes: [REMOTE],
           dayKey: DAY,
           beginRun: async () => {
             opened += 1;
@@ -391,6 +454,98 @@ describe('same-day pre-check failure handling', () => {
       (error) => error instanceof BackupSafetyError && /502 Bad Gateway/.test(error.message),
     );
     assert.equal(opened, 1);
+  });
+});
+
+// THE CONFLICTING GUARDS.
+//
+// `--skip-if-today` and `--skip-if-recent` answer different questions, so an invocation that
+// passes both is a caller mistake, not a scheduling preference. The mistake used to be
+// checked AFTER the pre-check, which meant a run whose archive had landed inside the window
+// was answered with "skip" and exit 0: the contradiction was silently turned into success.
+describe('conflicting skip guards', () => {
+  it('exits 1 with a run record, before any destination is listed', async () => {
+    // An unlistable destination on purpose: below the pre-check this invocation is decided
+    // by what the remote holds, so consulting one here fails the listing instead of reaching
+    // the refusal. Nothing leaves the machine.
+    const { remote, config } = await unlistableRemote();
+    const { result, output } = await runWithBothGuards({ BACKUP_CLOUD_REMOTE: remote, RCLONE_CONFIG: config });
+
+    assert.equal(result.status, 1, output);
+    assert.match(output, CONFLICT);
+    // The pre-check was never consulted: had it been, its listing failure would be here.
+    assert.doesNotMatch(output, /could not list/);
+
+    // The record exists to be closed as FAILED. Nothing opens one before the throw except
+    // the interrupted-runs sweep, so a database attempt after the refusal means the failure
+    // path had a run id to close.
+    const afterThrow = output.slice(output.search(CONFLICT));
+    assert.match(afterThrow, /\[backup:run-record\]/);
+  });
+
+  it('the skip it used to lose to is real: a fresh archive inside the window skips', async () => {
+    const { run, remoteDir } = await workspace();
+    // 3.5 hours old, inside the 5-hour window the six-hourly workflow passes.
+    const fresh = 'inventoryai_prod_db-20261127T024501Z.tar.gz.gpg';
+    await writeFile(path.join(remoteDir, fresh), 'x');
+    let opened = 0;
+
+    const result = await precheckRecent({
+      run,
+      remotes: [REMOTE],
+      withinHours: 5,
+      now: new Date('2026-11-27T06:00:00Z'),
+      beginRun: async () => {
+        opened += 1;
+      },
+    });
+
+    assert.equal(result.skip, true);
+    assert.equal(result.archive, fresh);
+    // A skip opens no record and sends no alert, which is why the guard above has to be
+    // decided before this one is allowed to look at the remote.
+    assert.equal(opened, 0);
+  });
+});
+
+// THE SAME CONFLICT, FROM THE TWO DESTINATION STATES IT USED TO LOSE FROM: one where the
+// pre-check would have skipped the delivery, and one where no destination is configured at all.
+describe('conflicting skip guards against each destination state', () => {
+  it('fails the run even when the pre-check would have skipped it', async () => {
+    // The state that used to produce exit 0: an archive inside the five-hour window.
+    const { run, remoteDir } = await workspace();
+    const fresh = 'inventoryai_prod_db-20261127T024501Z.tar.gz.gpg';
+    await writeFile(path.join(remoteDir, fresh), 'x');
+
+    const precheck = await precheckRecent({
+      run,
+      remotes: [REMOTE],
+      withinHours: 5,
+      now: new Date('2026-11-27T06:00:00Z'),
+      beginRun: async () => {},
+    });
+    assert.equal(precheck.skip, true, 'the archive must be inside the window');
+
+    // The same invocation at the CLI. The stub cannot cross the process boundary, so the
+    // proof the skip never happened is that the destination was never asked: an unlistable
+    // one would have failed the listing.
+    const { remote, config } = await unlistableRemote();
+    const { result, output } = await runWithBothGuards({ BACKUP_CLOUD_REMOTE: remote, RCLONE_CONFIG: config });
+    assert.equal(result.status, 1, output);
+    assert.match(output, CONFLICT);
+    assert.doesNotMatch(output, /could not list/);
+  });
+
+  it('fails the run with no remote configured, and still records it', async () => {
+    const { result, output } = await runWithBothGuards();
+    assert.equal(result.status, 1, output);
+    assert.match(output, CONFLICT);
+
+    // The refusal is not swallowed: nothing opens a record before the throw except the
+    // interrupted-runs sweep, so a database attempt after it means the failure path had a
+    // run id to close — the FAILED row and its alert.
+    const afterThrow = output.slice(output.search(CONFLICT));
+    assert.match(afterThrow, /\[backup:run-record\]/);
   });
 });
 
@@ -754,6 +909,43 @@ describe('freshness verdict', () => {
     assert.equal(malformed.ageHours, null);
   });
 
+  it('publishes why the newest failure alert did not reach the operator', async () => {
+    const now = new Date('2026-11-27T12:00:00.000Z');
+    const REJECTED = 'The email service rejected the message (HTTP 401, unauthorized).';
+    const failed = (alert, runId = 'r1') =>
+      verifiedRun({ runId, outcome: 'FAILED', archive: null, sha256: null, offsite: 'unknown', alert });
+    // A good archive always sits behind these rows, so `fresh` stays true and the alert
+    // verdict is the only thing under test.
+    const read = (runs) => readBackupFreshness({ now, listRuns: async () => [...runs, verifiedRun()] });
+
+    // The 2026-11-30T12:13Z case: nothing outside the run history said the failure was unreported.
+    const rejected = await read([failed({ kind: 'FAILED', sentAt: null, error: REJECTED })]);
+    assert.equal(rejected.lastAlertError, REJECTED);
+    // A REJECTED ALERT IS AN INCIDENT, NOT A FOOTNOTE: the monitor is told, not just the field.
+    assert.equal(rejected.alertingHealthy, false);
+    // The archive verdict is separate: an unreported alert never makes a good backup stale.
+    assert.equal(rejected.fresh, true);
+
+    // The same failure, its alert delivered: nothing is owed, so nothing is published.
+    const delivered = await read([failed({ kind: 'FAILED', sentAt: '2026-11-27T02:46:00.000Z', error: null })]);
+    assert.equal(delivered.lastAlertError, null);
+    assert.equal(delivered.alertingHealthy, true);
+
+    // AN OLD 401 DOES NOT LINGER: a later failure whose alert went out decides, even though
+    // the older row still carries its rejection in the history.
+    const repaired = await read([
+      failed({ kind: 'FAILED', sentAt: '2026-11-27T02:46:00.000Z', error: null }, 'r-new'),
+      failed({ kind: 'FAILED', sentAt: null, error: 'older 401' }, 'r-old'),
+    ]);
+    assert.equal(repaired.lastAlertError, null);
+    assert.equal(repaired.alertingHealthy, true);
+
+    // A later SUCCESS says nothing about the channel: the newest failure still decides.
+    const stillBroken = await read([verifiedRun(), failed({ kind: 'FAILED', sentAt: null, error: REJECTED }, 'r-old')]);
+    assert.equal(stillBroken.lastAlertError, REJECTED);
+    assert.equal(stillBroken.alertingHealthy, false);
+  });
+
   it('turns stale past the threshold, and fails closed when unreadable or empty', async () => {
     const stale = await readBackupFreshness({
       now: new Date('2026-11-29T02:45:00.000Z'),
@@ -893,6 +1085,20 @@ describe('GET /api/health/backup', () => {
     ...overrides,
   });
 
+  /** A failed run whose alert Brevo rejected — the state `/backup` must publish. */
+  const failedAlertRun = () =>
+    verifiedRun({
+      outcome: 'FAILED',
+      archive: null,
+      sha256: null,
+      offsite: 'unknown',
+      alert: {
+        kind: 'FAILED',
+        sentAt: null,
+        error: 'The email service rejected the message (HTTP 401, unauthorized).',
+      },
+    });
+
   async function request(readBackup, run) {
     const app = express();
     app.use('/api/health', createHealthRouter({ readBackup }));
@@ -919,12 +1125,15 @@ describe('GET /api/health/backup', () => {
         assert.equal(body.sha256, 'c'.repeat(64));
         assert.equal(body.maxAgeHours, 30);
         assert.ok(body.ageHours > 0);
+        // Nothing failed to be reported for this run, so the field is present and empty.
+        assert.equal(body.lastAlertError, null);
         // The same exposure class as /api/health/integrity: a verdict, never a
         // connection string, credential or run-record detail.
         assert.deepEqual(
           Object.keys(body).sort(),
           [
             'ageHours',
+            'alertingHealthy',
             'archive',
             // Provenance attestation (2026-11-28): the same exposure class — a verdict and
             // a short reason. It says whether the newest SCHEDULED claim came from the GitHub
@@ -933,6 +1142,7 @@ describe('GET /api/health/backup', () => {
             'attestedAt',
             'detail',
             'fresh',
+            'lastAlertError',
             'lastOutcome',
             'lastOutcomeAt',
             'lastVerifiedAt',
@@ -943,6 +1153,24 @@ describe('GET /api/health/backup', () => {
             'state',
             'timestamp',
           ],
+        );
+      },
+    );
+  });
+
+  it('answers 503 when a fresh archive has an alert nobody received', async () => {
+    // The state that used to answer 200: the archive is good, so the backup half is fine —
+    // but the one channel that would report the next failure is the half that is broken.
+    const now = new Date('2026-11-27T12:00:00.000Z');
+    await request(
+      () => readBackupFreshness({ now, listRuns: async () => [verifiedRun(), failedAlertRun()] }),
+      (res, body) => {
+        assert.equal(res.status, 503);
+        assert.equal(body.fresh, true);
+        assert.equal(body.alertingHealthy, false);
+        assert.equal(
+          body.lastAlertError,
+          'The email service rejected the message (HTTP 401, unauthorized).',
         );
       },
     );
@@ -960,6 +1188,16 @@ describe('GET /api/health/backup', () => {
         assert.equal(res.status, 503);
         assert.equal(body.state, 'stale');
         assert.equal(body.fresh, false);
+      },
+    );
+
+    // The monitor must see a provider that rejects every alert: the run row carried this
+    // from the first failure, but only whoever opened the history saw it.
+    await request(
+      () => readBackupFreshness({ now: new Date('2026-11-30T02:45:00.000Z'), listRuns: async () => [failedAlertRun()] }),
+      (res, body) => {
+        assert.equal(res.status, 503);
+        assert.match(body.lastAlertError ?? '', /HTTP 401/);
       },
     );
 
@@ -987,5 +1225,36 @@ describe('GET /api/health/backup', () => {
         assert.doesNotMatch(JSON.stringify(body), /mongodb(\+|:\/\/)/i);
       },
     );
+  });
+});
+
+
+// A WINDOW THAT CANNOT BE READ IS A FAILED RUN. `parseHours` refuses `5h` rather than
+// reading it as NaN and silently switching the guard off, and that refusal must still leave
+// a record the console can show and an alert can be written for — it used to be thrown
+// before any record existed, so the run exited 1 with no row and no mail.
+describe('invalid skip window', () => {
+  it('opens a run record before refusing the window', async () => {
+    // The failure heartbeat is sent only from the branch that holds a run id, and only
+    // `beginRunRecord` sets one. A stub endpoint that receives exactly one POST to /fail
+    // therefore proves the record existed — no log line, no database, no parsing.
+    const paths = [];
+    const server = createServer((request, response) => {
+      paths.push(request.url);
+      response.writeHead(200);
+      response.end('ok');
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { result, output } = await runCli(['--skip-if-recent=5h'], {
+        BACKUP_HEARTBEAT_URL: `http://127.0.0.1:${server.address().port}`,
+      });
+
+      assert.equal(result.status, 1, output);
+      assert.match(output, /--skip-if-recent must be a positive number of hours, got "5h"/);
+      assert.deepEqual(paths, ['/fail']);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 });

@@ -418,6 +418,31 @@ export function createPlatformConsoleLimiter(overrides: { windowMs?: number; lim
 }
 
 /**
+ * Backup-alert relay limiter — per IP, every request counted.
+ *
+ * WHY THIS EXISTS. `/api/backup-alerts` has no session by definition: its only credential
+ * is the shared `BACKUP_ALERT_KEY`. A caller without the key therefore costs one comparison
+ * and one 401 — cheap, but not bounded. When the key is right the route reads a run row and
+ * sends mail, and an unthrottled public endpoint is a standing invitation to burn host CPU
+ * and the log budget. Thirty requests a minute is far above what one backup run asks for
+ * (one per failed run, a few during a repair) and far below anything that could hurt. The
+ * key check stays the authorization; this only bounds the noise.
+ */
+export function createBackupAlertLimiter(overrides: { windowMs?: number; limit?: number } = {}) {
+  return rateLimit({
+    windowMs: overrides.windowMs ?? 60_000,
+    limit: overrides.limit ?? 30,
+    keyGenerator(request) {
+      return ipKeyGenerator(clientIp(request));
+    },
+    ...limitResponse(
+      'BACKUP_ALERT_RATE_LIMITED',
+      'Too many backup alert requests. Please wait a moment and try again.'
+    ),
+  });
+}
+
+/**
  * Registration limiter — per IP, counting every attempt (mass signups). Same
  * explicit request.ip keying rationale as createLoginIpLimiter above.
  */

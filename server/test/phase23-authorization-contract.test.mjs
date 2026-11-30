@@ -245,6 +245,10 @@ const PUBLIC_ROUTES = [
     route: 'GET /api/health/backup',
     why: 'offsite backup freshness probe for the external uptime monitor: it must answer without a token, and it publishes only one fresh/stale/missing/unreadable verdict with the newest verified archive\'s name, digest and age — no tenant, product, location, user, inventory, ledger or run-record detail, and no credential',
   },
+  {
+    route: 'POST /api/backup-alerts',
+    why: 'the scheduled runner asks this host to deliver a failure alert because the mail provider rejects the runner address. It holds no session by definition, so its only credential is the shared BACKUP_ALERT_KEY compared in constant time; it is rate-limited per address, reads one run row by id, mails only the server-side recipient, and records a rejection on that row rather than answering 5xx',
+  },
   { route: 'POST /api/auth/login', why: 'how a token is obtained; rate-limited' },
   {
     route: 'POST /api/platform/auth/login',

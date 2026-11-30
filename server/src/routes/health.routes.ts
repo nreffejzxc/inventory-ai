@@ -230,7 +230,15 @@ export function createHealthHandlers({
       res.setHeader('Cache-Control', 'no-store');
       try {
         const freshness = await readBackup();
-        return res.status((freshness as { fresh?: boolean }).fresh ? 200 : 503).json({
+        // A FRESH ARCHIVE NOBODY WOULD BE TOLD ABOUT IS NOT A HEALTHY VERDICT. The newest
+        // alert attempt is part of the state: when it was rejected, this answers 503 even
+        // though `fresh` is true, so a monitor escalates instead of showing a silent 200.
+        // The body still carries `fresh` and `lastAlertError`, so the reader can tell which
+        // half failed without parsing a reason out of the status code.
+        // `!== false` keeps an injected stub that does not build the whole view from turning
+        // a healthy answer into an outage.
+        const ok = freshness.fresh && freshness.alertingHealthy !== false;
+        return res.status(ok ? 200 : 503).json({
           ...freshness,
           timestamp: timestamp(),
         });
@@ -246,6 +254,10 @@ export function createHealthHandlers({
           lastOutcome: null,
           lastOutcomeAt: null,
           detail: 'the backup freshness check could not run',
+          // Nothing can be said about alert delivery when the history itself is
+          // unreadable, so the field is present and empty rather than absent.
+          lastAlertError: null,
+          alertingHealthy: false,
           // Same shape as a successful answer, so a monitor never has to parse a reason:
           // an unreadable history cannot attest anything.
           scheduledAttested: false,
