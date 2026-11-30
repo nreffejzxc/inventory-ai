@@ -50,6 +50,20 @@ export type BackupRunDestination = {
   detail: string | null;
 };
 
+/**
+ * One object the cleanup tried to remove, and what happened to it.
+ *
+ * A deletion that fails partway used to leave the list of successes empty and the failure
+ * nowhere: the run either threw before the row was written, or recorded only the names it
+ * meant to remove. This is the per-object answer — `name` is the object (an archive or its
+ * `.sha256` sidecar), `detail` the provider's message — never a credential.
+ */
+export type BackupRunDeletion = {
+  name: string;
+  status: 'deleted' | 'failed';
+  detail: string | null;
+};
+
 export type BackupRunRecord = {
   runId: string;
   trigger: BackupRunTrigger;
@@ -62,6 +76,7 @@ export type BackupRunRecord = {
   offsite: BackupRunOffsite;
   destinations: BackupRunDestination[];
   pruned: string[];
+  deletions: BackupRunDeletion[];
   detail: string | null;
   /** What the runtime said about who started this run; `null` when it said nothing. */
   provenance: BackupRunProvenance | null;
@@ -88,6 +103,7 @@ export type FinishRunInput = {
   offsite?: BackupRunOffsite;
   destinations?: BackupRunDestination[];
   pruned?: string[];
+  deletions?: BackupRunDeletion[];
   detail?: string | null;
 };
 
@@ -116,6 +132,30 @@ function normaliseDestinations(value: unknown): BackupRunDestination[] {
       };
     })
     .filter((entry): entry is BackupRunDestination => entry !== null);
+}
+
+/**
+ * Stored removal entries, filtered to what the schema accepts.
+ *
+ * An unrecognised status is recorded as `failed`: calling a deletion that may not have
+ * happened "deleted" is the one error that matters here.
+ */
+function normaliseDeletions(value: unknown): BackupRunDeletion[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .slice(0, 200)
+    .map((entry): BackupRunDeletion | null => {
+      if (!entry || typeof entry !== 'object') return null;
+      const raw = entry as { name?: unknown; status?: unknown; detail?: unknown };
+      const name = clip(raw.name, 200);
+      if (!name) return null;
+      return {
+        name,
+        status: raw.status === 'deleted' ? 'deleted' : 'failed',
+        detail: clip(raw.detail, 300),
+      };
+    })
+    .filter((entry): entry is BackupRunDeletion => entry !== null);
 }
 
 function clip(value: unknown, max: number): string | null {
@@ -147,6 +187,7 @@ export async function startBackupRunRecord(input: StartRunInput): Promise<void> 
         sizeBytes: null,
         offsite: 'unknown',
         pruned: [],
+        deletions: [],
         archiveDir: clip(input.archiveDir, 500),
         copyDir: clip(input.copyDir, 500),
         host: clip(input.host, 120),
@@ -181,6 +222,7 @@ export async function finishBackupRunRecord(input: FinishRunInput): Promise<void
   }
   if (input.offsite !== undefined) set.offsite = input.offsite;
   if (input.destinations !== undefined) set.destinations = normaliseDestinations(input.destinations);
+  if (input.deletions !== undefined) set.deletions = normaliseDeletions(input.deletions);
   if (input.pruned !== undefined) {
     set.pruned = Array.isArray(input.pruned)
       ? input.pruned.filter((name) => typeof name === 'string').map((name) => name.slice(0, 200)).slice(0, 50)
@@ -202,6 +244,7 @@ type BackupRunRow = {
   offsite?: unknown;
   destinations?: unknown;
   pruned?: unknown;
+  deletions?: unknown;
   detail?: unknown;
   provenance?: unknown;
   alert?: { kind?: unknown; sentAt?: unknown; error?: unknown } | null;
@@ -229,6 +272,7 @@ function toRecord(row: BackupRunRow, now: number): BackupRunRecord {
     offsite: (row.offsite as BackupRunOffsite) ?? 'unknown',
     destinations: normaliseDestinations(row.destinations),
     pruned: Array.isArray(row.pruned) ? row.pruned.filter((n): n is string => typeof n === 'string') : [],
+    deletions: normaliseDeletions(row.deletions),
     detail: typeof row.detail === 'string' ? row.detail : null,
     provenance: normaliseProvenance(row.provenance),
     alert: {
