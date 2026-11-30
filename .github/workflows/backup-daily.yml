@@ -60,6 +60,13 @@ on:
         description: 'Run even if an archive newer than five hours already exists'
         type: boolean
         default: false
+      # TEMPORARY diagnostic: passes both guards so the refusal, the FAILED row and the
+      # one alert can be observed in the environment that owns the secrets. Removed again
+      # once the run has been read.
+      conflict_test:
+        description: 'TEMPORARY: pass both skip guards to prove the refusal end to end'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -73,7 +80,7 @@ concurrency:
 
 jobs:
   backup:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || inputs.conflict_test == true
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -162,6 +169,9 @@ jobs:
           if [ "${{ inputs.force }}" != "true" ]; then
             args+=(--skip-if-recent=5)
           fi
+          if [ "${{ inputs.conflict_test }}" = "true" ]; then
+            args+=(--skip-if-today)
+          fi
           # CLOUDFLARE R2 — the only offsite destination.
           #
           # All three values are REQUIRED. A missing one fails here, before the dump,
@@ -188,6 +198,16 @@ jobs:
           export RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY"
           export RCLONE_CONFIG_R2_ENDPOINT="$R2_ENDPOINT"
           echo "r2      : offsite destination enabled at $BACKUP_CLOUD_REMOTE"
+          # TEMPORARY: a contradictory invocation must exit 1, not run a backup.
+          if [ "${{ inputs.conflict_test }}" = "true" ]; then
+            set +e
+            node scripts/backup-daily.mjs "${args[@]}"
+            code=$?
+            echo "conflict-test exit=$code"
+            test "$code" -eq 1 && exit 0
+            echo "::error::expected exit 1 from the conflicting guards, got $code"
+            exit 1
+          fi
           node scripts/backup-daily.mjs "${args[@]}"
 
       - name: Remove the plaintext staging directory
