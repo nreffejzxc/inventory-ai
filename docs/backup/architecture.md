@@ -91,7 +91,7 @@ Two facts the diagram is meant to make obvious:
 | **Google Drive** | **Retired 2026-11-30.** No longer uploaded to; the workflow carries no Drive credential. | — |
 | **Cloudflare R2** | **The only offsite destination** (owner decision, 2026-11-30), reached through rclone's S3 backend with the Cloudflare provider. | `BACKUP_CLOUD_REMOTE`, default `r2:inventoryai-backups/backups`; `RCLONE_CONFIG_R2_*` |
 | **`backup_runs`** | Durable per-execution history: `runId`, trigger, timestamps, outcome, archive, digest, per-destination status, pruned names, failure text, provenance. | `server/src/models/backupRun.model.ts` |
-| **`/api/health/backup`** | Public freshness signal. 200 only when a recent archive is **verified**; 503 otherwise. | `server/src/routes/health.routes.ts`, `backupFreshness.service.ts` |
+| **`/api/health/backup`** | Public freshness signal. 200 only when a recent archive is **verified** and the alert channel is believed; 503 otherwise. | `server/src/routes/health.routes.ts`, `backupFreshness.service.ts` |
 | **healthchecks.io** | Dead-man switch. The runner pings only after the archive and its record exist; the service alerts on absence. | `backup/heartbeat.mjs` |
 | **Brevo mail** | Sends one failure/interrupted email per run when configured. | `backupAlerts.service.ts`, `backup/alerts.mjs` |
 | **Windows Task Scheduler** | The laptop's **local archive** at 03:00 Asia/Manila — the restore drill's source, not an offsite copy. Depends on the user being signed in. | `scripts/register-db-backup-scheduler.ps1`, `scripts/run-db-backup.ps1` |
@@ -310,8 +310,14 @@ directory, and each verified remote.
   `refs/heads/main`, a numeric run id, a 40-hex SHA and a Linux platform.
 - `lastAlertError` explains a silent alert: the most recent of the newest 20 rows
   whose alert was rejected, with the provider's own answer clipped to 300
-  characters. It is `null` when no such run is among them, so it does not change
-  `fresh` and does not by itself make the route fail.
+  characters. It is `null` when no such run is among them.
+- `alertingHealthy` is the incident half of the same fact. It is false while a
+  rejected alert is still the newest word on delivery, and `/api/health/backup`
+  answers **503** while it is false — even when `fresh` is true — so a monitor
+  escalates a channel that would not report the next failure instead of seeing a
+  silent 200. `fresh` is unaffected: the two verdicts are published side by side,
+  so a reader can tell whether the archive or the alerting failed. It clears when
+  no rejected alert remains among the newest 20 rows.
 
 ### Step 13 — What happens when a destination fails
 

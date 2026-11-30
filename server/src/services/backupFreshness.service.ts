@@ -45,6 +45,12 @@ export type BackupFreshnessView = {
    */
   lastAlertError: string | null;
   /**
+   * Whether the alert channel can be believed: false while the most recent rejected alert is
+   * still the newest word on delivery. A broken channel is an incident, not a detail — the
+   * route stops answering 200 while this is false, so a monitor sees it without parsing.
+   */
+  alertingHealthy: boolean;
+  /**
    * Whether the newest run that CLAIMS a scheduled execution can be proved to have come
    * from the GitHub schedule. Separate from `fresh` on purpose: `fresh` answers "is there a
    * restorable recent archive", which a legitimate manual recovery run satisfies, while this
@@ -93,6 +99,7 @@ export async function readBackupFreshness({
     lastOutcomeAt: null,
     detail: null,
     lastAlertError: null,
+    alertingHealthy: true,
     scheduledAttested: false,
     attestationReason: null,
     attestedAt: null,
@@ -122,6 +129,10 @@ export async function readBackupFreshness({
   // The newest delivery failure, not the newest run's: a later run that reported fine does
   // not mean the earlier one was. The writer already clips `alert.error` to 300 characters.
   const lastAlertError = runs.find((run) => run.alert.error)?.alert.error?.slice(0, 300) ?? null;
+  // THE ALERT CHANNEL IS PART OF THE BACKUP'S HONESTY. While a rejected alert is the newest
+  // word on delivery, "fresh" only says the archive exists — not that anyone would be told
+  // when the next one does not. The route turns this into a 503 so the monitor escalates.
+  const alertingHealthy = lastAlertError === null;
 
   // The scheduled claim is judged on the NEWEST run that makes it, not on the newest run
   // overall: a manual recovery backup must not silence the question of whether the schedule
@@ -142,6 +153,7 @@ export async function readBackupFreshness({
       ...empty,
       ...outcome,
       lastAlertError,
+      alertingHealthy,
       ...scheduled,
       state: 'missing',
       fresh: false,
@@ -170,6 +182,7 @@ export async function readBackupFreshness({
     sha256: verified.sha256,
     ...outcome,
     lastAlertError,
+    alertingHealthy,
     ...scheduled,
   };
 }

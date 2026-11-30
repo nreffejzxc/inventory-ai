@@ -901,11 +901,15 @@ describe('freshness verdict', () => {
     // The 2026-11-30T12:12Z case: nothing outside the run history said the failure was unreported.
     const rejected = await withAlert({ kind: 'FAILED', sentAt: null, error: REJECTED });
     assert.equal(rejected.lastAlertError, REJECTED);
+    // A REJECTED ALERT IS AN INCIDENT, NOT A FOOTNOTE: the monitor is told, not just the field.
+    assert.equal(rejected.alertingHealthy, false);
     // The verdict is about the archive: an unreported alert never makes a good backup stale.
     assert.equal(rejected.fresh, true);
 
     // An alert that went out, and a run that never needed one, publish nothing.
-    assert.equal((await withAlert({ kind: 'FAILED', sentAt: '2026-11-27T02:46:00.000Z', error: null })).lastAlertError, null);
+    const delivered = await withAlert({ kind: 'FAILED', sentAt: '2026-11-27T02:46:00.000Z', error: null });
+    assert.equal(delivered.lastAlertError, null);
+    assert.equal(delivered.alertingHealthy, true);
 
     // The newest FAILURE wins, not the newest run: a later run that reported fine is not it.
     const mixed = await readBackupFreshness({
@@ -916,6 +920,9 @@ describe('freshness verdict', () => {
       ],
     });
     assert.equal(mixed.lastAlertError, 'older 401');
+    // The newest run reporting fine does not repair the channel: the rejected alert is still
+    // the newest word on delivery, so the state stays an incident.
+    assert.equal(mixed.alertingHealthy, false);
   });
 
   it('turns stale past the threshold, and fails closed when unreadable or empty', async () => {
@@ -1105,6 +1112,7 @@ describe('GET /api/health/backup', () => {
           Object.keys(body).sort(),
           [
             'ageHours',
+            'alertingHealthy',
             'archive',
             // Provenance attestation (2026-11-28): the same exposure class — a verdict and
             // a short reason. It says whether the newest SCHEDULED claim came from the GitHub
@@ -1125,6 +1133,27 @@ describe('GET /api/health/backup', () => {
             'timestamp',
           ],
         );
+      },
+    );
+  });
+
+  it('answers 503 when a fresh archive has an alert nobody received', async () => {
+    // The state that used to answer 200: the archive is good, so the backup half is fine —
+    // but the one channel that would report the next failure is the half that is broken.
+    const now = new Date('2026-11-27T12:00:00.000Z');
+    await request(
+      () =>
+        readBackupFreshness({
+          now,
+          listRuns: async () => [
+            verifiedRun({ alert: { kind: 'FAILED', sentAt: null, error: 'HTTP 401' } }),
+          ],
+        }),
+      (res, body) => {
+        assert.equal(res.status, 503);
+        assert.equal(body.fresh, true);
+        assert.equal(body.alertingHealthy, false);
+        assert.equal(body.lastAlertError, 'HTTP 401');
       },
     );
   });
