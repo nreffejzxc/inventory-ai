@@ -311,6 +311,11 @@ directory, and each verified remote.
 - `lastAlertError` explains a silent alert: the **newest run that needed one** (the
   newest non-`SUCCESS` row) had its alert rejected, with the provider's own answer
   clipped to 300 characters. An older rejection stops counting as soon as a later
+
+- The same field also records an alert that could not be **attempted** at all: no
+  `BACKUP_ALERT_EMAIL`, no configured mail provider, or a relay key missing on either
+  side. Those used to leave the row untouched and the endpoint green, which is the one
+  failure that never clears by itself.
   failure's alert goes out, so a repaired channel clears the field.
 - `alertingHealthy` is that same fact as a verdict: `/api/health/backup` answers
   **503** while it is false — even when `fresh` is true — so a monitor escalates a
