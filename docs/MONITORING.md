@@ -47,8 +47,30 @@ verdict. Complete that configuration first, then create the monitor, so its firs
 
 **What it does not cover.** It reads the run record, never the archive itself, and a stored alert
 rejection from an older failure stays published until a later failure's alert is reported. It also
-cannot say whether cleanup removed what it planned to: that evidence is `pruned[]` and the per-object
-`deletions[]` on the same row.
+cannot say whether cleanup did what it planned to, because that evidence lives on the run row rather
+than in the probe: `pruned[]` names the archives the run believes it removed, and `deletions[]` is the
+per-object answer.
+
+### Reading the cleanup audit
+
+Retention is destructive, so the console keeps the per-object evidence instead of only a count.
+`backup_runs.deletions[]` holds one entry per removal attempt — the archive and its `.sha256` sidecar
+separately — with `name`, `status` (`deleted` or `failed`) and the provider's own `detail` when it
+refused. A refused archive keeps its sidecar beside it so the pair is retried together on the next
+run, and a failed attempt is never reported as removed.
+
+The **Backups & restore** page shows this in two places:
+
+| Where | What it shows |
+| --- | --- |
+| **Recent runs** → `Cleanup` column | `3 deleted`, or `2 deleted · 1 failed`, for that run |
+| **Cleanup audit** table | the run's start time, the object name, `deleted`/`failed`, and the provider's message; newest run first, at most 60 objects per page |
+
+The table is built from the durable run records, so it is empty when the history has fallen back to the
+scheduler log (log-parsed runs carry no `deletions[]`); the panel says so instead of implying a
+successful cleanup. A row written before the audit existed simply contributes no rows. The console is
+read-only here: it never retries a deletion, and the next run re-plans retention from what is actually
+on the remote.
 
 ---
 

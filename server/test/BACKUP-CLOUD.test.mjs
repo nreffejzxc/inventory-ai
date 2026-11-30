@@ -38,6 +38,7 @@ import {
   verifyRemoteArchive,
 } from '../scripts/backup/cloudSync.mjs';
 import { planRetention } from '../scripts/backup/retention.mjs';
+import { deletionAuditRows } from '../src/services/platformBackups.service.ts';
 import { readBackupFreshness } from '../src/services/backupFreshness.service.ts';
 import { createHealthRouter } from '../src/routes/health.routes.ts';
 
@@ -451,6 +452,53 @@ describe('seven-day age window', () => {
     assert.throws(() => planRetention(twentyEight, { maxAgeDays: 0 }), /maxAgeDays/);
     assert.throws(() => planRetention(twentyEight, { maxAgeDays: -7 }), /maxAgeDays/);
     assert.throws(() => planRetention(twentyEight, { maxAgeDays: 'week' }), /maxAgeDays/);
+  });
+});
+
+// THE CONSOLE'S VIEW OF THE AUDIT. The run rows carry deletions[]; this is the shape the
+// Backups & restore page renders, so a failed removal is visible per object instead of only
+// as a count.
+describe('cleanup audit visibility', () => {
+  const runs = [
+    {
+      runId: 'run-newest',
+      startedAt: '2026-11-30T12:00:00.000Z',
+      deletions: [
+        { name: 'inventoryai_prod_db-20261123T000501Z.tar.gz.gpg', status: 'deleted', detail: null },
+        { name: 'inventoryai_prod_db-20261123T000501Z.tar.gz.gpg.sha256', status: 'failed', detail: 'AccessDenied: the token may not delete this object' },
+      ],
+    },
+    {
+      runId: 'run-older',
+      startedAt: '2026-11-30T06:00:00.000Z',
+      deletions: [{ name: 'inventoryai_prod_db-20261122T180501Z.tar.gz.gpg', status: 'deleted', detail: null }],
+    },
+    // A run recorded before the audit existed contributes no rows, and must not throw.
+    { runId: 'run-before-audit', startedAt: '2026-11-30T00:00:00.000Z' },
+  ];
+
+  it('lists every object with its status and detail, newest run first', () => {
+    const rows = deletionAuditRows(runs);
+    assert.deepEqual(
+      rows.map((row) => [row.runId, row.name, row.status]),
+      [
+        ['run-newest', 'inventoryai_prod_db-20261123T000501Z.tar.gz.gpg', 'deleted'],
+        ['run-newest', 'inventoryai_prod_db-20261123T000501Z.tar.gz.gpg.sha256', 'failed'],
+        ['run-older', 'inventoryai_prod_db-20261122T180501Z.tar.gz.gpg', 'deleted'],
+      ],
+    );
+    // The provider's own message travels with the failed object, not with the archive.
+    assert.equal(rows[1].detail, 'AccessDenied: the token may not delete this object');
+    assert.equal(rows[0].detail, null);
+    // Both statuses are represented, so the reader can tell success from refusal.
+    assert.deepEqual([...new Set(rows.map((row) => row.status))].sort(), ['deleted', 'failed']);
+  });
+
+  it('caps the table without changing what a run recorded', () => {
+    const long = [{ runId: 'run-many', startedAt: '2026-11-30T12:00:00.000Z', deletions: Array.from({ length: 80 }, (_, index) => ({ name: 'a-' + index + '.gpg', status: 'deleted', detail: null })) }];
+    assert.equal(deletionAuditRows(long, 60).length, 60);
+    assert.equal(long[0].deletions.length, 80);
+    assert.deepEqual(deletionAuditRows([], 60), []);
   });
 });
 

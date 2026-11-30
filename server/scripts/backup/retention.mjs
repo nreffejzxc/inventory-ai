@@ -93,9 +93,9 @@ function positiveAge(value) {
  * there is neither: an empty directory has nothing to age out.
  */
 function referenceDate(now, newest) {
-  if (now === undefined && !newest) return null;
-  const value = now === undefined ? newest.at : now instanceof Date ? now : new Date(now);
-  if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
+  if (now === undefined) return newest ? newest.at : null;
+  const value = now instanceof Date ? now : new Date(now);
+  if (Number.isNaN(value.getTime())) {
     throw new TypeError(`retention now must be a parsable date, got ${now}`);
   }
   return value;

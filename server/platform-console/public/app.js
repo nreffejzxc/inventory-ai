@@ -1142,6 +1142,12 @@
     return button;
   }
 
+  function cleanupSummary(deletions) {
+    if (!deletions || !deletions.length) return '—';
+    var failed = deletions.filter(function (entry) { return entry.status === 'failed'; }).length;
+    return (deletions.length - failed) + ' deleted' + (failed ? ' · ' + failed + ' failed' : '');
+  }
+
   function renderBackups(data) {
     var host = data.host || {};
     var schedule = data.schedule || {};
@@ -1213,8 +1219,19 @@
       { label: 'Trigger', value: function (row) { return row.trigger || '—'; } },
       { label: 'Archive', value: function (row) { return row.archive || '—'; }, className: 'mono' },
       { label: 'SHA-256', value: function (row) { return row.sha256 ? String(row.sha256).slice(0, 12) + '…' : '—'; }, className: 'mono' },
+      { label: 'Cleanup', value: function (row) { return cleanupSummary(row.deletions); }, className: 'nowrap' },
       { label: 'Detail', value: function (row) { return row.detail || ''; } }
     ], runs, history.source === 'durable' ? 'No durable run recorded yet.' : 'No scheduled run recorded on this host.');
+
+    // PER-OBJECT CLEANUP AUDIT. The summary column above answers "did cleanup work"; this
+    // table answers "which object, and what did the provider say". A run recorded before the
+    // audit existed simply contributes no rows.
+    renderTable(byId('backup-deletions'), [
+      { label: 'Run started', value: function (row) { return formatTime(row.startedAt); }, className: 'nowrap' },
+      { label: 'Object', value: function (row) { return row.name; }, className: 'mono' },
+      { label: 'Status', value: function (row) { return row.status; } },
+      { label: 'Detail', value: function (row) { return row.detail || ''; } }
+    ], data.deletionAudit || [], 'No cleanup attempt in the visible run records.');
 
     var runsSource = byId('backup-runs-source');
     if (runsSource) text(runsSource, history.source === 'durable' ? 'Durable run records · survive log rotation' : 'Parsed from the scheduler log on this host');
