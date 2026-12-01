@@ -339,30 +339,66 @@ the key cannot be used again — see step 8.6.
 gpg --list-secret-keys --keyid-format=long
 ```
 
-**You should see:**
+**You should see** (a real run: two keys, because step 4 ran twice). The four `gpg:` lines come
+from the trust database check, not from the listing itself:
 
 ```text
-sec   rsa4096/1A2B3C4D5E6F7A8B 2026-12-01 [SC] [expires: 2028-12-01]
-      A1B2C3D4E5F60718293A4B5C6D7E8F901A2B3C4D
-uid                 [ultimate] nreffejzxc <jeffernmalinaoqwe@gmail.com>
-ssb   rsa4096/0F1E2D3C4B5A6978 2026-12-01 [E] [expires: 2028-12-01]
+gpg: checking the trustdb
+gpg: marginals needed: 3  completes needed: 1  trust model: pgp
+gpg: depth: 0  valid:   2  signed:   0  trust: 0-, 0q, 0n, 0m, 0f, 2u
+gpg: next trustdb check due at 2028-11-30
+[keyboxd]
+---------
+sec   rsa4096/6B3DE9F700C7CB58 2026-12-01 [SC] [expires: 2028-11-30]
+      983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
+uid                 [ultimate] jaffy <jeffernmalinaoqwe@gmail.com>
+ssb   rsa4096/9DF9A373C95D41CF 2026-12-01 [E] [expires: 2028-11-30]
+
+sec   rsa4096/EEEEACF562DBBDB9 2026-12-01 [SC] [expires: 2028-11-30]
+      D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9
+uid                 [ultimate] jaffy <jeffernmalinaoqwe@gmail.com>
+ssb   rsa4096/5E811EAEA664A6FC 2026-12-01 [E] [expires: 2028-11-30]
 ```
 
-- `sec` = **secret** key, the private half. `pub` = public half.
-- `rsa4096/`**`1A2B3C4D5E6F7A8B`** — that is your **KEY ID** (16 hex characters).
-- The 40 hex characters on the next line are the **FINGERPRINT**.
-- `ssb` is the **subkey** that does the encrypting. Do not use its ID for anything.
+**The four `gpg:` lines** appear when GPG refreshes `trustdb.gpg`, its local trust database. They
+are maintenance messages, not errors:
 
-To print the fingerprint on its own:
+| Line | What it means |
+| --- | --- |
+| `gpg: checking the trustdb` | GPG is updating `trustdb.gpg` in the keyring folder. |
+| `gpg: marginals needed: 3  completes needed: 1  trust model: pgp` | The web-of-trust thresholds for deciding how much to trust **other people's** keys. Your own keys are not judged this way. |
+| `gpg: depth: 0  valid: 2  signed: 0  trust: … 2u` | `depth: 0` = your own keys; `valid: 2` = two keys are valid; `2u` = both are `ultimate`. It counts keys, not subkeys. |
+| `gpg: next trustdb check due at 2028-11-30` | The next automatic check: the keys' expiry date. |
+
+**Reading a `sec` line.** `sec` = **secret** key, the private half; `pub` = public half.
+`rsa4096/`**`6B3DE9F700C7CB58`** — the 16 characters after the slash are the **KEY ID**, and they
+are exactly the **last 16 characters of the fingerprint** printed underneath.
+
+| | Key 1 | Key 2 |
+| --- | --- | --- |
+| Fingerprint (primary) | `983027810D0E0EF916EFFA5A6B3DE9F700C7CB58` | `D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9` |
+| Key ID | `6B3DE9F700C7CB58` | `EEEEACF562DBBDB9` |
+| Subkey ID | `9DF9A373C95D41CF` | `5E811EAEA664A6FC` |
+| Subkey fingerprint | `5451F7E0577FEFCA2360A1039DF9A373C95D41CF` | `664CD85DFA6D3D676B18E3685E811EAEA664A6FC` |
+
+`ssb` is the **subkey** that does the encrypting. Its fingerprint appears only with
+`gpg --list-secret-keys --with-subkey-fingerprint`, and you never type it: **use the primary
+fingerprint** everywhere, and GPG finds the subkey from it.
+
+**The same two keys as steps 3 and 4.** These are the same 40 characters step 4 printed under
+`pub` and step 3 printed under `sec`. Step 3 shows the whole listing, step 4 shows a key being
+born, and this step shows the short key ID each key answers to.
+
+To print one fingerprint on its own:
 
 ```bash
-gpg --fingerprint 1A2B3C4D5E6F7A8B
+gpg --fingerprint 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
 ```
 
 ```text
-pub   rsa4096 2026-12-01 [SC] [expires: 2028-12-01]
-      A1B2 C3D4 E5F6 0718 293A  4B5C 6D7E 8F90 1A2B 3C4D
-uid           [ultimate] nreffejzxc <jeffernmalinaoqwe@gmail.com>
+pub   rsa4096 2026-12-01 [SC] [expires: 2028-11-30]
+      9830 2781 0D0E 0EF9 16EF  FA5A 6B3D E9F7 00C7 CB58
+uid           [ultimate] jaffy <jeffernmalinaoqwe@gmail.com>
 ```
 
 - Same 40 characters, now in groups of four for reading. **Spaces are only for reading** —
@@ -372,6 +408,29 @@ uid           [ultimate] nreffejzxc <jeffernmalinaoqwe@gmail.com>
 
 **What to copy:** the 40 characters, no spaces.
 **Where it goes:** `BACKUP_GPG_RECIPIENT` in step 10.
+
+### Where the public key, the private key and the passphrase actually are
+
+| | What it is on screen | Where it lives | How you use it |
+| --- | --- | --- | --- |
+| **Public key** | `pub` and `sub` | Inside the keyring (`pubring.kbx`). Its text form is produced on demand by `gpg --armor --export <FINGERPRINT>`. | Step 6: paste it into the GitHub secret `BACKUP_GPG_PUBLIC_KEY`, and put the same key's **fingerprint** in `BACKUP_GPG_RECIPIENT`. GitHub encrypts each archive to it. |
+| **Private key** | `sec` and `ssb` | In the keyring folder: `~/.gnupg/private-keys-v1.d/`, **one file per key part**, named by a keygrip that is *not* the fingerprint (two files per key: primary and subkey). All four files in this keyring are passphrase-protected (checked 2026-12-01). | `gpg --decrypt` uses it automatically. To move it or back it up, export it — step 7's `gpg --armor --export-secret-keys <FINGERPRINT>`. Do not copy the `.key` files by hand. |
+| **Passphrase** | **nowhere** — no command prints it | Nowhere on disk in readable form. GPG stores only the *protected* private key; the passphrase is what unlocks it while you use it. | Step 8 tests and changes it. Keep it in your password manager and on paper: if it is lost, the private key is unusable and every archive encrypted to that key is unreadable. |
+
+Three consequences worth remembering:
+
+- The **public key cannot decrypt**. Losing it costs nothing: it can be exported again from the
+  private key at any time.
+- The **private key is the one that matters.** Its only usable backup form is the export from
+  step 7 plus the passphrase from step 8. Apart, the two are useless.
+- GPG's agent may keep the passphrase in memory for a while after one successful use, so a second
+  `gpg --decrypt` may not ask again. That is a cache, not storage: it disappears when the agent
+  restarts, and it is never written to the keyring.
+
+**With two keys in the keyring, pick one for the backup.** The GitHub secret must hold **one**
+public key, and `BACKUP_GPG_RECIPIENT` must be **that same key's** fingerprint
+(`983027810D0E0EF916EFFA5A6B3DE9F700C7CB58` or `D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9`).
+If the two do not match, GitHub encrypts to a key you are not expecting.
 
 ---
 
