@@ -917,8 +917,29 @@ more than any other step.
 ```bash
 cd ~/inventory-ai-backups/gpg-keys
 echo "hello" > test.txt
-gpg --armor --encrypt --recipient 1A2B3C4D5E6F7A8B test.txt
+gpg --armor --encrypt --recipient 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 test.txt
 ```
+
+**If you see this instead**, nothing was encrypted:
+
+```text
+gpg: 1A2B3C4D5E6F7A8B: skipped: No public key
+gpg: test.txt: encryption failed: No public key
+```
+
+| Line | Meaning |
+| --- | --- |
+| `gpg: <id>: skipped: No public key` | The **recipient** was not found in the keyring, so GPG skipped it. |
+| `gpg: test.txt: encryption failed: No public key` | The **file** was then left without a recipient, so encrypting it failed. |
+
+- Exit code `2`, and **no `test.txt.asc` is written** — the folder still holds only `test.txt`.
+- It says *public* key because encryption uses the **public** half: anyone holding it can encrypt to
+  you, and only the private key can undo it. This is the mirror of step 8, where signing needed the
+  private half.
+- Encryption never asks for the passphrase. A passphrase prompt here means the selector is wrong,
+  not that the key is unusable.
+- The causes are the same as everywhere else: the guide's example ID still in the command, a
+  fingerprint typed short, or the wrong keyring. `--recipient` takes the fingerprint from step 5.
 
 **You should see** the new file:
 
