@@ -13,7 +13,9 @@ the confusion the fingerprint exists to remove — every command below names a k
 
 The steps after that use the made-up key ID **`1A2B3C4D5E6F7A8B`**, so that a worked example is
 never mistaken for something you must copy. Replace it with **your** key ID — step 5 shows you
-where to read it.
+where to read it. Run the example unchanged and GPG answers
+`gpg: error reading key: No public key`: that is the placeholder failing, not your keyring
+(step 5 explains it).
 
 | Step | What it does |
 | --- | --- |
@@ -399,12 +401,30 @@ gpg --fingerprint 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
 pub   rsa4096 2026-12-01 [SC] [expires: 2028-11-30]
       9830 2781 0D0E 0EF9 16EF  FA5A 6B3D E9F7 00C7 CB58
 uid           [ultimate] jaffy <jeffernmalinaoqwe@gmail.com>
+sub   rsa4096 2026-12-01 [E] [expires: 2028-11-30]
 ```
 
 - Same 40 characters, now in groups of four for reading. **Spaces are only for reading** —
   when you paste it anywhere, remove the spaces.
 - **The fingerprint is the identity**, not the key ID. The key ID is short and can clash;
   the fingerprint cannot.
+- `gpg --fingerprint` reads the **public** keyring, so the subkey shows as `sub`. With
+  `--list-secret-keys` the same subkey is `ssb`.
+
+**If you see `gpg: error reading key: No public key`**, GPG looked for the key you named and
+found nothing. It prints that same sentence for every cause, so work through these three:
+
+| Cause | How it looks | Fix |
+| --- | --- | --- |
+| You ran the guide's example ID | `gpg --fingerprint 1A2B3C4D5E6F7A8B` | Use your own key. `1A2B3C4D5E6F7A8B` is made up; it exists in no keyring. |
+| The ID is mistyped or cut short | `gpg --fingerprint 6B3DE9F7` | Paste all 40 characters of the fingerprint, or all 16 of the key ID — nothing shortened, no spaces. |
+| Correct key, wrong keyring | It works in one Git Bash window but not another, or after `export GNUPGHOME=…` | Compare the `Home:` line from step 1, then run `gpgconf --list-dirs homedir`. |
+
+The check that always tells you what is really there: `gpg --list-secret-keys --keyid-format=long`
+with no arguments. Copy from its output rather than typing from memory.
+
+The command also returns **exit code 2** when the key is missing, which is why a script that chains
+after it with `&&` stops at that point.
 
 **What to copy:** the 40 characters, no spaces.
 **Where it goes:** `BACKUP_GPG_RECIPIENT` in step 10.
