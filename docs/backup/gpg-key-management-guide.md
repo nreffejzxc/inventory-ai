@@ -87,7 +87,8 @@ bash: gpg: command not found
 
 That means go to **step 2**.
 
-**Optional: which `gpg` actually runs.** This laptop has two:
+**Which `gpg` actually runs.** This laptop has two installations, and Git Bash reaches the
+first one under more than one name, so the list has four lines:
 
 ```bash
 type -a gpg
@@ -95,11 +96,36 @@ type -a gpg
 
 ```text
 gpg is /usr/bin/gpg
-gpg is /c/Program Files/GnuPG/bin/gpg
+gpg is /bin/gpg
+gpg is /usr/bin/gpg
+gpg is '/c/Program Files/GnuPG/bin/gpg'
 ```
 
-The first one wins. `/usr/bin/gpg` is the one that comes with Git for Windows. Git Bash
-always uses that one, and this guide assumes it.
+| Line | What it is |
+| --- | --- |
+| `/usr/bin/gpg` | GnuPG **2.4.9**, installed with Git for Windows. This is the one that runs. |
+| `/bin/gpg` | The **same file** under its other name. In Git Bash, `/bin` and `/usr/bin` are one folder (`C:\Program Files\Git\usr\bin`). Proof: `ls -li /usr/bin/gpg /bin/gpg` prints the same inode, and `sha256sum` prints the same hash. |
+| `/usr/bin/gpg`, again | The same folder listed **twice** in `PATH` — a new Git Bash window puts `/usr/bin` there more than once. Harmless. |
+| `'/c/Program Files/GnuPG/bin/gpg'` | The **separate GnuPG 2.5.24** installed by Gpg4win. Quoted because the path contains a space. |
+
+**Why the order matters.** Bash runs the **first** match and never looks further. Here that is
+GnuPG 2.4.9 from Git for Windows, which is what this guide assumes. The Gpg4win copy is used only
+if you type its full path. Both are valid GnuPG; you do not have to remove either one.
+
+**Proof of which one wins:**
+
+```bash
+command -v gpg
+gpg --version | head -1
+```
+
+```text
+/usr/bin/gpg
+gpg (GnuPG) 2.4.9
+```
+
+A shell that does not load the login profile can print only two of those four lines; the answer is
+the same.
 
 ---
 
