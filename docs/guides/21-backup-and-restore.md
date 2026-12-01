@@ -100,18 +100,19 @@ restore prints it as a `WARNING` rather than quietly rebuilding nothing.
 
 ```text
 C:\Users\jeffe\inventory-ai-backups\
-├── archives\                                  ← encrypted backups (the real thing)
-│   ├── inventoryai_prod_db-20261127T064400Z.tar.gz.gpg          2,226,804 bytes
-│   └── inventoryai_prod_db-20261127T064400Z.tar.gz.gpg.sha256          114 bytes
+├── archives\                                  ← encrypted backups (empty on 2026-12-01; the
+│                                                old archives were removed with the key)
 └── keys\                                      ← now EMPTY (the passphrase was moved out)
 
 C:\Users\jeffe\OneDrive\Inventory-AI-Backups\  ← historical only; nothing written here since 2026-11-30
 
-C:\Users\jeffe\Desktop\Inventory-AI-Backup-Keys\secrets\gpg-passphrase.dpapi  ← the passphrase, protected (620 bytes)
-C:\Users\jeffe\Desktop\Inventory-AI-Backup-Keys\gnupg\                        ← the GPG key pair itself
+C:\Users\jeffe\Desktop\Inventory-AI-Backup-Keys\secrets\   ← heartbeat URLs and rclone client only;
+                                                             the passphrase blob was removed 2026-12-01
+C:\Users\jeffe\Desktop\Inventory-AI-Backup-Keys\gnupg\     ← the keyring, empty since 2026-12-01
 
 `C:\Users\jeffe\.backup-secrets` and `C:\Users\jeffe\.gnupg` are **junctions** into that folder
-(2026-11-28), so the scripts keep their old paths while there is exactly one physical copy of every key.
+(2026-11-28), so the scripts keep their old paths. The junctions remain; the key that used to live
+there does not.
 The folder carries its own recovery guide: `Inventory-AI-Backup-Keys\README.md`.
 ```
 
@@ -159,7 +160,7 @@ cd /c/Users/jeffe/inventory-ai/server
 CONFIRM=backup-db NODE_ENV=production MONGODB_DB_NAME=inventoryai_prod_db \
   node scripts/backup-db-encrypted.mjs \
   --out="C:\Users\jeffe\inventory-ai-backups\archives" \
-  --recipient=24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26
+  --recipient=<YOUR-FINGERPRINT>
 ```
 
 Why each part is there:
@@ -179,7 +180,7 @@ Why each part is there:
 cd /c/Users/jeffe/inventory-ai/server
 CONFIRM=backup-db node scripts/backup-db-encrypted.mjs \
   --out="C:\Users\jeffe\inventory-ai-backups\archives" \
-  --recipient=24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26
+  --recipient=<YOUR-FINGERPRINT>
 ```
 
 ### What success looks like
@@ -258,15 +259,22 @@ archive and make a fresh backup.
 
 ## 5. Keys and the passphrase
 
-There is exactly one key pair, made for backups on 2026-11-27:
+**There is no key pair on this machine (measured 2026-12-01).** The keyring holds no key, the
+escrow folder holds no export and no passphrase blob, and the pair that made every archive before
+that date — together with those archives — was removed. The old fingerprint
+`24BBDA0C…BAC14E26` is history: nothing encrypted to it can be read.
+
+Create the current key with
+[`../backup/gpg-key-management-guide.md`](../backup/gpg-key-management-guide.md) steps 4–7, then
+record here what it printed:
 
 | | Value / location |
 | --- | --- |
-| Fingerprint | `24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26` |
-| Identity | `Inventory AI DB Backup <backup@inventory-ai.local>` |
-| Public key | In this machine's keyring (`C:\Users\jeffe\.gnupg`) — **encrypts**. Not needed for anything else |
-| Private key | Same keyring (`C:\Users\jeffe\.gnupg\private-keys-v1.d`) — **decrypts**. Protected by the passphrase |
-| Passphrase | `C:\Users\jeffe\.backup-secrets\gpg-passphrase.dpapi`, 44 characters, readable only by this Windows account |
+| Fingerprint | printed by `gpg --fingerprint <KEY-ID>` — guide step 5 |
+| Identity | the name and email you typed in guide step 4 |
+| Public key | `public.asc` (guide step 6) — **encrypts**. Goes to `BACKUP_GPG_PUBLIC_KEY` |
+| Private key | `private.asc` (guide step 7) — **decrypts**. Password manager plus offline copy, never in this repository |
+| Passphrase | password manager plus paper — **never** a file in the repository or a GitHub secret |
 
 - **Public key** = the padlock. The backup command uses it. Keep it on any machine that creates
   backups. It is safe to share.
@@ -277,18 +285,11 @@ There is exactly one key pair, made for backups on 2026-11-27:
   your Windows login, in a folder only your account can read. It was moved out of
   `inventory-ai-backups\keys\` on 2026-11-27 and the plaintext file was deleted.
 
-### Reading the passphrase when a restore needs it
+### Getting the passphrase when a restore needs it
 
-At **this** machine, in PowerShell:
-
-```powershell
-$s = ConvertTo-SecureString ([IO.File]::ReadAllText('C:\Users\jeffe\.backup-secrets\gpg-passphrase.dpapi'))
-$b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)
-[Runtime.InteropServices.Marshal]::PtrToStringBSTR($b)
-```
-
-It prints the passphrase to that window; type it into the pinentry dialog, then clear the window.
-Only your Windows account can do this — copying the file elsewhere yields nothing.
+Read it from your password manager, or from the paper copy. There is no blob to decode on this
+machine any more: the DPAPI file was removed with the key, and even when it existed it was bound to
+this Windows account on this machine, so it was never a recovery copy.
 
 ### Using it, rule by rule
 
@@ -300,12 +301,13 @@ Only your Windows account can do this — copying the file elsewhere yields noth
 
 ### Two gaps you should fix
 
-1. **The passphrase has no second copy.** DPAPI ties it to this Windows profile: reinstall Windows, or
-   lose the profile, and the passphrase — and therefore every archive — is gone. Put it in your
-   password manager. That is a one-minute job and it is the single most important thing on this page.
-2. **The public key is not exported anywhere.** A second backup machine would need
-   `gpg --armor --export 24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26 > inventory-ai-backup-pubkey.asc`
-   first. That file is safe to store and safe to share.
+1. **There is no key at all right now.** Until a key exists — guide steps 4–7 — every backup command
+   on this page fails at encryption. That is the first thing to fix; everything else here depends on
+   it.
+2. **Keep the passphrase and the export outside the laptop.** Password manager plus paper, and
+   `private.asc` in the vault plus an offline copy. A second backup machine needs
+   `gpg --armor --export <YOUR-FINGERPRINT> > inventory-ai-backup-pubkey.asc` first; that file is safe
+   to store and safe to share.
 
 ---
 
@@ -615,7 +617,7 @@ Cloudflare R2, the only offsite destination since 2026-11-30.
 | When | `schedule: '5 */6 * * *'` — 00:05, 06:05, 12:05, 18:05 UTC, four runs a day — plus `workflow_dispatch` for a manual run |
 | Trigger delay | GitHub fires scheduled workflows late — measured **9.5–12 h** on this repository's own `typescript-7-watch`. A 30-hour freshness alarm tolerates that; a strict 03:00 promise would not. The lateness does not collapse the cadence, because the guard is an interval (below), not a day |
 | Dump | the existing `backup:db` (driver-based, no `mongodump`), verified against its manifest before encryption |
-| Encryption | `backup:db:encrypted`, public key only, fingerprint `24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26` |
+| Encryption | `backup:db:encrypted`, public key only, to whatever fingerprint `BACKUP_GPG_RECIPIENT` holds |
 | Upload | `rclone` to `BACKUP_CLOUD_REMOTE`, whose default is now `r2:inventoryai-backups/backups`. R2 credentials arrive as `RCLONE_CONFIG_R2_*` from repository secrets; a missing one fails the job before the dump. `BACKUP_CLOUD_REMOTE_SECONDARY` stays supported but is unset |
 | Proof | the archive is **re-downloaded from R2** and its SHA-256 compared with the `.sha256` sidecar before the run may report `offsite: 'verified'`; with more than one destination configured, every one must match |
 | Retention | the same 14/4/3 planner, applied to the remote; the newest archive is always kept, and `--recent=8` keeps the eight newest whole so the intraday copies survive the next run |
@@ -813,7 +815,7 @@ on a machine with a browser, and it is the only credential in this design that c
 | `Refusing to back up: "…" is inside the repository` | Dump path inside the project | Use `C:\Users\jeffe\inventory-ai-backups\archives` |
 | `Refusing to configure the database: … production database … while NODE_ENV=development` | Missing `NODE_ENV=production` for a production backup | Add both `NODE_ENV=production` and `MONGODB_DB_NAME=inventoryai_prod_db` |
 | `confirmation phrase did not match` | `CONFIRM=` missing or wrong | Use the exact phrase (`backup-db` / `restore-db`) |
-| `Refusing to encrypt: the recipient must be a full 40-character GPG fingerprint` | Short key id used | Use `24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26` |
+| `Refusing to encrypt: the recipient must be a full 40-character GPG fingerprint` | Short key id used | Use the full 40-character fingerprint from guide step 5 |
 | `No pinentry` / `public key decryption failed` | No terminal for the passphrase prompt, or the agent has no cached passphrase | Re-run in an interactive Git Bash window; or read the passphrase per §5 |
 | `ERR 67108933 Not implemented` from `gpg-connect-agent` | The host's agent rejects `PRESET_PASSPHRASE` even with `allow-preset-passphrase` | Use the loopback method in §5; do not fight the agent |
 | `no manifest.json in "…" — this is not a backup directory` | Pointed `--from` at the extracted folder's parent | Pass the folder that contains `manifest.json` |

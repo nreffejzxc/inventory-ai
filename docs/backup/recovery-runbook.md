@@ -21,8 +21,8 @@ incident, and rehearse the dry-run steps while nothing is wrong.
 | --- | --- | --- |
 | GPG software | Gpg4win / Git for Windows | `gpg --version` |
 | The correct keyring | `C:\Users\jeffe\.gnupg` (junction) | §4 below |
-| The private key | in that keyring | `--list-secret-keys` shows the key |
-| The passphrase | DPAPI blob `secrets\gpg-passphrase.dpapi`, or your password manager | you can unlock the key |
+| The private key | **not on this machine since 2026-12-01** — import your export (`private.asc`) as [`gpg-key-management-guide.md`](gpg-key-management-guide.md) step 11 shows | `--list-secret-keys` shows the key after import |
+| The passphrase | your password manager and your paper copy | you can unlock the key |
 | Encrypted archive | Cloudflare R2 (offsite), or the laptop's local archive folder | `.tar.gz.gpg` |
 | SHA-256 sidecar | beside the archive | `.tar.gz.gpg.sha256` |
 | Node.js 24 and the repository | this laptop, or another machine | `node --version` |
@@ -113,10 +113,10 @@ The sidecar format is:
 
 ```powershell
 gpg --homedir "$HOME\.gnupg" --list-secret-keys --keyid-format long
-gpg --homedir "$HOME\.gnupg" --fingerprint 24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26
+gpg --homedir "$HOME\.gnupg" --fingerprint <YOUR-FINGERPRINT>
 ```
 
-Expected: the `sec` line for `DAA4DB67BAC14E26` and the exact fingerprint.
+Expected: a `sec` line and the exact fingerprint you wrote down in guide step 5.
 
 If only the public key appears, **stop**. The archive cannot be decrypted on
 this machine without the private key. Do not regenerate or replace the key while
@@ -364,7 +364,7 @@ On the new machine:
 gpg --homedir "$HOME\.gnupg" --import "E:\inventory-ai-backup-private.asc"
 
 # 2. Prove the fingerprint and the secret key
-gpg --homedir "$HOME\.gnupg" --fingerprint 24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26
+gpg --homedir "$HOME\.gnupg" --fingerprint <YOUR-FINGERPRINT>
 gpg --homedir "$HOME\.gnupg" --list-secret-keys --keyid-format long
 
 # 3. Verify and restore exactly as in §3–§7
@@ -374,8 +374,8 @@ What is different from the original laptop:
 
 | On the original laptop | On a separate machine |
 | --- | --- |
-| Private key is already in the keyring | Must be imported from an export |
-| Passphrase opens from the DPAPI blob | DPAPI blob is useless; use the password-manager copy |
+| Private key was already in the keyring (none there since 2026-12-01) | Must be imported from an export |
+| Passphrase came from the DPAPI blob (removed 2026-12-01) | Use the password-manager or paper copy |
 | an `r2` rclone remote is configured | Download from the Cloudflare dashboard, or configure an `r2` remote first |
 | `.env` and dependencies are present | Clone the repo, `npm ci`, create `server/.env` |
 | Windows path/junction assumptions hold | Native GnuPG on Windows accepts `C:/...`; test before relying on it |

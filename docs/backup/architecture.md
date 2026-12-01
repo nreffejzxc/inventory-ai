@@ -84,8 +84,8 @@ Two facts the diagram is meant to make obvious:
 | **`backup:daily`** | Orchestrates one unattended run: same-day guard → encrypted backup → every offsite destination → local copy → retention → run record → alerts → heartbeat. | `server/scripts/backup-daily.mjs` |
 | **GPG** | Encrypts to the public key. Decryption happens only in a deliberate verification/restore, using the private key and passphrase. | `backup-db-encrypted.mjs`, `backup/decrypt.mjs` |
 | **Public key** | Safe to hold anywhere, including GitHub Actions. It can encrypt but cannot decrypt. | secret `BACKUP_GPG_PUBLIC_KEY` |
-| **Private key** | Required to decrypt. **Never present on the GitHub runner** and not stored in any repository secret. | this laptop's keyring |
-| **Passphrase** | Unlocks the private key through `gpg-agent`/pinentry. Not passed to the backup runner. | DPAPI blob on this laptop |
+| **Private key** | Required to decrypt. **Never present on the GitHub runner** and not stored in any repository secret. | **not on this laptop since 2026-12-01** — the keyring holds no key; import your export |
+| **Passphrase** | Unlocks the private key through `gpg-agent`/pinentry. Not passed to the backup runner. | your password manager and paper copy — no blob on this laptop |
 | **SHA-256 checksum** | One sidecar per encrypted archive. It is the only statement of what the ciphertext should hash to. | `<archive>.sha256` |
 | **Rclone** | The only program that talks to R2. Remotes are supplied through environment variables; no config file is written on the runner. | `backup/cloudSync.mjs` |
 | **Google Drive** | **Retired 2026-11-30.** No longer uploaded to; the workflow carries no Drive credential. | — |
