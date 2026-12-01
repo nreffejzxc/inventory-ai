@@ -90,6 +90,7 @@ Legend:
 | Understand the whole architecture and every step, with source references | [`architecture.md`](architecture.md) |
 | Understand GPG keys, the keyring, the passphrase, and why the private key never goes to GitHub | [`gpg-key-management.md`](gpg-key-management.md) |
 | Know where the private key and passphrase are kept, and how to restore with them | [`key-custody.md`](key-custody.md) |
+| Follow GPG step by step in Git Bash, from install to the GitHub secret | [`gpg-key-management-guide.md`](gpg-key-management-guide.md) |
 | Run safe GPG commands in PowerShell on this laptop | [`windows-powershell-runbook.md`](windows-powershell-runbook.md) |
 | Recover a database: find, download, checksum, decrypt, restore | [`recovery-runbook.md`](recovery-runbook.md) |
 | Know exactly what is protected, what is not, and what would happen if the laptop died | [`security-and-limitations.md`](security-and-limitations.md) |
