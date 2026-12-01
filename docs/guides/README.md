@@ -22,7 +22,6 @@ technical documents listed at the bottom; if they disagree with a guide, they wi
 | Delete data from the production database | [12. Deleting data — production](12-deleting-production.md) |
 | Work with Firebase logins | [13. Firebase identities](13-firebase-identities.md) |
 | Back up the database, check a backup, or restore one | [21. Backups — find, create, verify, decrypt and restore](21-backup-and-restore.md) |
-| Work with the GPG keys and the passphrase by hand | [22. GPG keys and passphrase](22-gpg-keys-and-passphrase.md) |
 | Look up any other command or script | [6. Scripts and commands](6-scripts-and-commands.md) |
 | Update an installed app without reinstalling it | [7. Updating the app](7-over-the-air-updates.md) |
 | Prepare the Google Play submission | [8. Preparing the Play submission](8-play-store-submission.md) |
