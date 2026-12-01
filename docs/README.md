@@ -56,6 +56,7 @@ what is implemented and verified from what is assumed.
 | [`backup/README.md`](backup/README.md) | The five-minute overview, status at a glance, important facts and reading order |
 | [`backup/architecture.md`](backup/architecture.md) | The complete architecture, every backup step, source references, failure behaviour, and the cloud-runner versus laptop distinction |
 | [`backup/gpg-key-management.md`](backup/gpg-key-management.md) | GPG concepts, the verified Inventory AI key facts, keyring layout and what happens when a key or passphrase is lost |
+| [`backup/gpg-key-management-guide.md`](backup/gpg-key-management-guide.md) | The step-by-step Git Bash user guide: install, generate, verify, export, copy, passphrase, encrypt, decrypt and the GitHub Actions secrets, with every output labelled |
 | [`backup/key-custody.md`](backup/key-custody.md) | Where the private key and passphrase are kept (Bitwarden plus an offline copy), how to create and store the armoured export, and how to prove the copies work |
 | [`backup/windows-powershell-runbook.md`](backup/windows-powershell-runbook.md) | Safe PowerShell commands for inspection, key management, encryption and decryption, with safety labels |
 | [`backup/recovery-runbook.md`](backup/recovery-runbook.md) | Find, download, checksum, decrypt, verify and restore a backup, including the restore guards and the separate-machine requirements |
