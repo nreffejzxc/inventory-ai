@@ -41,8 +41,43 @@ libgcrypt 1.12.4-unknown
 Home: /c/Users/jeffe/.gnupg
 ```
 
-- `GnuPG 2.4.9` — the version. Anything `2.2` or newer is fine.
-- `Home:` — the folder that holds your keys. Write it down.
+**What each line means.** Read the output from the top. Only one line asks you to do
+something.
+
+| Line | What it is | Do you need it? |
+| --- | --- | --- |
+| `gpg (GnuPG) 2.4.9` | The program and its version. Anything `2.2` or newer is fine; this guide was written and tested against `2.4.9`. | No — it only proves the install worked. |
+| `libgcrypt 1.12.4-unknown` | The library that performs the actual cryptography (RSA, AES, SHA). The `-unknown` is not an error: the Git for Windows build carries no package tag there. | No. |
+| `Copyright (C) …` / `License …` | The licence text every GnuPG build prints. | No. |
+| `Supported algorithms:` | A list of the algorithms this build can use. Explained below. | No. |
+| `Home: /c/Users/jeffe/.gnupg` | **The keyring folder**: where every key, the trust database and the revocation certificates live. In Windows form it is `C:\Users\jeffe\.gnupg`. | **Yes. Write it down.** |
+
+**`gpg --version` never shows your keys.** It describes the program, not your keyring. Whether
+you own a key is answered in step 3.
+
+**Why the `Home:` line matters.** GPG looks for keys in that folder and nowhere else. On this
+laptop it is a junction to `Desktop\Inventory-AI-Backup-Keys\gnupg`, so the keyring and the
+backup folder are the same directory. Two consequences:
+
+- A second installation (Gpg4win) can use a different folder, `%APPDATA%\gnupg`. If a command
+  suddenly reports that you have no keys, check the `Home:` line first: you are probably reading
+  the other keyring.
+- Any key you create is stored inside that folder and stays there until you remove it. That is
+  the correct place for the real backup key — and the reason a testing key should be removed once
+  the test is over.
+
+**The `Supported algorithms:` block.** It lists what this build is capable of, not a setting you
+choose here. Four groups:
+
+| Group | What it covers | What it means for you |
+| --- | --- | --- |
+| `Pubkey` | The kinds of key pair you can create: RSA, ELG, DSA, ECDH, ECDSA, EDDSA | `RSA` is present, so step 4's choice of `1` (RSA) and `4096` bits will work. `DSA` and `ELG` are legacy and unused here. |
+| `Cipher` | How file contents are encrypted: `AES256` and others | The default is AES256. Nothing to change. |
+| `Hash` | What fingerprints and integrity checks are built from: `SHA256` and others | The default is SHA256. Nothing to change. |
+| `Compression` | How the data is squeezed before encryption | Irrelevant for the archives this project makes, because `.tar.gz` is already compressed. |
+
+You do not need to memorise the list. It is useful in one case: if `RSA` or `AES256` were
+missing, the build would be crippled, and this is where you would see it.
 
 **Not installed — you will see:**
 
