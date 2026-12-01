@@ -691,8 +691,55 @@ gpg --with-colons --list-keys 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 | awk -F:
 gpg --with-colons --list-secret-keys 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 | awk -F: '/^fpr:/ {print $10; exit}'
 ```
 
-Both commands must print **the same 40 characters**. Different output means the two halves
-are not a pair — stop and ask before using them.
+**You should see** the same 40 characters, once from each command:
+
+```text
+983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
+983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
+```
+
+That is the whole test: two identical lines. Different output means the two halves are not a
+pair — stop before using them.
+
+**What the command is made of**, left to right:
+
+| Piece | Meaning |
+| --- | --- |
+| `--with-colons` | Ask GPG for machine-readable output: one record per line, fields separated by `:`. Without it the output is the pretty listing from step 5. |
+| `--list-keys` / `--list-secret-keys` | Read the **public** keyring, or the **secret** one. |
+| `awk -F:` | Split each line on `:`. |
+| `/^fpr:/` | Keep only the record that starts with `fpr:` — the fingerprint. |
+| `{print $10; exit}` | Print its 10th field (the fingerprint), then stop. |
+
+**If it fails**, you get one of these instead — no fingerprint line at all:
+
+```text
+gpg: error reading key: No public key
+gpg: error reading key: No secret key
+```
+
+- The first message comes from `--list-keys`, the second from `--list-secret-keys`: each names the
+  half it was reading. They differ only because the two commands read different keyrings.
+- Both mean the same thing: **there is no key with that selector**. Almost always it is the guide's
+  example ID `1A2B3C4D5E6F7A8B` still in the command, or a fingerprint typed short. Use
+  `gpg --list-secret-keys --keyid-format=long` with no arguments to see what actually exists.
+- `awk` prints nothing, because no line matched `^fpr:`. Silence there is the failure.
+
+**The pipe hides the error code.** `gpg` exits `2`, but in a pipeline the shell reports the status
+of the **last** command — `awk`, which succeeded — so the pipeline exits `0`:
+
+```bash
+gpg --with-colons --list-keys 1A2B3C4D5E6F7A8B | awk -F: '/^fpr:/ {print $10; exit}'
+echo $?
+```
+
+```text
+gpg: error reading key: No public key
+0
+```
+
+With `set -o pipefail` at the top of the script, the same pipeline exits `2`. Either way, read the
+output: **no fingerprint line means it failed**, whatever the exit code says.
 
 ---
 
