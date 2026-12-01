@@ -754,8 +754,17 @@ there is **no command that prints your passphrase back to you**. Not `--list-key
 ### 8.2 Test it
 
 ```bash
-echo test | gpg --clearsign --local-user 1A2B3C4D5E6F7A8B > /dev/null
+echo test | gpg --clearsign --local-user 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 > /dev/null
 ```
+
+**What each part does:**
+
+| Piece | Meaning |
+| --- | --- |
+| `echo test` | Feeds one short line, `test`, into GPG. |
+| `--clearsign` | Sign it in the clear: the text stays readable and the signature sits under it. Signing needs the **secret** key, which is why this tests the passphrase. |
+| `--local-user <fingerprint>` | Which secret key signs. The 40-character fingerprint or the 16-character key ID both work; a name alone can be ambiguous with more than one key. |
+| `> /dev/null` | Throws the signed text away, so only the passphrase prompt and any error reach the screen. |
 
 - GPG asks for the passphrase (or opens the pinentry window).
 - **Correct passphrase:** no error, and the command finishes silently.
@@ -767,10 +776,38 @@ gpg: signing failed: Bad passphrase
 
 That is the only way to find out: GPG tells you *right or wrong*, never *what it is*.
 
+**If you see this instead**, no signing was attempted at all — the key it was told to use does not
+exist:
+
+```text
+gpg: skipped "1A2B3C4D5E6F7A8B": No secret key
+gpg: [stdin]: clear-sign failed: No secret key
+```
+
+- The first line names the **signer**: `--local-user` pointed at a key that is not in the secret
+  keyring, so GPG skipped it.
+- The second line is the **operation** failing, because it had no key left to sign with. Exit code
+  `2`, and nothing is written to the output.
+- This is not a passphrase problem. A wrong passphrase says `Bad passphrase`; it never says
+  `skipped`. Here the key was never found.
+- The causes are the ones from step 7: the guide's example ID `1A2B3C4D5E6F7A8B` left in the
+  command, a fingerprint typed short, or the wrong keyring (`Home:` in step 1).
+
+**One caveat about this test.** If the agent already holds the passphrase from earlier in the
+session, the command finishes without asking — so it proves the key works, not that you can still
+recall the passphrase. To force a real prompt, forget the cached one first:
+
+```bash
+echo RELOADAGENT | gpg-connect-agent
+```
+
+It answers `OK` and nothing else. Run the test after that, and you will be asked for the
+passphrase for real.
+
 ### 8.3 Change it
 
 ```bash
-gpg --edit-key 1A2B3C4D5E6F7A8B
+gpg --edit-key 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
 ```
 
 At the `gpg>` prompt:
@@ -935,7 +972,7 @@ pub   rsa4096 2026-12-01 [SC] [expires: 2028-12-01]
 **Extend it** (do this before the expiry date, not after):
 
 ```bash
-gpg --edit-key 1A2B3C4D5E6F7A8B
+gpg --edit-key 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
 ```
 
 At the `gpg>` prompt: `expire` → `2y` → `save`. After extending, re-export the public key
