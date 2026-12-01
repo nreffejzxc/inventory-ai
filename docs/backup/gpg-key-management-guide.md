@@ -997,8 +997,14 @@ Open: your repository → **Settings** → **Secrets and variables** → **Actio
   do with GPG.
 
 **Prove the workflow can use it:** GitHub → **Actions** → *Daily database backup* →
-**Run workflow**. In the log, the import step must print `gpg: key 1A2B3C4D5E6F7A8B: public
-key imported`, and the encryption step must finish without `No public key`.
+**Run workflow**. In the log, the import step must print
+`gpg: key 6B3DE9F700C7CB58: public key "jaffy <jeffernmalinaoqwe@gmail.com>" imported`,
+and the encryption step must finish without `No public key`.
+
+That line carries the **16-character key ID**, not the 40-character fingerprint — the same key,
+written shorter. If the log shows `Total number processed: 1` and `imported: 1`, the secret holds a
+usable public key; if it shows `imported: 0` or `No public key`, `BACKUP_GPG_PUBLIC_KEY` is empty or
+holds the 0-byte file from step 6.
 
 ---
 
@@ -1051,12 +1057,20 @@ plan — and a key with an unknown passphrase is not a key at all.
 **Check when your key expires:**
 
 ```bash
-gpg --list-keys 1A2B3C4D5E6F7A8B
+gpg --list-keys 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
 ```
 
 ```text
-pub   rsa4096 2026-12-01 [SC] [expires: 2028-12-01]
+pub   rsa4096 2026-12-01 [SC] [expires: 2028-11-30]
+      983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
+uid           [ultimate] jaffy <jeffernmalinaoqwe@gmail.com>
+sub   rsa4096 2026-12-01 [E] [expires: 2028-11-30]
 ```
+
+- `[expires: 2028-11-30]` is read from the key itself, so this line also tells you whether an
+extension worked.
+- Both the `pub` and the `sub` line carry that date; extending the primary alone leaves the
+  encryption subkey with the old one.
 
 **Extend it** (do this before the expiry date, not after):
 
@@ -1071,7 +1085,7 @@ changes, and the old one in the secret carries the old expiry.
 **Revoke it** — only when the private key is lost, stolen or compromised:
 
 ```bash
-gpg --output revoke.asc --gen-revoke 1A2B3C4D5E6F7A8B
+gpg --output revoke.asc --gen-revoke 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
 gpg --import revoke.asc
 ```
 
@@ -1080,6 +1094,15 @@ A revocation certificate was also created automatically with the key:
 ```bash
 ls ~/.gnupg/openpgp-revocs.d/
 ```
+
+```text
+983027810D0E0EF916EFFA5A6B3DE9F700C7CB58.rev
+D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9.rev
+```
+
+One `.rev` per key you created, named by fingerprint — both of yours are there. The file is
+already inside the keyring folder, which is the same laptop a thief would take, so copy it
+somewhere else as well.
 
 Store that `.rev` file **separately from the private key**, so a stolen key can be revoked
 without also handing over the key itself. Importing it is irreversible: a revoked key
