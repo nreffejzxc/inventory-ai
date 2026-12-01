@@ -4,10 +4,13 @@ One page, twelve steps, Git Bash only. **This is the only GPG guide in this repo
 Each step gives you **the command**, **what you should see**, and **what to copy**. If a
 step shows something else, stop at that step.
 
-Your keyring is **empty right now** (checked 2026-12-01: `gpg --list-keys` and
-`gpg --list-secret-keys` printed nothing). So every example below uses the made-up key
-ID **`1A2B3C4D5E6F7A8B`**. Replace it with **your** key ID — step 5 shows you where to
-read it.
+As of 2026-12-01 this keyring holds **one key**, created in step 4: `rsa4096`,
+`jaffy <jeffernalinaoqwe@gmail.com>`, fingerprint `D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9`.
+Step 3 shows its real listing, line by line, and says which line matters.
+
+The steps after that use the made-up key ID **`1A2B3C4D5E6F7A8B`**, so that a worked example is
+never mistaken for something you must copy. Replace it with **your** key ID — step 5 shows you
+where to read it.
 
 | Step | What it does |
 | --- | --- |
@@ -164,11 +167,53 @@ gpg --list-keys
 gpg --list-secret-keys
 ```
 
-**Empty right now — you will see nothing.** No output is not an error: it means you have
-no key yet, and step 4 fixes that.
+`--list-keys` reads the **public** half of every key; `--list-secret-keys` reads the **secret**
+half. Both print the same key, so the output looks like one block repeated with four words
+changed. Run them in one line with `&&` if you prefer — that is what produced the output below.
 
-`--list-keys` shows public keys. `--list-secret-keys` shows the private key that goes with
-them. After step 4 both print one entry.
+**What you should see** (one key, created 2026-12-01):
+
+```text
+[keyboxd]
+---------
+pub   rsa4096 2026-12-01 [SC] [expires: 2028-11-30]
+      D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9
+uid           [ultimate] jaffy <jeffernalinaoqwe@gmail.com>
+sub   rsa4096 2026-12-01 [E] [expires: 2028-11-30]
+
+[keyboxd]
+---------
+sec   rsa4096 2026-12-01 [SC] [expires: 2028-11-30]
+      D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9
+uid           [ultimate] jaffy <jeffernalinaoqwe@gmail.com>
+ssb   rsa4096 2026-12-01 [E] [expires: 2028-11-30]
+```
+
+**What each piece means.**
+
+| Piece | Meaning | What it means for you |
+| --- | --- | --- |
+| `[keyboxd]` | The key lives in the keybox that GnuPG 2.4 manages for you (`pubring.kbx` in the `Home:` folder), not in an old-style `pubring.gpg` file. | Nothing to do. Every GnuPG 2.4 listing starts this way. |
+| `---------` | A separator between one key and the next. | Nothing to do; with one key it appears twice. |
+| `pub` | A **public** key. | Safe to share — this is the half GitHub Actions gets. |
+| `sec` | The **secret** (private) key that goes with it. Shown only by `--list-secret-keys`. | Never share. |
+| `rsa4096` | The algorithm and its size: RSA, 4096 bits. | Strong, and the same in both listings. |
+| `2026-12-01` | The creation date. | Fixed — it never changes. |
+| `[SC]` | The primary key's jobs: **S**ign and **C**ertify (it signs and it can vouch for other keys). | Normal. This half does not encrypt. |
+| `[E]` | The subkey's job: **E**ncrypt. | This is the half that actually encrypts a backup archive. |
+| `[expires: 2028-11-30]` | The key stops working then: two years after creation, less one day. | The date to watch in step 12. |
+| `D5A1F71E…62DBBDB9` | The **fingerprint** — 40 hex characters, the key's full identity. | **This is the line to copy.** |
+| `uid [ultimate]` | The user ID (`name <email>`) and the trust GPG assigned. Your own key is trusted automatically, hence `ultimate`. | The name and email you typed in step 4. |
+| `sub` | A **public** subkey — the encryption half of `pub`. | Safe to share. |
+| `ssb` | A **secret** subkey — the encryption half of `sec`. | Never share. |
+
+**The line that matters** is the fingerprint, `D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9`.
+That string *is* the key: it is the same in every command, on every machine, and in every
+archive's metadata. Everything else on the screen describes it. The short **key ID** is the last
+16 characters, `EEEEACF562DBBDB9` — a nickname for typing, not an identity; step 5 reads both.
+
+**If nothing prints at all**, the keyring is empty: no key yet, and step 4 fixes that. "No output"
+is not an error.
 
 ---
 
