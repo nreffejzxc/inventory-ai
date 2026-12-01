@@ -514,7 +514,9 @@ mkdir -p ~/inventory-ai-backups/gpg-keys
 gpg --armor --export 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 > ~/inventory-ai-backups/gpg-keys/public.asc
 ```
 
-**Check the file.** A size of `0` means the export matched nothing — go back one paragraph:
+**Check the file.** `mkdir -p` prints nothing when it succeeds, so silence from it proves nothing
+either way — the folder existing is not the same as the file being correct. These three lines are
+the proof:
 
 ```bash
 ls -l ~/inventory-ai-backups/gpg-keys/public.asc
@@ -532,13 +534,45 @@ Three things must be true: the size is not `0`, the first line is the `BEGIN` li
 line is the `END` line. If the last line is anything else — a line of base64, or a `=Ab3d`-style
 checksum — the file was cut short.
 
+**If the size is `0`:** the export matched no key, and `>` still created the file, empty. That is
+the whole failure — the `mkdir -p` above did its job, and the folder is fine. The empty file is the
+problem, and nothing reads it yet:
+
+```bash
+ls -l ~/inventory-ai-backups/gpg-keys/public.asc
+```
+
+```text
+-rw-r--r-- 1 jeffe 197609 0 Dec  2 00:46 .../public.asc
+```
+
+Fix it by exporting again with **your own** fingerprint. The same redirect overwrites the empty
+file, so there is nothing to delete first:
+
+```bash
+gpg --armor --export 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 > ~/inventory-ai-backups/gpg-keys/public.asc
+ls -l ~/inventory-ai-backups/gpg-keys/public.asc
+```
+
+```text
+-rw-r--r-- 1 jeffe 197609 3151 Dec  2 01:20 .../public.asc
+```
+
+Two rules while the size is `0`:
+
+- **Do not run `clip <` on it.** The clipboard would be empty, and pasting it into step 10 would
+  look like it worked.
+- **Remember that `>` truncates.** A later bad export does not sit quietly beside a good file: it
+  replaces it with an empty one. Check the size every time you write this file.
+
 **Copy it to the clipboard:**
 
 ```bash
 clip < ~/inventory-ai-backups/gpg-keys/public.asc
 ```
 
-Nothing is printed — that means it worked. Paste it somewhere to check, then go to step 10.
+Nothing is printed — `clip` copies silently, so this proves only that the file was sent to the
+clipboard, not that the file has content. Paste it somewhere to check, then go to step 10.
 
 ---
 
