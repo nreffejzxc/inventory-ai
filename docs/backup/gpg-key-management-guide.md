@@ -536,15 +536,24 @@ checksum — the file was cut short.
 
 **If the size is `0`:** the export matched no key, and `>` still created the file, empty. That is
 the whole failure — the `mkdir -p` above did its job, and the folder is fine. The empty file is the
-problem, and nothing reads it yet:
+problem, and nothing has read it yet. Both check lines report it:
 
 ```bash
 ls -l ~/inventory-ai-backups/gpg-keys/public.asc
+head -1 ~/inventory-ai-backups/gpg-keys/public.asc
 ```
 
 ```text
--rw-r--r-- 1 jeffe 197609 0 Dec  2 00:46 .../public.asc
+-rw-r--r-- 1 jeffe 197609 0 Dec  2 00:46 /c/Users/jeffe/inventory-ai-backups/gpg-keys/public.asc
 ```
+
+- The `0` is the **size in bytes**, the fifth field of the `ls -l` line. Everything else there is
+  permissions, links, owner, group, date and path. This one number is the whole verdict.
+- `head -1` printed **nothing**, on the line right after `ls`. That is not a truncated paste or a
+  broken command: an empty file has no first line to print. A correct file answers with
+  `-----BEGIN PGP PUBLIC KEY BLOCK-----`.
+- Both commands still exit `0`. Neither one fails on an empty file — the size and the missing line
+  are the only evidence, so read them instead of looking for an error message.
 
 Fix it by exporting again with **your own** fingerprint. The same redirect overwrites the empty
 file, so there is nothing to delete first:
