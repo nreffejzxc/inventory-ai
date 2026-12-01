@@ -824,6 +824,32 @@ gpg> save
 
 `save` is what writes the change. Without it, nothing changes.
 
+**`gpg>` is the editor's own prompt, not a shell command.** Type `passwd` only *after* the prompt
+has changed to `gpg>`. Typed into Git Bash, `gpg> passwd` means something else entirely: the shell
+reads `>` as **output redirection**, so it runs `gpg` with no command at all and writes its output
+to a new file named `passwd`:
+
+```text
+gpg: WARNING: no command supplied.  Trying to guess what you mean ...
+
+gpg: signal Interrupt caught ... exiting
+```
+
+- `no command supplied` — that is literal: `gpg` was started with nothing to do, because `passwd`
+  became a **file name**, not an argument.
+- A 0-byte file called `passwd` now exists in the folder you were in. It is junk; check with
+  `ls -l passwd` and remove it.
+- `signal Interrupt caught` is your Ctrl+C ending the guessing process.
+
+**How to tell which prompt you are at:**
+
+| You see | You are | Type |
+| --- | --- | --- |
+| `jeffe@… MINGW64 ~/inventory-ai` followed by `$` | Git Bash | `gpg --edit-key <your fingerprint>` |
+| `gpg>` with no folder, no `$`, no date | inside the editor | `passwd`, then `save` |
+
+The order is always: run `--edit-key` first, wait for `gpg>`, then type the editor command.
+
 **If you see this instead**, the key was never opened at all:
 
 ```text
