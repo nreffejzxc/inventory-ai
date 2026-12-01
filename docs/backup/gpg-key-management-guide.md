@@ -457,7 +457,7 @@ If the two do not match, GitHub encrypts to a key you are not expecting.
 ## Step 6 — Show and save your PUBLIC key
 
 ```bash
-gpg --armor --export 1A2B3C4D5E6F7A8B
+gpg --armor --export 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
 ```
 
 **You should see a block like this** (a few dozen lines):
@@ -476,24 +476,61 @@ mQINBGd... (many lines of letters and numbers) ...
 - `-----END PGP PUBLIC KEY BLOCK-----` — and this is where it ends.
 - The public key is safe to share. It cannot decrypt anything.
 
+**If you see `gpg: WARNING: nothing exported`**, GPG matched no key and printed nothing. That
+warning is not a crash: the command's **exit code is still 0**, so a script carries on as if it
+worked, and a redirect still creates the file — empty:
+
+```bash
+gpg --armor --export 1A2B3C4D5E6F7A8B > public.asc
+ls -l public.asc
+```
+
+```text
+gpg: WARNING: nothing exported
+-rw-r--r-- 1 jeffe 197609 0 Dec  2 01:14 public.asc
+```
+
+A 0-byte `public.asc` is the failure that surfaces much later, in step 10: the workflow imports
+nothing and cannot encrypt an archive. Check the size before copying anything — a real export is a
+few thousand bytes, not zero.
+
+The causes are the ones from step 5:
+
+| Cause | How it looks | Fix |
+| --- | --- | --- |
+| You ran the guide's example ID | `--export 1A2B3C4D5E6F7A8B` | Use your own fingerprint. The example ID is made up and matches nothing. |
+| The ID is mistyped or cut short | `--export 6B3DE9F7` | Paste the whole 40-character fingerprint (16 hexadecimal characters also work, but a fingerprint has nothing shortened). |
+| Correct key, wrong keyring | It works in one Git Bash window but not another | Compare the `Home:` line from step 1, then run `gpgconf --list-dirs homedir`. |
+| The key was deleted | After `gpg --delete-secret-and-public-key` | Nothing left to export — create a key with step 4. |
+
+`gpg --armor --export` with **no key at all** exports every public key in the keyring. That is a
+quick way to prove the keyring is not empty; it is not what the backup needs, which is exactly one
+key per secret.
+
 **Save it as a file:**
 
 ```bash
 mkdir -p ~/inventory-ai-backups/gpg-keys
-gpg --armor --export 1A2B3C4D5E6F7A8B > ~/inventory-ai-backups/gpg-keys/public.asc
+gpg --armor --export 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 > ~/inventory-ai-backups/gpg-keys/public.asc
 ```
 
-**Check the file:**
+**Check the file.** A size of `0` means the export matched nothing — go back one paragraph:
 
 ```bash
 ls -l ~/inventory-ai-backups/gpg-keys/public.asc
 head -1 ~/inventory-ai-backups/gpg-keys/public.asc
+tail -1 ~/inventory-ai-backups/gpg-keys/public.asc
 ```
 
 ```text
--rw-r--r-- 1 jeffe 197609 3140 Dec  1 18:00 .../public.asc
+-rw-r--r-- 1 jeffe 197609 3151 Dec  2 01:20 .../public.asc
 -----BEGIN PGP PUBLIC KEY BLOCK-----
+-----END PGP PUBLIC KEY BLOCK-----
 ```
+
+Three things must be true: the size is not `0`, the first line is the `BEGIN` line, and the last
+line is the `END` line. If the last line is anything else — a line of base64, or a `=Ab3d`-style
+checksum — the file was cut short.
 
 **Copy it to the clipboard:**
 
