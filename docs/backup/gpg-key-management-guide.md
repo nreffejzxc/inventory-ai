@@ -616,6 +616,18 @@ tail -1 ~/inventory-ai-backups/gpg-keys/private.asc
   is the other half, renamed by mistake.
 - The `END` line proves the file was written all the way to the bottom.
 
+**What those three commands are for.** They answer three different questions, and none of them
+opens or prints the key:
+
+| Command | Question it answers |
+| --- | --- |
+| `ls -l` | Is there anything in the file? It prints permissions, links, owner, group, **size in bytes**, date and path — never the contents. This is the only one of the three that catches an empty file. |
+| `head -1` | Which kind of file is this? It prints the first line only: the armour header, `PRIVATE` or `PUBLIC`. Silence here means there is no first line at all. |
+| `tail -1` | Is it complete? It prints the last line, the `END` marker. Anything else means the file stops in the middle. |
+
+That is why all three are run together: size, first line, last line. It is also safe to look at
+the output — no key material is ever printed.
+
 **If you see `gpg: WARNING: nothing exported`**, the export matched no key. It is the same
 warning, with the **same exit code `0`**, as the public export in step 6 — so nothing looks
 broken:
@@ -623,12 +635,21 @@ broken:
 ```bash
 gpg --armor --export-secret-keys 1A2B3C4D5E6F7A8B > ~/inventory-ai-backups/gpg-keys/private.asc
 ls -l ~/inventory-ai-backups/gpg-keys/private.asc
+head -1 ~/inventory-ai-backups/gpg-keys/private.asc
 ```
 
 ```text
 gpg: WARNING: nothing exported
--rw-r--r-- 1 jeffe 197609 0 Dec  2 00:50 .../private.asc
+-rw-r--r-- 1 jeffe 197609 0 Dec  2 00:50 /c/Users/jeffe/inventory-ai-backups/gpg-keys/private.asc
 ```
+
+- The `0` is the **size in bytes** — the fifth field of the `ls -l` line. Everything else there is
+  permissions, links, owner, group, date and path.
+- `head -1` printed **nothing** below the `ls` line. That silence is the answer: an empty file has
+  no first line. A real export would have answered
+  `-----BEGIN PGP PRIVATE KEY BLOCK-----`.
+- Both commands exit `0`. Nothing failed loudly — the size and the missing line are the only
+  evidence, so this pair of commands is there to be read, not to produce an error.
 
 This is the worst possible place for an empty file — worse than having no file at all.
 `private.asc` is the one thing that survives a dead laptop, so a 0-byte one looks exactly like
