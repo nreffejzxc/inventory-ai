@@ -824,6 +824,48 @@ gpg> save
 
 `save` is what writes the change. Without it, nothing changes.
 
+**If you see this instead**, the key was never opened at all:
+
+```text
+gpg (GnuPG) 2.4.9; Copyright (C) 2025 g10 Code GmbH
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+gpg: key "1A2B3C4D5E6F7A8B" not found: No public key
+```
+
+- The three banner lines are printed because `--edit-key` is an interactive program. They are
+  normal and are not part of the error.
+- `gpg: key "<id>" not found: No public key` means the selector matched nothing in the keyring.
+  Exit code `2`, and no `gpg>` prompt appears — there is nothing to edit.
+- It says **public** key even though you came here to change a *private* key. `--edit-key` looks
+  the key up by its public record, and the secret half hangs off that record. No public record,
+  nothing to open.
+- Same causes as every earlier step: the guide's example ID `1A2B3C4D5E6F7A8B` still in the
+  command, a fingerprint typed short, the wrong keyring (`Home:` in step 1), or the key was
+  deleted.
+
+**What to do:** run it with your own fingerprint (the one from step 5). If you are not sure which,
+ask the keyring instead of typing from memory:
+
+```bash
+gpg --list-secret-keys --keyid-format=long
+```
+
+If that prints nothing, there is no key to edit yet — create one with step 4. A passphrase belongs
+to a key; it cannot be set on a key that does not exist.
+
+**Inside the `gpg>` prompt, only three answers are safe here:**
+
+| Type | What it does |
+| --- | --- |
+| `passwd` | Change the passphrase of the key it opened. |
+| `save` | Write the change and leave. |
+| `quit` | Leave without writing anything. |
+
+Everything else (`expire`, `revsig`, `delkey`, `trust`) changes or destroys the key, which is not
+what this step is for. Expiry has its own place in step 12.
+
 ### 8.4 Keep it
 
 Write it in a password manager **and** on a written copy stored somewhere else. The point
