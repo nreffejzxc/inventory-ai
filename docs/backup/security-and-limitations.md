@@ -109,7 +109,7 @@ These are owner actions. None of them is performed by this documentation.
    with the Windows profile.
 2. **Create an armoured private-key export on offline media.** Use
    `gpg --export-secret-keys` (see
-   [`windows-powershell-runbook.md`](windows-powershell-runbook.md) §3). Store it
+   [`gpg-key-management-guide.md`](gpg-key-management-guide.md) step 7). Store it
    somewhere other than the laptop, not in Drive/R2, not in the repository.
 3. **Store the revocation certificate separately** from the private key, so a
    compromised key can be revoked without also exposing the key.
@@ -156,7 +156,7 @@ hostile tar archives.
 ### Verified in this audit (read-only)
 
 - The public key, key ID, fingerprint, user ID and creation date in
-  `gpg-key-management.md` match the live keyring.
+  `README.md` match the live keyring.
 - The private-key file exists in the keyring, and no armoured secret export
   exists in the escrow folder.
 - `.gnupg` is a junction to `Desktop\Inventory-AI-Backup-Keys\gnupg`.

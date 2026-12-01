@@ -4,7 +4,7 @@ This page is the owner's instruction sheet for the two things that make every
 archive readable. It exists because **four copies of the data were backed up and
 one copy of the key was not**: a backup you cannot decrypt is not a backup.
 
-Read [`gpg-key-management.md`](gpg-key-management.md) for what the key and
+Read [`gpg-key-management-guide.md`](gpg-key-management-guide.md) for what the key and
 passphrase *are*. This page is only about **where they live**.
 
 ---
