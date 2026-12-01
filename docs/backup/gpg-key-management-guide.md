@@ -4,9 +4,12 @@ One page, twelve steps, Git Bash only. **This is the only GPG guide in this repo
 Each step gives you **the command**, **what you should see**, and **what to copy**. If a
 step shows something else, stop at that step.
 
-As of 2026-12-01 this keyring holds **one key**, created in step 4: `rsa4096`,
-`jaffy <jeffernalinaoqwe@gmail.com>`, fingerprint `D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9`.
-Step 3 shows its real listing, line by line, and says which line matters.
+As of 2026-12-01 this keyring holds **two keys**, both created in step 4 with the same name and
+email: fingerprint `D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9` and fingerprint
+`983027810D0E0EF916EFFA5A6B3DE9F700C7CB58`. Step 3 shows a real listing line by line and says
+which line matters; step 4 shows the generation itself. Two keys under one identity is exactly
+the confusion the fingerprint exists to remove — every command below names a key by
+**fingerprint**, never by name or email.
 
 The steps after that use the made-up key ID **`1A2B3C4D5E6F7A8B`**, so that a worked example is
 never mistaken for something you must copy. Replace it with **your** key ID — step 5 shows you
@@ -227,39 +230,103 @@ GPG asks questions. Answer exactly this:
 
 | Question | Type this |
 | --- | --- |
-| Please select what kind of key you want | `1` then Enter — *RSA and RSA* |
-| What keysize do you want? | `4096` then Enter |
-| Key is valid for? | `2y` then Enter — two years |
-| Key does not expire at all — is this correct? | `y` then Enter |
-| Real name | your name, e.g. `nreffejzxc` |
-| Email address | `jeffernmalinaoqwe@gmail.com` |
-| Comment | press Enter — leave it empty |
-| Change (N)ame, (C)omment, (E)mail or (O)kay/(Q)uit? | `o` then Enter |
-| Passphrase | type it **twice** |
+| `Please select what kind of key you want` | `1` then Enter — *RSA and RSA* |
+| `What keysize do you want? (3072)` | `4096` then Enter |
+| `Key is valid for? (0)` | `2y` then Enter — two years |
+| `Key expires at … Is this correct? (y/N)` | `y` then Enter |
+| `Real name` | your name, e.g. `jaffy` |
+| `Email address` | `jeffernmalinaoqwe@gmail.com` |
+| `Comment` | press Enter — leave it empty |
+| `Change (N)ame, (C)omment, (E)mail or (O)kay/(Q)uit?` | `o` then Enter |
+| `Passphrase` (in the pinentry window) | type it **twice** |
+
+The expiry question changes shape depending on the previous answer. With `2y` it asks
+`Key expires at … Is this correct?`. Only if you press Enter on `Key is valid for? (0)` —
+accepting `0`, never expires — does it ask `Key does not expire at all — is this correct?`.
 
 **About the passphrase box:** while you type, **nothing appears on screen** — no stars, no
 dots. That is normal. GPG may open a small pinentry window instead of asking in the
 terminal; type it there.
 
-**You should see:**
+**You should see** (a real run; the entropy paragraph may appear more than once):
 
 ```text
-gpg: keybox '/c/Users/jeffe/.gnupg/pubring.kbx' created
-gpg: /c/Users/jeffe/.gnupg/trustdb.gpg: trustdb created
-gpg: directory '/c/Users/jeffe/.gnupg/openpgp-revocs.d' created
-gpg: revocation certificate stored as '...openpgp-revocs.d\...rev'
+gpg (GnuPG) 2.4.9; Copyright (C) 2025 g10 Code GmbH
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Please select what kind of key you want:
+   (1) RSA and RSA
+   (2) DSA and Elgamal
+   (3) DSA (sign only)
+   (4) RSA (sign only)
+   (9) ECC (sign and encrypt) *default*
+  (10) ECC (sign only)
+  (14) Existing key from card
+Your selection? 1
+RSA keys may be between 1024 and 4096 bits long.
+What keysize do you want? (3072) 4096
+Requested keysize is 4096 bits
+Please specify how long the key should be valid.
+         0 = key does not expire
+      <n>  = key expires in n days
+      <n>w = key expires in n weeks
+      <n>m = key expires in n months
+      <n>y = key expires in n years
+Key is valid for? (0) 2y
+Key expires at Fri Dec  1 00:36:27 2028 MPST
+Is this correct? (y/N) y
+
+GnuPG needs to construct a user ID to identify your key.
+
+Real name: jaffy
+Email address: jeffernmalinaoqwe@gmail.com
+Comment:
+You selected this USER-ID:
+    "jaffy <jeffernmalinaoqwe@gmail.com>"
+
+Change (N)ame, (C)omment, (E)mail or (O)kay/(Q)uit? o
+We need to generate a lot of random bytes. It is a good idea to perform
+some other action (type on the keyboard, move the mouse, utilize the
+disks) during the prime generation; this gives the random number
+generator a better chance to gain enough entropy.
+gpg: revocation certificate stored as '/c/Users/jeffe/.gnupg/openpgp-revocs.d/983027810D0E0EF916EFFA5A6B3DE9F700C7CB58.rev'
 public and secret key created and signed.
 
-pub   rsa4096 2026-12-01 [SC] [expires: 2028-12-01]
-      A1B2C3D4E5F60718293A4B5C6D7E8F901A2B3C4D
-uid           nreffejzxc <jeffernmalinaoqwe@gmail.com>
-sub   rsa4096 2026-12-01 [E] [expires: 2028-12-01]
+pub   rsa4096 2026-12-01 [SC] [expires: 2028-11-30]
+      983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
+uid                      jaffy <jeffernmalinaoqwe@gmail.com>
+sub   rsa4096 2026-12-01 [E] [expires: 2028-11-30]
 ```
 
-- The **40 characters under `pub`** are your **FINGERPRINT**. Write it down.
-- The **key ID** is not in this listing; step 5 prints it.
+**What each part means.**
 
-Write both down. Step 5 reads them again from your own keyring.
+| Line | What it means |
+| --- | --- |
+| `gpg (GnuPG) 2.4.9; Copyright …` / `This is free software …` | Banner. Ignore it. |
+| The `(1)` … `(14)` menu | The kind of key pair. `1` = RSA for both signing and encrypting, which this guide uses. `9` (ECC) is the modern default and is also fine, but the guide stays on RSA so its examples match. `14` reads an existing key from a smartcard. |
+| `RSA keys may be between 1024 and 4096 bits long.` / `What keysize do you want? (3072)` | The number in brackets is the default. A bigger key is slower to generate and much harder to break. |
+| `Requested keysize is 4096 bits` | Echo of the answer you just typed. |
+| The `0 = key does not expire` … `<n>y` menu | The validity menu: days, weeks, months or years. |
+| `Key expires at Fri Dec 1 00:36:27 2028 MPST` | When the key stops working, in **local time** with the local zone (`MPST`, UTC+8). The listing shows the same moment in **UTC** — `2028-11-30 16:36` — which is why the date there looks one day earlier. |
+| `Is this correct? (y/N) y` | Confirmation. The default is `N`, so type `y`. |
+| `GnuPG needs to construct a user ID …` / `Real name` / `Email address` / `Comment` | The user ID (`uid`) is built from these three answers. An empty comment is normal. |
+| `You selected this USER-ID: "jaffy <…>"` | Exactly the string every listing will show as `uid`. |
+| `Change (N)ame, (C)omment, (E)mail or (O)kay/(Q)uit? o` | `o` accepts the ID as printed. |
+| `We need to generate a lot of random bytes …` (often twice) | It is generating the random primes for a 4096-bit key. Typing, moving the mouse or using the disk feeds it entropy. Both paragraphs are normal. |
+| `gpg: revocation certificate stored as '…/983027810D0E0EF916EFFA5A6B3DE9F700C7CB58.rev'` | **The key's kill switch**, saved inside the keyring under `openpgp-revocs.d`. Copy it somewhere that is not this laptop — see [`key-custody.md`](key-custody.md). |
+| `public and secret key created and signed.` | Success: both halves exist and the key works. |
+| The final `pub` / `uid` / `sub` block | A summary of the new key. It shows no `[ultimate]` here because trust brackets appear in listings, not in the generation summary. |
+
+**The lines that matter:** the 40 characters under `pub` (the **fingerprint**), the `.rev` path
+(the **revocation certificate**), and `public and secret key created and signed.` (the proof it
+worked). The **key ID** is not printed here; step 5 shows it.
+
+**Running this step twice creates a second key.** A name and email are not an identity: this
+command generated a brand-new key with a different fingerprint, not a replacement for the first
+one. As of 2026-12-01 the keyring holds both. That is why every later command passes a
+**fingerprint** rather than `--recipient jaffy` — with two keys matching that name, such a
+recipient is ambiguous.
 
 **That passphrase is now the only thing that unlocks your private key.** If you lose it,
 the key cannot be used again — see step 8.6.
