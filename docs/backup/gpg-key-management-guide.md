@@ -590,26 +590,70 @@ clipboard, not that the file has content. Paste it somewhere to check, then go t
 This is the one that must never leave your machine.
 
 ```bash
-gpg --armor --export-secret-keys 1A2B3C4D5E6F7A8B > ~/inventory-ai-backups/gpg-keys/private.asc
+gpg --armor --export-secret-keys 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 > ~/inventory-ai-backups/gpg-keys/private.asc
 ```
 
 - GPG asks for your **passphrase** here (or opens the pinentry window). Type it.
 - Nothing is printed in the terminal — the key went straight into the file.
 
-**Check the file:**
+**Check the file.** Two things must be true: the size is not `0`, and the first line is the
+private-key marker:
 
 ```bash
 ls -l ~/inventory-ai-backups/gpg-keys/private.asc
 head -1 ~/inventory-ai-backups/gpg-keys/private.asc
+tail -1 ~/inventory-ai-backups/gpg-keys/private.asc
 ```
 
 ```text
--rw-r--r-- 1 jeffe 197609 3400 Dec  1 18:00 .../private.asc
+-rw-r--r-- 1 jeffe 197609 3400 Dec  2 01:40 .../private.asc
 -----BEGIN PGP PRIVATE KEY BLOCK-----
+-----END PGP PRIVATE KEY BLOCK-----
 ```
 
 - `-----BEGIN PGP PRIVATE KEY BLOCK-----` — **this is your private key**, the file that can
-  decrypt your backups.
+  decrypt your backups. Read the word: `PRIVATE`. A file whose first line says `PUBLIC KEY BLOCK`
+  is the other half, renamed by mistake.
+- The `END` line proves the file was written all the way to the bottom.
+
+**If you see `gpg: WARNING: nothing exported`**, the export matched no key. It is the same
+warning, with the **same exit code `0`**, as the public export in step 6 — so nothing looks
+broken:
+
+```bash
+gpg --armor --export-secret-keys 1A2B3C4D5E6F7A8B > ~/inventory-ai-backups/gpg-keys/private.asc
+ls -l ~/inventory-ai-backups/gpg-keys/private.asc
+```
+
+```text
+gpg: WARNING: nothing exported
+-rw-r--r-- 1 jeffe 197609 0 Dec  2 00:50 .../private.asc
+```
+
+This is the worst possible place for an empty file — worse than having no file at all.
+`private.asc` is the one thing that survives a dead laptop, so a 0-byte one looks exactly like
+coverage you do not have.
+
+| Cause | How it looks | Fix |
+| --- | --- | --- |
+| The guide's example ID is still in the command | `--export-secret-keys 1A2B3C4D5E6F7A8B` | Use your own fingerprint. The example is made up and matches nothing. |
+| The ID is mistyped or cut short | `--export-secret-keys 6B3DE9F7` | Paste the whole 40-character fingerprint. |
+| Correct key, wrong keyring | It works in one Git Bash window but not another | Compare the `Home:` line from step 1, then run `gpgconf --list-dirs homedir`. |
+
+One supporting clue: a working export of a passphrase-protected key asks for the passphrase (or
+takes it from the agent's cache). An empty file with no prompt at all means GPG found no key to
+unlock.
+
+Fix it by exporting again with **your own** fingerprint — the same redirect overwrites the empty
+file, so there is nothing to delete first:
+
+```bash
+gpg --armor --export-secret-keys 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 > ~/inventory-ai-backups/gpg-keys/private.asc
+ls -l ~/inventory-ai-backups/gpg-keys/private.asc
+```
+
+Do not copy this file into a password manager or a USB stick while its size is `0`: an empty
+attachment is worse than a missing one, because it is never looked at again.
 
 **Where it goes, and where it must never go:**
 
@@ -622,8 +666,8 @@ head -1 ~/inventory-ai-backups/gpg-keys/private.asc
 **Test that both files match** (public and private belong together):
 
 ```bash
-gpg --with-colons --list-keys 1A2B3C4D5E6F7A8B | awk -F: '/^fpr:/ {print $10; exit}'
-gpg --with-colons --list-secret-keys 1A2B3C4D5E6F7A8B | awk -F: '/^fpr:/ {print $10; exit}'
+gpg --with-colons --list-keys 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 | awk -F: '/^fpr:/ {print $10; exit}'
+gpg --with-colons --list-secret-keys 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 | awk -F: '/^fpr:/ {print $10; exit}'
 ```
 
 Both commands must print **the same 40 characters**. Different output means the two halves
