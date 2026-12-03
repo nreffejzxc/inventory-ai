@@ -63,6 +63,7 @@ export const AUDIT_DEDUPE_INDEX = {
   partialFilterExpression: { dedupeKey: { $type: 'string' } },
 } as const;
 auditLogSchema.index(AUDIT_DEDUPE_INDEX.key, {
+  name: AUDIT_DEDUPE_INDEX.name,
   unique: AUDIT_DEDUPE_INDEX.unique,
   partialFilterExpression: AUDIT_DEDUPE_INDEX.partialFilterExpression,
 });
