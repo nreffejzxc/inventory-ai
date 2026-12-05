@@ -60,7 +60,7 @@ Legend:
 
 | Thing | Status | Where it lives |
 | --- | --- | --- |
-| Cloud daily backup | **Encrypts to the current key; no archive has been proven restorable yet.** Both secrets were updated to `E8990DA9908758B5898CA80EC73A87C7B922757C` at 2026-12-05T11:01Z. Archives made before that — including 2026-12-04T09:34Z, which imported `B78D898889ACE007` — stay unreadable. Run the workflow once and decrypt the new archive to close the loop | `.github/workflows/backup-daily.yml` |
+| Cloud daily backup | **Runs and is restore-proven since 2026-12-05.** Both secrets name `E8990DA9908758B5898CA80EC73A87C7B922757C`; the 2026-12-05T11:16Z archive was decrypted on this laptop and its 37 manifest hashes matched. Archives made before that — including 2026-12-04T09:34Z, which imported `B78D898889ACE007` — stay unreadable | `.github/workflows/backup-daily.yml` |
 | Database exporter | **Operational** | `server/scripts/backup-db.mjs`, `server/scripts/backup/lib.mjs` |
 | GPG encryption wrapper | **Operational** | `server/scripts/backup-db-encrypted.mjs` |
 | SHA-256 sidecar | **Operational** | written by `backup-db-encrypted.mjs` |
