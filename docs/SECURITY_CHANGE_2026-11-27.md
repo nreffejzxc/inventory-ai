@@ -4,6 +4,17 @@ Per the project's security-change rule, every security configuration change gets
 changed, which account or service, and how it was verified. No credential value, key, token or MFA
 code appears here, by design.
 
+> **Superseded — the GPG fingerprints in this record are history.** Nothing below has been rewritten;
+> this note stays the record of what happened on 2026-11-27. The key it created
+> (`24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26`) and the one that replaced it on 2026-11-30
+> (`34C51F2EF7AC0FDD0EBB2258AC1A9C013E389151`) were both deleted, so every archive encrypted to
+> either is unreadable. The **active** encryption key is
+> `E8990DA9908758B5898CA80EC73A87C7B922757C` (created 2026-12-04, expires 2028-12-03). Its change
+> record is [`SECURITY_CHANGE_2026-12-04.md`](SECURITY_CHANGE_2026-12-04.md); the procedure and the
+> current custody state are in
+> [`backup/gpg-key-management-guide.md`](backup/gpg-key-management-guide.md) and
+> [`backup/key-custody.md`](backup/key-custody.md).
+
 ## 1. MongoDB Atlas — database user reduced from `atlasAdmin` to `readWriteAnyDatabase`
 
 - **Service:** MongoDB Atlas, project `inventoryaidb`, cluster `inventoryaidbcluster` (M0, AWS

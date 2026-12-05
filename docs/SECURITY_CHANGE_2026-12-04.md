@@ -6,11 +6,11 @@ verified. No credential value, private key, passphrase, API key, token or MFA co
 design. A GPG fingerprint is a public identifier rather than a secret, and is quoted so the change
 can be checked against the key that is actually in use.
 
-> **This note supersedes the 2026-12-01 status banner at the top of
-> [`SECURITY_CHANGE_2026-11-27.md`](SECURITY_CHANGE_2026-11-27.md).** That banner names
-> `34C51F2EF7AC0FDD0EBB2258AC1A9C013E389151` as the active encryption key. That key no longer exists,
-> and neither does the retention key `24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26` it kept. Records are
-> superseded here, not rewritten.
+> **This note supersedes the GPG keys recorded in
+> [`SECURITY_CHANGE_2026-11-27.md`](SECURITY_CHANGE_2026-11-27.md).** That note now carries a banner
+> saying so and pointing here; its dated record below the banner is unchanged. The keys it names —
+> `24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26` and the `34C51F2EF7AC0FDD0EBB2258AC1A9C013E389151` that
+> replaced it on 2026-11-30 — no longer exist.
 
 ## 1. The backup encryption key was replaced
 
