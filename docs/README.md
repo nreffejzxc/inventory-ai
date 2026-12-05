@@ -70,6 +70,7 @@ what is implemented and verified from what is assumed.
 | [`AUTH_SECURITY_MASTER_CHECKLIST.md`](AUTH_SECURITY_MASTER_CHECKLIST.md) | The security invariants (the one invariant register), control status, open decisions and gates |
 | [`SECURITY_DEPENDENCY_DECISIONS.md`](SECURITY_DEPENDENCY_DECISIONS.md) | Advisories accepted rather than patched, and when that ends |
 | [`SECURITY_CHANGE_2026-11-27.md`](SECURITY_CHANGE_2026-11-27.md) | The dated note for the Atlas database-role reduction, the verified AI paid-spend guard (not yet active in production), the CodeQL triage of 22 alerts, and the first verified encrypted production backup |
+| [`SECURITY_CHANGE_2026-12-04.md`](SECURITY_CHANGE_2026-12-04.md) | The dated note for the backup-key rotation: the new fingerprint, the secrets update, the verified decrypt, and the keys that were deleted |
 | [`BACKUP_AND_RECOVERY_OPTIONS.md`](BACKUP_AND_RECOVERY_OPTIONS.md) | Free backup options evaluated, the paid tiers priced, and why M10 is the first tier that actually recovers |
 | [`SOURCE_PROTECTION.md`](SOURCE_PROTECTION.md) | What protects the source, what does not, and the public-window caveat |
 | [`ACCOUNT_MIGRATION_RUNBOOK.md`](ACCOUNT_MIGRATION_RUNBOOK.md) | The current owner and repository, the paused migration decision, provider anchors, read-only checks and approval gates |
@@ -114,6 +115,7 @@ Reference documents are consulted rather than read once, so they are reviewed on
 | [`AUTH_SECURITY_MASTER_CHECKLIST.md`](AUTH_SECURITY_MASTER_CHECKLIST.md) | 90 days | 2026-11-07 |
 | [`SECURITY_DEPENDENCY_DECISIONS.md`](SECURITY_DEPENDENCY_DECISIONS.md) | 30 days | 2026-11-11 |
 | [`SECURITY_CHANGE_2026-11-27.md`](SECURITY_CHANGE_2026-11-27.md) | 90 days | 2026-11-27 |
+| [`SECURITY_CHANGE_2026-12-04.md`](SECURITY_CHANGE_2026-12-04.md) | 90 days | 2026-12-04 |
 | [`BACKUP_AND_RECOVERY_OPTIONS.md`](BACKUP_AND_RECOVERY_OPTIONS.md) | 90 days | 2026-11-27 |
 | [`SOURCE_PROTECTION.md`](SOURCE_PROTECTION.md) | 90 days | 2026-11-07 |
 | [`ACCOUNT_MIGRATION_RUNBOOK.md`](ACCOUNT_MIGRATION_RUNBOOK.md) | 90 days | 2026-11-11 |

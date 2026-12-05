@@ -100,19 +100,20 @@ restore prints it as a `WARNING` rather than quietly rebuilding nothing.
 
 ```text
 C:\Users\jeffe\inventory-ai-backups\
-├── archives\                                  ← encrypted backups (empty on 2026-12-01; the
-│                                                old archives were removed with the key)
-└── keys\                                      ← now EMPTY (the passphrase was moved out)
+├── archives\                                  ← encrypted backups; empty here because the
+│                                                laptop task is disabled — R2 holds them
+├── keys\                                      ← empty (the passphrase was moved out)
+└── gpg-keys\                                  ← the current key's exports (2026-12-05)
 
 C:\Users\jeffe\OneDrive\Inventory-AI-Backups\  ← historical only; nothing written here since 2026-11-30
 
 C:\Users\jeffe\Desktop\Inventory-AI-Backup-Keys\secrets\   ← heartbeat URLs and rclone client only;
-                                                             the passphrase blob was removed 2026-12-01
-C:\Users\jeffe\Desktop\Inventory-AI-Backup-Keys\gnupg\     ← the keyring, empty since 2026-12-01
+                                                             no passphrase blob (removed 2026-12-01)
+C:\Users\jeffe\Desktop\Inventory-AI-Backup-Keys\gnupg\     ← the keyring, holding the key created
+                                                             2026-12-04: primary and subkey
 
 `C:\Users\jeffe\.backup-secrets` and `C:\Users\jeffe\.gnupg` are **junctions** into that folder
-(2026-11-28), so the scripts keep their old paths. The junctions remain; the key that used to live
-there does not.
+(2026-11-28), so the scripts keep their old paths.
 The folder carries its own recovery guide: `Inventory-AI-Backup-Keys\README.md`.
 ```
 
@@ -259,31 +260,35 @@ archive and make a fresh backup.
 
 ## 5. Keys and the passphrase
 
-**There is no key pair on this machine (measured 2026-12-01).** The keyring holds no key, the
-escrow folder holds no export and no passphrase blob, and the pair that made every archive before
-that date — together with those archives — was removed. The old fingerprint
-`24BBDA0C…BAC14E26` is history: nothing encrypted to it can be read.
+**The keyring holds one key, created 2026-12-04 (measured 2026-12-05).**
+`E8990DA9908758B5898CA80EC73A87C7B922757C` is an ed25519 primary with a cv25519 encryption subkey
+(`81439C6B25DA07BD`); both expire 2028-12-03. Every archive written since 2026-12-05 is encrypted to
+it, and one of them has been decrypted and checked against its manifest. The pair that made the
+archives before that date — together with those archives — was removed; the old fingerprint
+`24BBDA0C…BAC14E26` is history and nothing encrypted to it can be read.
 
-Create the current key with
-[`../backup/gpg-key-management-guide.md`](../backup/gpg-key-management-guide.md) steps 4–7, then
-record here what it printed:
+The current key was made with
+[`../backup/gpg-key-management-guide.md`](../backup/gpg-key-management-guide.md) steps 4–7. What it
+printed:
 
 | | Value / location |
 | --- | --- |
-| Fingerprint | printed by `gpg --fingerprint <KEY-ID>` — guide step 5 |
-| Identity | the name and email you typed in guide step 4 |
-| Public key | `public.asc` (guide step 6) — **encrypts**. Goes to `BACKUP_GPG_PUBLIC_KEY` |
-| Private key | `private.asc` (guide step 7) — **decrypts**. Password manager plus offline copy, never in this repository |
-| Passphrase | password manager plus paper — **never** a file in the repository or a GitHub secret |
+| Fingerprint | `E8990DA9908758B5898CA80EC73A87C7B922757C` |
+| Identity | `jaffy <jeffernmalinaoqwe@gmail.com>` |
+| Public key | the armored export held by the `BACKUP_GPG_PUBLIC_KEY` secret — **encrypts** |
+| Private key | `~/inventory-ai-backups/gpg-keys/inventory-ai-private-E8990DA9.asc` (886 B) — **decrypts**. Password manager plus offline copy, never in this repository |
+| Revocation certificate | `~/inventory-ai-backups/gpg-keys/E8990DA9-revoke.asc` (288 B) |
+| Passphrase | password manager plus paper — **never** a file in the repository or a GitHub secret. Both copies are still outstanding |
 
 - **Public key** = the padlock. The backup command uses it. Keep it on any machine that creates
   backups. It is safe to share.
 - **Private key** = the key to the padlock. Only decryption and restore use it. If it is lost, every
   archive ever made becomes unreadable. If it leaks *and* the passphrase leaks, someone can read your
   customer data.
-- **Passphrase** = what unlocks the private key. It is stored encrypted by Windows (DPAPI), bound to
-  your Windows login, in a folder only your account can read. It was moved out of
-  `inventory-ai-backups\keys\` on 2026-11-27 and the plaintext file was deleted.
+- **Passphrase** = what unlocks the private key. **No copy is stored on this machine.** The Windows
+  (DPAPI) blob that held the previous key's passphrase was removed on 2026-12-01, and this key's
+  passphrase has never been written to a file. Where the copies belong is
+  [`../backup/key-custody.md`](../backup/key-custody.md).
 
 ### Getting the passphrase when a restore needs it
 
@@ -301,9 +306,10 @@ this Windows account on this machine, so it was never a recovery copy.
 
 ### Two gaps you should fix
 
-1. **There is no key at all right now.** Until a key exists — guide steps 4–7 — every backup command
-   on this page fails at encryption. That is the first thing to fix; everything else here depends on
-   it.
+1. **The key exists, but only here.** The keyring on this laptop is the only copy of the private key,
+   and no passphrase or export copy exists outside it yet, so losing this machine loses every
+   archive. Export `private.asc` to the password manager and an offline medium, and keep the
+   revocation certificate with it.
 2. **Keep the passphrase and the export outside the laptop.** Password manager plus paper, and
    `private.asc` in the vault plus an offline copy. A second backup machine needs
    `gpg --armor --export <YOUR-FINGERPRINT> > inventory-ai-backup-pubkey.asc` first; that file is safe
