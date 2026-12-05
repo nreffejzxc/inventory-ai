@@ -24,7 +24,7 @@ param(
     # to work on whatever machine the task is registered on. A new laptop needs no
     # edit here — it registers its own task and uses its own profile.
     [string]$ArchiveDir = "$env:USERPROFILE\inventory-ai-backups\archives",
-    [string]$Recipient = '24BBDA0C3A6D6273C9A8C3B1DAA4DB67BAC14E26',
+    [string]$Recipient = 'E8990DA9908758B5898CA80EC73A87C7B922757C',
     [int]$Daily = 14,
     [int]$Weekly = 4,
     [int]$Monthly = 3
