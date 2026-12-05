@@ -84,8 +84,8 @@ Two facts the diagram is meant to make obvious:
 | **`backup:daily`** | Orchestrates one unattended run: same-day guard → encrypted backup → every offsite destination → local copy → retention → run record → alerts → heartbeat. | `server/scripts/backup-daily.mjs` |
 | **GPG** | Encrypts to the public key. Decryption happens only in a deliberate verification/restore, using the private key and passphrase. | `backup-db-encrypted.mjs`, `backup/decrypt.mjs` |
 | **Public key** | Safe to hold anywhere, including GitHub Actions. It can encrypt but cannot decrypt. | secret `BACKUP_GPG_PUBLIC_KEY` |
-| **Private key** | Required to decrypt. **Never present on the GitHub runner** and not stored in any repository secret. | **not on this laptop since 2026-12-01** — the keyring holds no key; import your export |
-| **Passphrase** | Unlocks the private key through `gpg-agent`/pinentry. Not passed to the backup runner. | your password manager and paper copy — no blob on this laptop |
+| **Private key** | Required to decrypt. **Never present on the GitHub runner** and not stored in any repository secret. | this laptop's keyring — `private-keys-v1.d\A361C627…` (primary) and `05F35C09…` (subkey); armoured export in `~/inventory-ai-backups/gpg-keys` |
+| **Passphrase** | Unlocks the private key through `gpg-agent`/pinentry. Not passed to the backup runner. | the owner's custody — no stored copy on this laptop |
 | **SHA-256 checksum** | One sidecar per encrypted archive. It is the only statement of what the ciphertext should hash to. | `<archive>.sha256` |
 | **Rclone** | The only program that talks to R2. Remotes are supplied through environment variables; no config file is written on the runner. | `backup/cloudSync.mjs` |
 | **Google Drive** | **Retired 2026-11-30.** No longer uploaded to; the workflow carries no Drive credential. | — |
@@ -372,15 +372,16 @@ old daily policy.
 | GPG installation | Ubuntu `gnupg` from apt | Two installs: Gpg4win (default `%APPDATA%\gnupg`) and Git for Windows' MSYS GnuPG (`~/.gnupg` keyring) |
 | Keyring | Temporary; public key imported from a secret | Your persistent keyring, which holds the private key |
 | Private key present? | **No** | **Yes** |
-| Passphrase present? | **No** | Yes, DPAPI-protected |
+| Passphrase present? | **No** | Not stored on the machine — it lives in the owner's custody |
 | Destinations | Cloudflare R2 only | Local archive folder; nothing is uploaded |
 | Run record | Writes `backup_runs` in production | Writes `backup_runs` in production |
 | What it proves | The database can be dumped, encrypted and placed offsite without a human | A local archive exists for the restore drill; it is **not** an offsite copy |
 
 **The cloud backup does not depend on the laptop.** The *recovery* currently
-does: decryption needs the private key and passphrase, which exist only on the
-laptop (and the passphrase is DPAPI-bound to this Windows profile). That is the
-central limitation in [`security-and-limitations.md`](security-and-limitations.md).
+does: decryption needs the private key and the passphrase, and both are only
+reachable through this laptop — the key in the keyring, the passphrase in the
+owner's memory with no stored copy. That is the central limitation in
+[`security-and-limitations.md`](security-and-limitations.md).
 
 ---
 
@@ -443,8 +444,8 @@ connection is opened.
 
 - Restore **from the R2 copy** (the code supports `--cloud=r2:...`; no recorded
   run).
-- Recovery on a **separate machine** (not tested; the DPAPI passphrase is not
-  portable).
+- Recovery on a **separate machine** (not tested; the export was only imported
+  into a throwaway keyring on this laptop).
 - The attestation monitor's current Scheduled Task registration (the script
   exists; the registration was not re-checked).
 

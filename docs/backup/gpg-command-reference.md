@@ -8,12 +8,18 @@ cheat sheet beside it.
 **What this is not.** Not a tutorial, and not a place for secrets. Only the public fingerprint belongs
 in a file; the private key and the passphrase stay in the keyring and the password manager.
 
+**State on 2026-12-05.** The current key is
+`E8990DA9908758B5898CA80EC73A87C7B922757C` — an `ed25519` primary with a `cv25519`
+encryption subkey, created 2026-12-04, expires 2028-12-03. The examples below use
+that fingerprint. Both repository secrets were updated to it on 2026-12-05, so §7
+is the procedure to follow, not a pending task.
+
 ---
 
 ## 0. Set the two variables once per shell
 
 ```bash
-FP=48EFE85DBE4F09B677231027A07C5544DD357118
+FP=E8990DA9908758B5898CA80EC73A87C7B922757C
 REPO=nreffejzxc/inventory-ai
 ```
 
@@ -25,9 +31,9 @@ Every command below then reads `$FP` and `$REPO`, so nothing has to be retyped a
 
 | Name | Looks like | Used for |
 | --- | --- | --- |
-| Fingerprint | 40 hex, `48EF E85D … DD35 7118` | `-r`, `-u`, `BACKUP_GPG_RECIPIENT`, every script |
-| Long key ID | last 16, `A07C5544DD357118` | reading logs and `--list-packets` output |
-| Short key ID | last 8, `DD357118` | humans only — never in a script |
+| Fingerprint | 40 hex, `E899 0DA9 … B922 757C` | `-r`, `-u`, `BACKUP_GPG_RECIPIENT`, every script |
+| Long key ID | last 16, `C73A87C7B922757C` | reading logs and `--list-packets` output |
+| Short key ID | last 8, `B922757C` | humans only — never in a script |
 | Keygrip | 16 hex | the file name in `private-keys-v1.d/` |
 
 Use the **full fingerprint**. A short key ID is not unique.
@@ -74,6 +80,12 @@ gpg --export-secret-keys --armor "$FP"     # private — never share, never past
 gpg --import pubkey.asc                    # import a public key
 gpg --delete-secret-and-public-key "$FP"   # remove a key pair; irreversible
 ```
+
+The current key's export already exists at
+`~/inventory-ai-backups/gpg-keys/inventory-ai-private-E8990DA9.asc` — 886 bytes,
+passphrase-protected, containing both the primary key and the encryption subkey.
+Its revocation certificate sits beside it as `E8990DA9-revoke.asc` (288 bytes).
+Do not import that certificate to check it: importing revokes the key.
 
 ---
 

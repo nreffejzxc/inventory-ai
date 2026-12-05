@@ -26,55 +26,56 @@ key — only archive names, digests, statuses and failure text.
 
 ## 2. Where the key material actually is
 
-Measured read-only on **2026-12-01**. The key pair that encrypted every archive
-before that date, and those archives, were removed; this is what remains.
+Measured read-only on **2026-12-05**.
 
 | Item | Location | Status |
 | --- | --- | --- |
-| Private key | `...\gnupg\private-keys-v1.d` | **None** — the folder is empty |
-| Public key export | the escrow folder | **None** — it holds no `.asc` file |
-| Revocation certificate | `...\gnupg\openpgp-revocs.d` | **None** — the folder is empty |
-| Passphrase | `...\secrets\gpg-passphrase.dpapi` | **None** — removed with the key |
+| Private key | `...\gnupg\private-keys-v1.d` | **Present** — two `.key` files: `A361C627…` (primary) and `05F35C09…` (encryption subkey) |
+| Public key | `...\gnupg\public-keys.d\pubring.db` (keyboxd) | **Present** — `E8990DA9908758B5898CA80EC73A87C7B922757C` |
+| Armoured private-key export | `~/inventory-ai-backups/gpg-keys/inventory-ai-private-E8990DA9.asc` | **Present**, 886 bytes, passphrase-protected |
+| Revocation certificate | `...\gnupg\openpgp-revocs.d\E8990DA9…757C.rev` and `~/inventory-ai-backups/gpg-keys/E8990DA9-revoke.asc` | **Present** |
+| Passphrase | the owner's custody | **No stored copy on this laptop** — no DPAPI blob |
 | Heartbeat URLs | `...\secrets\healthchecks-ping-url`, `restore-drill-ping-url` | Present (secret) |
 | rclone client material | `...\secrets\rclone-client.json` | Present (secret) |
 
-The keyring and secret folder are reached through junctions:
+The keyring and secret folder are reached through links:
 
 ```text
 C:\Users\jeffe\.gnupg          → Desktop\Inventory-AI-Backup-Keys\gnupg
 C:\Users\jeffe\.backup-secrets → Desktop\Inventory-AI-Backup-Keys\secrets
 ```
 
-The junction target was verified with `Get-Item`: `LinkType: Junction`. The
-junctions survived the removal; their contents did not.
+Git Bash reports the first one as a symlink; Windows reports a junction for the
+second. Both resolve into the Desktop folder, so a profile wipe still takes the
+key with it unless the export exists somewhere else.
 
 ### Is the private key protected by a passphrase?
 
-**Not applicable: there is no private key to protect.** The only meaningful
-answer comes after the guide's step 4 — create a key with a passphrase, then prove
-protection by clearing the agent cache and confirming a decrypt **fails** without
-it.
+**Yes.** The armoured export carries `iter+salt S2K` AES-256 protection on both
+the primary key and the encryption subkey (`gpg --list-packets`). The passphrase
+itself is not stored on this machine.
 
 ### Is the passphrase portable?
 
-**There is no stored passphrase any more, and the old one was never portable.**
-It lived in a Windows DPAPI (current-user) blob, readable only by the same Windows
-account on the same machine, and it was removed with the key. After the guide's
-step 8 the passphrase lives in a password manager and on paper — which is what
-makes it outlive this laptop.
+**Yes, once it is recorded somewhere.** A passphrase is not tied to a machine or a
+Windows profile; the DPAPI blob that used to hold a copy was, and it was removed
+with the previous key. Today the passphrase exists only in the owner's memory, so
+it outlives a dead laptop only if the owner writes it into a password manager and
+onto paper.
 
 ### Is there an independent copy of the private key?
 
-**No — there is no private key at all.** When you create one, the armoured export
-of the guide's step 7 is the only portable copy, and it must be stored off this
-machine: password manager plus an offline copy. A copy that has never been read
-back is a hope, not a copy.
+**Not yet.** There is exactly one armoured export, in
+`~/inventory-ai-backups/gpg-keys` on this machine. It was proved importable in a
+throwaway keyring and an encrypt→decrypt round trip printed `test`, but it has not
+been copied to any second location.
 
 ### Has separate-machine recovery been tested?
 
-**No.** Separate-machine recovery was not tested in this documentation pass. The
-procedure in [`recovery-runbook.md`](recovery-runbook.md) §9 is therefore a plan,
-not a verified capability.
+**No.** The export was imported into a throwaway `GNUPGHOME` on this laptop, not
+on a second computer. The procedure in
+[`recovery-runbook.md`](recovery-runbook.md) §9 is therefore still a plan, not a
+verified capability.
 
 ---
 
@@ -82,14 +83,14 @@ not a verified capability.
 
 | Event | Private key | Passphrase | Result |
 | --- | --- | --- | --- |
-| Windows profile corrupted, disk intact | Keyring folder still on disk | DPAPI blob may be unreadable without the profile | Key survives; passphrase may not. Recovery depends on a password-manager copy. |
-| Laptop lost, stolen or destroyed | Key gone unless the Bitwarden / paper copy is used | Blob gone | **Every archive is unreadable** from this machine. R2 holds ciphertext that only the Bitwarden or paper key plus passphrase can open. |
-| Laptop replaced, old disk cloned | Key may be present | DPAPI usually tied to the account/machine | Do not assume the blob still works; test a decrypt before deleting the old machine. |
-| Key deleted accidentally | Gone unless exported | Still present | Archives unreadable; passphrase alone is useless. |
+| Windows profile corrupted, disk intact | The keyring folder survives on disk | Held in the owner's memory, so it does not depend on the profile | Key survives; recovery still needs the recorded passphrase |
+| Laptop lost, stolen or destroyed | Key gone — the only export is on the same disk | Owner's memory only | **Every archive is unreadable**, because nothing was copied off the machine. R2 holds ciphertext nobody can open |
+| Laptop replaced, old disk cloned | Key may be present | Unaffected | Test a decrypt before deleting the old machine |
+| Key deleted accidentally | Gone unless the armoured export exists | Still present | Archives unreadable; the passphrase alone is useless |
 
 The public key is **not** the risk: it can be re-exported from any keyring that
-has the private key. The private key and passphrase are the single points of
-failure — and on 2026-12-01 neither exists yet, so both are still to be created.
+has the private key. The private key is the single point of failure — and on
+2026-12-05 its only copy is on this laptop.
 
 ---
 
@@ -97,13 +98,11 @@ failure — and on 2026-12-01 neither exists yet, so both are still to be create
 
 These are owner actions. None of them is performed by this documentation.
 
-1. **Create a key, then put its passphrase in a password manager and on paper.**
-   This is the highest-value, lowest-effort action. There is no key today, so this
-   starts at the guide's step 4.
-2. **Create an armoured private-key export on offline media.** Use
-   `gpg --export-secret-keys` (see
-   [`gpg-key-management-guide.md`](gpg-key-management-guide.md) step 7). Store it
-   somewhere other than the laptop, not in Drive/R2, not in the repository.
+1. **Copy the existing armoured export off this machine** — a password-manager
+   item and one offline medium. The key and the export already exist
+   (2026-12-05); the copies do not.
+2. **Record the passphrase in a password manager and on paper.** No stored copy
+   exists on this laptop, so a forgotten passphrase cannot be recovered here.
 3. **Store the revocation certificate separately** from the private key, so a
    compromised key can be revoked without also exposing the key.
 4. **Run the recovery procedure on a second machine** — import the private key,
@@ -114,8 +113,8 @@ These are owner actions. None of them is performed by this documentation.
 6. Optional: use a **second recipient key** so one lost key does not strand every
    archive. This is a design change, not a documentation step.
 
-Until steps 1–4 are done, the system has **no recovery depth**: there is no key,
-so there is nothing that could decrypt a new archive.
+Until steps 1–4 are done, the system has **no recovery depth**: the key exists,
+but a lost or wiped laptop still takes the only copy of it.
 
 ---
 
@@ -149,9 +148,10 @@ hostile tar archives.
 
 ### Verified in this audit (read-only)
 
-- **No key material remains (2026-12-01):** `gpg --list-keys` and
-  `gpg --list-secret-keys` print nothing, `private-keys-v1.d` is empty, and the
-  escrow folder holds no `.asc`, `.rev`, `.key` or `.dpapi` file.
+- **One key exists (2026-12-05):** `gpg --list-keys` and `gpg --list-secret-keys`
+  print `C73A87C7B922757C` / `E8990DA9908758B5898CA80EC73A87C7B922757C`,
+  `private-keys-v1.d` holds two `.key` files, and the export folder holds the
+  armoured private key (886 bytes) and a revocation certificate (288 bytes).
 - `.gnupg` is a junction to `Desktop\Inventory-AI-Backup-Keys\gnupg`.
 - The exporter is Node/Mongoose-based and does **not** invoke `mongodump`.
 - The workflow imports only a public key; no private-key or passphrase secret
@@ -220,7 +220,7 @@ owner can decide.
 | Relative-link check across this folder and `docs/README.md` | **0 broken links** |
 | `gpg --list-keys` / `--with-colons --fingerprint` against `$HOME\.gnupg` | Public key, key ID, fingerprint, user ID and creation date match §2 |
 | `Get-Item "$HOME\.gnupg"` in PowerShell | `LinkType: Junction`, target `C:\Users\jeffe\Desktop\Inventory-AI-Backup-Keys\gnupg` |
-| Folder listing of the escrow directory (names/sizes only) | Private-key file, public export, revocation certificate and passphrase blob present; no armoured secret export |
+| Folder listing of `~/inventory-ai-backups/gpg-keys` (names/sizes only) | Armoured private-key export (886 bytes) and revocation certificate (288 bytes) present; `private.asc` and `public.asc` are 0-byte leftovers |
 | `Test-Path` on the revocation certificate | `True` |
 | Read of the workflow, exporter, wrapper, cloud sync, retention, run store, alerts, health route and restore scripts | Statements in `architecture.md` traced to those files |
 
