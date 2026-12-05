@@ -4,12 +4,15 @@ One page, twelve steps, Git Bash only. **This is the only GPG guide in this repo
 Each step gives you **the command**, **what you should see**, and **what to copy**. If a
 step shows something else, stop at that step.
 
-As of 2026-12-01 this keyring holds **two keys**, both created in step 4 with the same name and
-email: fingerprint `D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9` and fingerprint
-`983027810D0E0EF916EFFA5A6B3DE9F700C7CB58`. Step 3 shows a real listing line by line and says
-which line matters; step 4 shows the generation itself. Two keys under one identity is exactly
-the confusion the fingerprint exists to remove — every command below names a key by
-**fingerprint**, never by name or email.
+As of 2026-12-05 this keyring holds **one key**, created on 2026-12-04: fingerprint
+`E8990DA9908758B5898CA80EC73A87C7B922757C` — an `ed25519` primary with a `cv25519`
+encryption subkey, user ID `jaffy <jeffernmalinaoqwe@gmail.com>`, expiry 2028-12-03.
+Step 3 shows a real listing line by line and says which line matters; step 4 shows
+the generation itself, which is already done — read it as a record rather than
+repeating it. Every command below names a key by **fingerprint**, never by name or
+email. The current key's facts are in
+[`README.md`](README.md) §"The important facts, in one place"; the fingerprints in the older
+examples belonged to keys that were deleted, and their archives cannot be read.
 
 The steps after that use the made-up key ID **`1A2B3C4D5E6F7A8B`**, so that a worked example is
 never mistaken for something you must copy. Replace it with **your** key ID — step 5 shows you
@@ -135,6 +138,29 @@ gpg (GnuPG) 2.4.9
 A shell that does not load the login profile can print only two of those four lines; the answer is
 the same.
 
+**The check commands, side by side.** Four commands all answer the same question — *is GPG here?* —
+and differ only in how much they tell you. All four are read-only. Pick by what you want to know
+next; `gpg --version` is the one this step asks you to run, because it also prints `Home:`.
+
+| Command | What it prints | Shows where `gpg` is? | Shows the keyring folder? | Use it when |
+| --- | --- | --- | --- | --- |
+| `gpg --version` | Version, library, licence, `Home:`, supported algorithms | No | **Yes** — the `Home:` line | You want the full picture, including which keyring will be used |
+| `gpg --version \| head -1` | The version line only (`head -3` adds the library and copyright lines) | No | No | You only need proof that it is installed |
+| `type -a gpg` | Every `gpg` on `PATH`, in the order bash will try them | **Yes — all of them** | No | You suspect a second installation, as above |
+| `which gpg` | The first `gpg` on `PATH` only | Yes — **one only** | No | A quick one-line answer; not enough to spot a second copy |
+
+Two details worth knowing:
+
+- **`which` sees less than `type`.** `type` is a bash builtin and also reports aliases and
+  functions; `which` is a separate program that searches `PATH` only and stops at the first match.
+  That is why this guide proves the Gpg4win copy exists with `type -a`, and uses `command -v` in
+  the proof above.
+- **`&&` after a pipeline tests the wrong command.** In `gpg --version | head -1 && which gpg`,
+  bash takes the exit status from `head` — the last command in the pipeline — not from `gpg`. If
+  `gpg` were missing, `head` would still succeed on empty input and `which` would still run. Use
+  `;` when both halves should run regardless, or `command -v gpg && gpg --version` when the second
+  half really depends on the first.
+
 ---
 
 ## Step 2 — Install it (only if step 1 said "command not found")
@@ -176,22 +202,22 @@ gpg --list-secret-keys
 half. Both print the same key, so the output looks like one block repeated with four words
 changed. Run them in one line with `&&` if you prefer — that is what produced the output below.
 
-**What you should see** (one key, created 2026-12-01):
+**What you should see** (one key, created 2026-12-04):
 
 ```text
 [keyboxd]
 ---------
-pub   rsa4096 2026-12-01 [SC] [expires: 2028-11-30]
-      D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9
-uid           [ultimate] jaffy <jeffernalinaoqwe@gmail.com>
-sub   rsa4096 2026-12-01 [E] [expires: 2028-11-30]
+pub   ed25519 2026-12-04 [SC] [expires: 2028-12-03]
+      E8990DA9908758B5898CA80EC73A87C7B922757C
+uid           [ultimate] jaffy <jeffernmalinaoqwe@gmail.com>
+sub   cv25519 2026-12-04 [E] [expires: 2028-12-03]
 
 [keyboxd]
 ---------
-sec   rsa4096 2026-12-01 [SC] [expires: 2028-11-30]
-      D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9
-uid           [ultimate] jaffy <jeffernalinaoqwe@gmail.com>
-ssb   rsa4096 2026-12-01 [E] [expires: 2028-11-30]
+sec   ed25519 2026-12-04 [SC] [expires: 2028-12-03]
+      E8990DA9908758B5898CA80EC73A87C7B922757C
+uid           [ultimate] jaffy <jeffernmalinaoqwe@gmail.com>
+ssb   cv25519 2026-12-04 [E] [expires: 2028-12-03]
 ```
 
 **What each piece means.**
@@ -202,20 +228,20 @@ ssb   rsa4096 2026-12-01 [E] [expires: 2028-11-30]
 | `---------` | A separator between one key and the next. | Nothing to do; with one key it appears twice. |
 | `pub` | A **public** key. | Safe to share — this is the half GitHub Actions gets. |
 | `sec` | The **secret** (private) key that goes with it. Shown only by `--list-secret-keys`. | Never share. |
-| `rsa4096` | The algorithm and its size: RSA, 4096 bits. | Strong, and the same in both listings. |
-| `2026-12-01` | The creation date. | Fixed — it never changes. |
+| `ed25519` / `cv25519` | The algorithms: Ed25519 for the primary key, Curve25519 for the encryption subkey. | Each half shows its own; both are modern and compact. |
+| `2026-12-04` | The creation date. | Fixed — it never changes. |
 | `[SC]` | The primary key's jobs: **S**ign and **C**ertify (it signs and it can vouch for other keys). | Normal. This half does not encrypt. |
 | `[E]` | The subkey's job: **E**ncrypt. | This is the half that actually encrypts a backup archive. |
-| `[expires: 2028-11-30]` | The key stops working then: two years after creation, less one day. | The date to watch in step 12. |
-| `D5A1F71E…62DBBDB9` | The **fingerprint** — 40 hex characters, the key's full identity. | **This is the line to copy.** |
+| `[expires: 2028-12-03]` | The key stops working then: two years after creation. | The date to watch in step 12. |
+| `E899 0DA9 … B922 757C` | The **fingerprint** — 40 hex characters, the key's full identity. | **This is the line to copy.** |
 | `uid [ultimate]` | The user ID (`name <email>`) and the trust GPG assigned. Your own key is trusted automatically, hence `ultimate`. | The name and email you typed in step 4. |
 | `sub` | A **public** subkey — the encryption half of `pub`. | Safe to share. |
 | `ssb` | A **secret** subkey — the encryption half of `sec`. | Never share. |
 
-**The line that matters** is the fingerprint, `D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9`.
+**The line that matters** is the fingerprint, `E8990DA9908758B5898CA80EC73A87C7B922757C`.
 That string *is* the key: it is the same in every command, on every machine, and in every
 archive's metadata. Everything else on the screen describes it. The short **key ID** is the last
-16 characters, `EEEEACF562DBBDB9` — a nickname for typing, not an identity; step 5 reads both.
+16 characters, `C73A87C7B922757C` — a nickname for typing, not an identity; step 5 reads both.
 
 **If nothing prints at all**, the keyring is empty: no key yet, and step 4 fixes that. "No output"
 is not an error.
@@ -292,11 +318,11 @@ We need to generate a lot of random bytes. It is a good idea to perform
 some other action (type on the keyboard, move the mouse, utilize the
 disks) during the prime generation; this gives the random number
 generator a better chance to gain enough entropy.
-gpg: revocation certificate stored as '/c/Users/jeffe/.gnupg/openpgp-revocs.d/983027810D0E0EF916EFFA5A6B3DE9F700C7CB58.rev'
+gpg: revocation certificate stored as '/c/Users/jeffe/.gnupg/openpgp-revocs.d/E8990DA9908758B5898CA80EC73A87C7B922757C.rev'
 public and secret key created and signed.
 
 pub   rsa4096 2026-12-01 [SC] [expires: 2028-11-30]
-      983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
+      E8990DA9908758B5898CA80EC73A87C7B922757C
 uid                      jaffy <jeffernmalinaoqwe@gmail.com>
 sub   rsa4096 2026-12-01 [E] [expires: 2028-11-30]
 ```
@@ -316,7 +342,7 @@ sub   rsa4096 2026-12-01 [E] [expires: 2028-11-30]
 | `You selected this USER-ID: "jaffy <…>"` | Exactly the string every listing will show as `uid`. |
 | `Change (N)ame, (C)omment, (E)mail or (O)kay/(Q)uit? o` | `o` accepts the ID as printed. |
 | `We need to generate a lot of random bytes …` (often twice) | It is generating the random primes for a 4096-bit key. Typing, moving the mouse or using the disk feeds it entropy. Both paragraphs are normal. |
-| `gpg: revocation certificate stored as '…/983027810D0E0EF916EFFA5A6B3DE9F700C7CB58.rev'` | **The key's kill switch**, saved inside the keyring under `openpgp-revocs.d`. Copy it somewhere that is not this laptop — see [`key-custody.md`](key-custody.md). |
+| `gpg: revocation certificate stored as '…/E8990DA9908758B5898CA80EC73A87C7B922757C.rev'` | **The key's kill switch**, saved inside the keyring under `openpgp-revocs.d`. Copy it somewhere that is not this laptop — see [`key-custody.md`](key-custody.md). |
 | `public and secret key created and signed.` | Success: both halves exist and the key works. |
 | The final `pub` / `uid` / `sub` block | A summary of the new key. It shows no `[ultimate]` here because trust brackets appear in listings, not in the generation summary. |
 
@@ -324,11 +350,13 @@ sub   rsa4096 2026-12-01 [E] [expires: 2028-11-30]
 (the **revocation certificate**), and `public and secret key created and signed.` (the proof it
 worked). The **key ID** is not printed here; step 5 shows it.
 
-**Running this step twice creates a second key.** A name and email are not an identity: this
-command generated a brand-new key with a different fingerprint, not a replacement for the first
-one. As of 2026-12-01 the keyring holds both. That is why every later command passes a
-**fingerprint** rather than `--recipient jaffy` — with two keys matching that name, such a
-recipient is ambiguous.
+**Running this step twice creates a second key.** A name and email are not an identity: the
+command generates a brand-new key with a different fingerprint, not a replacement for the first
+one. That is why every later command passes a **fingerprint** rather than `--recipient jaffy` —
+with two keys sharing a name, such a recipient is ambiguous. The keyring held two keys until
+2026-12-01; today it holds **one**, created 2026-12-04. The transcript further down is the
+2026-12-01 RSA run, so its listing shows `rsa4096`; the current key was generated with option
+`9` (ECC, Curve 25519) and shows `ed25519` / `cv25519` instead. Every prompt and menu is the same.
 
 **That passphrase is now the only thing that unlocks your private key.** If you lose it,
 the key cannot be used again — see step 8.6.
@@ -341,25 +369,19 @@ the key cannot be used again — see step 8.6.
 gpg --list-secret-keys --keyid-format=long
 ```
 
-**You should see** (a real run: two keys, because step 4 ran twice). The four `gpg:` lines come
+**You should see** (a real run, one key). The `gpg:` lines come
 from the trust database check, not from the listing itself:
 
 ```text
 gpg: checking the trustdb
 gpg: marginals needed: 3  completes needed: 1  trust model: pgp
-gpg: depth: 0  valid:   2  signed:   0  trust: 0-, 0q, 0n, 0m, 0f, 2u
-gpg: next trustdb check due at 2028-11-30
+gpg: next trustdb check due at 2028-12-03
 [keyboxd]
 ---------
-sec   rsa4096/6B3DE9F700C7CB58 2026-12-01 [SC] [expires: 2028-11-30]
-      983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
+sec   ed25519/C73A87C7B922757C 2026-12-04 [SC] [expires: 2028-12-03]
+      E8990DA9908758B5898CA80EC73A87C7B922757C
 uid                 [ultimate] jaffy <jeffernmalinaoqwe@gmail.com>
-ssb   rsa4096/9DF9A373C95D41CF 2026-12-01 [E] [expires: 2028-11-30]
-
-sec   rsa4096/EEEEACF562DBBDB9 2026-12-01 [SC] [expires: 2028-11-30]
-      D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9
-uid                 [ultimate] jaffy <jeffernmalinaoqwe@gmail.com>
-ssb   rsa4096/5E811EAEA664A6FC 2026-12-01 [E] [expires: 2028-11-30]
+ssb   cv25519/81439C6B25DA07BD 2026-12-04 [E] [expires: 2028-12-03]
 ```
 
 **The four `gpg:` lines** appear when GPG refreshes `trustdb.gpg`, its local trust database. They
@@ -369,39 +391,39 @@ are maintenance messages, not errors:
 | --- | --- |
 | `gpg: checking the trustdb` | GPG is updating `trustdb.gpg` in the keyring folder. |
 | `gpg: marginals needed: 3  completes needed: 1  trust model: pgp` | The web-of-trust thresholds for deciding how much to trust **other people's** keys. Your own keys are not judged this way. |
-| `gpg: depth: 0  valid: 2  signed: 0  trust: … 2u` | `depth: 0` = your own keys; `valid: 2` = two keys are valid; `2u` = both are `ultimate`. It counts keys, not subkeys. |
-| `gpg: next trustdb check due at 2028-11-30` | The next automatic check: the keys' expiry date. |
+| `gpg: depth: 0  valid: 1  signed: 0  trust: … 1u` | `depth: 0` = your own keys; `valid: 1` = one key is valid; `1u` = it is `ultimate`. It counts keys, not subkeys. |
+| `gpg: next trustdb check due at 2028-12-03` | The next automatic check: the key's expiry date. |
 
 **Reading a `sec` line.** `sec` = **secret** key, the private half; `pub` = public half.
-`rsa4096/`**`6B3DE9F700C7CB58`** — the 16 characters after the slash are the **KEY ID**, and they
+`ed25519/`**`C73A87C7B922757C`** — the 16 characters after the slash are the **KEY ID**, and they
 are exactly the **last 16 characters of the fingerprint** printed underneath.
 
-| | Key 1 | Key 2 |
-| --- | --- | --- |
-| Fingerprint (primary) | `983027810D0E0EF916EFFA5A6B3DE9F700C7CB58` | `D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9` |
-| Key ID | `6B3DE9F700C7CB58` | `EEEEACF562DBBDB9` |
-| Subkey ID | `9DF9A373C95D41CF` | `5E811EAEA664A6FC` |
-| Subkey fingerprint | `5451F7E0577FEFCA2360A1039DF9A373C95D41CF` | `664CD85DFA6D3D676B18E3685E811EAEA664A6FC` |
+| Property | Value |
+| --- | --- |
+| Fingerprint (primary) | `E8990DA9908758B5898CA80EC73A87C7B922757C` |
+| Key ID | `C73A87C7B922757C` |
+| Subkey ID | `81439C6B25DA07BD` |
+| Subkey fingerprint | `57AD4933D3504DC8FEFDD28281439C6B25DA07BD` |
 
 `ssb` is the **subkey** that does the encrypting. Its fingerprint appears only with
 `gpg --list-secret-keys --with-subkey-fingerprint`, and you never type it: **use the primary
 fingerprint** everywhere, and GPG finds the subkey from it.
 
-**The same two keys as steps 3 and 4.** These are the same 40 characters step 4 printed under
-`pub` and step 3 printed under `sec`. Step 3 shows the whole listing, step 4 shows a key being
-born, and this step shows the short key ID each key answers to.
+**The same key as steps 3 and 4.** These are the same 40 characters step 3 printed under `sec`,
+and the same key the generation in step 4 produced. Step 3 shows the whole listing, step 4 shows
+a key being born, and this step shows the short key ID that key answers to.
 
 To print one fingerprint on its own:
 
 ```bash
-gpg --fingerprint 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
+gpg --fingerprint E8990DA9908758B5898CA80EC73A87C7B922757C
 ```
 
 ```text
-pub   rsa4096 2026-12-01 [SC] [expires: 2028-11-30]
-      9830 2781 0D0E 0EF9 16EF  FA5A 6B3D E9F7 00C7 CB58
+pub   ed25519 2026-12-04 [SC] [expires: 2028-12-03]
+      E899 0DA9 9087 58B5 898C  A80E C73A 87C7 B922 757C
 uid           [ultimate] jaffy <jeffernmalinaoqwe@gmail.com>
-sub   rsa4096 2026-12-01 [E] [expires: 2028-11-30]
+sub   cv25519 2026-12-04 [E] [expires: 2028-12-03]
 ```
 
 - Same 40 characters, now in groups of four for reading. **Spaces are only for reading** —
@@ -447,17 +469,17 @@ Three consequences worth remembering:
   `gpg --decrypt` may not ask again. That is a cache, not storage: it disappears when the agent
   restarts, and it is never written to the keyring.
 
-**With two keys in the keyring, pick one for the backup.** The GitHub secret must hold **one**
-public key, and `BACKUP_GPG_RECIPIENT` must be **that same key's** fingerprint
-(`983027810D0E0EF916EFFA5A6B3DE9F700C7CB58` or `D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9`).
-If the two do not match, GitHub encrypts to a key you are not expecting.
+**The keyring holds one key, so there is nothing to choose between.** Both GitHub secrets must
+describe **that** key: `BACKUP_GPG_PUBLIC_KEY` gets its exported public key, and
+`BACKUP_GPG_RECIPIENT` gets the fingerprint `E8990DA9908758B5898CA80EC73A87C7B922757C`. If the
+two describe different keys, GitHub encrypts to a key you are not expecting.
 
 ---
 
 ## Step 6 — Show and save your PUBLIC key
 
 ```bash
-gpg --armor --export 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
+gpg --armor --export E8990DA9908758B5898CA80EC73A87C7B922757C
 ```
 
 **You should see a block like this** (a few dozen lines):
@@ -511,7 +533,7 @@ key per secret.
 
 ```bash
 mkdir -p ~/inventory-ai-backups/gpg-keys
-gpg --armor --export 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 > ~/inventory-ai-backups/gpg-keys/public.asc
+gpg --armor --export E8990DA9908758B5898CA80EC73A87C7B922757C > ~/inventory-ai-backups/gpg-keys/public.asc
 ```
 
 **Check the file.** `mkdir -p` prints nothing when it succeeds, so silence from it proves nothing
@@ -559,7 +581,7 @@ Fix it by exporting again with **your own** fingerprint. The same redirect overw
 file, so there is nothing to delete first:
 
 ```bash
-gpg --armor --export 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 > ~/inventory-ai-backups/gpg-keys/public.asc
+gpg --armor --export E8990DA9908758B5898CA80EC73A87C7B922757C > ~/inventory-ai-backups/gpg-keys/public.asc
 ls -l ~/inventory-ai-backups/gpg-keys/public.asc
 ```
 
@@ -590,7 +612,7 @@ clipboard, not that the file has content. Paste it somewhere to check, then go t
 This is the one that must never leave your machine.
 
 ```bash
-gpg --armor --export-secret-keys 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 > ~/inventory-ai-backups/gpg-keys/private.asc
+gpg --armor --export-secret-keys E8990DA9908758B5898CA80EC73A87C7B922757C > ~/inventory-ai-backups/gpg-keys/private.asc
 ```
 
 - GPG asks for your **passphrase** here (or opens the pinentry window). Type it.
@@ -669,7 +691,7 @@ Fix it by exporting again with **your own** fingerprint — the same redirect ov
 file, so there is nothing to delete first:
 
 ```bash
-gpg --armor --export-secret-keys 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 > ~/inventory-ai-backups/gpg-keys/private.asc
+gpg --armor --export-secret-keys E8990DA9908758B5898CA80EC73A87C7B922757C > ~/inventory-ai-backups/gpg-keys/private.asc
 ls -l ~/inventory-ai-backups/gpg-keys/private.asc
 ```
 
@@ -687,15 +709,15 @@ attachment is worse than a missing one, because it is never looked at again.
 **Test that both files match** (public and private belong together):
 
 ```bash
-gpg --with-colons --list-keys 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 | awk -F: '/^fpr:/ {print $10; exit}'
-gpg --with-colons --list-secret-keys 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 | awk -F: '/^fpr:/ {print $10; exit}'
+gpg --with-colons --list-keys E8990DA9908758B5898CA80EC73A87C7B922757C | awk -F: '/^fpr:/ {print $10; exit}'
+gpg --with-colons --list-secret-keys E8990DA9908758B5898CA80EC73A87C7B922757C | awk -F: '/^fpr:/ {print $10; exit}'
 ```
 
 **You should see** the same 40 characters, once from each command:
 
 ```text
-983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
-983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
+E8990DA9908758B5898CA80EC73A87C7B922757C
+E8990DA9908758B5898CA80EC73A87C7B922757C
 ```
 
 That is the whole test: two identical lines. Different output means the two halves are not a
@@ -754,7 +776,7 @@ there is **no command that prints your passphrase back to you**. Not `--list-key
 ### 8.2 Test it
 
 ```bash
-echo test | gpg --clearsign --local-user 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 > /dev/null
+echo test | gpg --clearsign --local-user E8990DA9908758B5898CA80EC73A87C7B922757C > /dev/null
 ```
 
 **What each part does:**
@@ -807,7 +829,7 @@ passphrase for real.
 ### 8.3 Change it
 
 ```bash
-gpg --edit-key 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
+gpg --edit-key E8990DA9908758B5898CA80EC73A87C7B922757C
 ```
 
 At the `gpg>` prompt:
@@ -917,7 +939,7 @@ more than any other step.
 ```bash
 cd ~/inventory-ai-backups/gpg-keys
 echo "hello" > test.txt
-gpg --armor --encrypt --recipient 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58 test.txt
+gpg --armor --encrypt --recipient E8990DA9908758B5898CA80EC73A87C7B922757C test.txt
 ```
 
 **If you see this instead**, nothing was encrypted:
@@ -1057,17 +1079,17 @@ plan — and a key with an unknown passphrase is not a key at all.
 **Check when your key expires:**
 
 ```bash
-gpg --list-keys 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
+gpg --list-keys E8990DA9908758B5898CA80EC73A87C7B922757C
 ```
 
 ```text
-pub   rsa4096 2026-12-01 [SC] [expires: 2028-11-30]
-      983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
+pub   ed25519 2026-12-04 [SC] [expires: 2028-12-03]
+      E8990DA9908758B5898CA80EC73A87C7B922757C
 uid           [ultimate] jaffy <jeffernmalinaoqwe@gmail.com>
-sub   rsa4096 2026-12-01 [E] [expires: 2028-11-30]
+sub   cv25519 2026-12-04 [E] [expires: 2028-12-03]
 ```
 
-- `[expires: 2028-11-30]` is read from the key itself, so this line also tells you whether an
+- `[expires: 2028-12-03]` is read from the key itself, so this line also tells you whether an
 extension worked.
 - Both the `pub` and the `sub` line carry that date; extending the primary alone leaves the
   encryption subkey with the old one.
@@ -1075,7 +1097,7 @@ extension worked.
 **Extend it** (do this before the expiry date, not after):
 
 ```bash
-gpg --edit-key 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
+gpg --edit-key E8990DA9908758B5898CA80EC73A87C7B922757C
 ```
 
 At the `gpg>` prompt: `expire` → `2y` → `save`. After extending, re-export the public key
@@ -1085,7 +1107,7 @@ changes, and the old one in the secret carries the old expiry.
 **Revoke it** — only when the private key is lost, stolen or compromised:
 
 ```bash
-gpg --output revoke.asc --gen-revoke 983027810D0E0EF916EFFA5A6B3DE9F700C7CB58
+gpg --output revoke.asc --gen-revoke E8990DA9908758B5898CA80EC73A87C7B922757C
 gpg --import revoke.asc
 ```
 
@@ -1096,13 +1118,13 @@ ls ~/.gnupg/openpgp-revocs.d/
 ```
 
 ```text
-983027810D0E0EF916EFFA5A6B3DE9F700C7CB58.rev
-D5A1F71EFD97A3C7D444AB79EEEEACF562DBBDB9.rev
+E8990DA9908758B5898CA80EC73A87C7B922757C.rev
 ```
 
-One `.rev` per key you created, named by fingerprint — both of yours are there. The file is
-already inside the keyring folder, which is the same laptop a thief would take, so copy it
-somewhere else as well.
+One `.rev` per key ever created here, named by fingerprint — the current key's is the one above,
+and five older certificates for deleted keys sit beside it. The file lives inside the keyring
+folder, which is the same laptop a thief would take, so keep a copy somewhere else as well — see
+[`key-custody.md`](key-custody.md).
 
 Store that `.rev` file **separately from the private key**, so a stolen key can be revoked
 without also handing over the key itself. Importing it is irreversible: a revoked key

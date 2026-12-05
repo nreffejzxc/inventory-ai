@@ -60,7 +60,7 @@ Legend:
 
 | Thing | Status | Where it lives |
 | --- | --- | --- |
-| Cloud daily backup | **Blocked until a GPG key exists** — with no private key in existence a new archive could not be decrypted, and the two secrets still name the removed key. After guide steps 4–5, replace `BACKUP_GPG_PUBLIC_KEY` and `BACKUP_GPG_RECIPIENT`, then run the workflow once | `.github/workflows/backup-daily.yml` |
+| Cloud daily backup | **Runs and is restore-proven since 2026-12-05.** Both secrets name `E8990DA9908758B5898CA80EC73A87C7B922757C`; the 2026-12-05T11:16Z archive was decrypted on this laptop and its 37 manifest hashes matched. Archives made before that — including 2026-12-04T09:34Z, which imported `B78D898889ACE007` — stay unreadable | `.github/workflows/backup-daily.yml` |
 | Database exporter | **Operational** | `server/scripts/backup-db.mjs`, `server/scripts/backup/lib.mjs` |
 | GPG encryption wrapper | **Operational** | `server/scripts/backup-db-encrypted.mjs` |
 | SHA-256 sidecar | **Operational** | written by `backup-db-encrypted.mjs` |
@@ -110,22 +110,35 @@ listed in [`security-and-limitations.md`](security-and-limitations.md) §7.
 
 ## The important facts, in one place
 
-**Key state, measured 2026-12-01 — there is no key.** `gpg --list-keys` and
-`gpg --list-secret-keys` print nothing, `private-keys-v1.d` is empty, and the
-escrow folder holds no `.asc`, `.rev`, `.key` or `.dpapi` file. The pair that
-encrypted every archive before that date, and those archives, were removed on
-2026-12-01. The rows below therefore describe **the key you create**, not one you
-already have; step 4 of [`gpg-key-management-guide.md`](gpg-key-management-guide.md)
-makes it. The old fingerprint `24BBDA0C…BAC14E26` is history: its private key no
-longer exists, so nothing encrypted to it can be read, ever.
+**Key state, measured 2026-12-05 — one key exists.** It was created on 2026-12-04,
+after both earlier keys were deleted:
+
+```text
+pub   ed25519/C73A87C7B922757C 2026-12-04 [SC] [expires: 2028-12-03]
+      E8990DA9908758B5898CA80EC73A87C7B922757C
+uid                 [ultimate] jaffy <jeffernmalinaoqwe@gmail.com>
+sub   cv25519/81439C6B25DA07BD 2026-12-04 [E] [expires: 2028-12-03]
+```
+
+An armoured private-key export (886 bytes) and a revocation certificate (288
+bytes) were created in `~/inventory-ai-backups/gpg-keys` on 2026-12-05, and the
+export was proved importable in a throwaway keyring. The two deleted keys
+(`4262CC9D…89ACE007`, `48EFE85D…DD357118`) have no private key left, so the
+archives encrypted to them can never be read again.
 
 | Fact | Value |
 | --- | --- |
-| GPG key | **none** until you run step 4 of the guide |
-| GPG fingerprint | **none yet** — `gpg --fingerprint <KEY-ID>` after step 4; it becomes `BACKUP_GPG_RECIPIENT` |
-| Long key ID | printed by `gpg --list-secret-keys --keyid-format=long` (step 5) |
-| Key identity | the name and email you type in step 4 |
-| Key algorithm / size | RSA 4096 with a two-year expiry — a choice made in step 4, not a recorded fact |
+| GPG key | one key, created 2026-12-04 |
+| GPG fingerprint | `E8990DA9908758B5898CA80EC73A87C7B922757C` |
+| Long key ID | `C73A87C7B922757C` |
+| Key identity | `jaffy <jeffernmalinaoqwe@gmail.com>` |
+| Key algorithm / size | ed25519 (certify/sign) + cv25519 (encrypt) |
+| Expiry | **2028-12-03** |
+| Keyring | `C:\Users\jeffe\.gnupg` → `Desktop\Inventory-AI-Backup-Keys\gnupg` |
+| Private-key export | `~/inventory-ai-backups/gpg-keys/inventory-ai-private-E8990DA9.asc`, 886 bytes, passphrase-protected |
+| Revocation certificate | `~/inventory-ai-backups/gpg-keys/E8990DA9-revoke.asc`, 288 bytes |
+| Off-machine custody | **not yet** — no copy of the export or the passphrase is off this laptop |
+| GitHub secrets | updated 2026-12-05T11:01Z — both name the current key |
 | Archive name | `<database>-<YYYYMMDD>T<HHMMSS>Z.tar.gz.gpg` |
 | Sidecar name | `<archive>.sha256` |
 | Archive contents | one gzipped Extended-JSON file per collection + `manifest.json` |
