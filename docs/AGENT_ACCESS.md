@@ -122,3 +122,56 @@ can record that one exists but must not sign in, fetch a message or print the ad
 
 Related: `FIREBASE_CREDENTIAL_RUNBOOK.md` (the one credential with its own runbook),
 `MONITORING.md` (health endpoints and alerting), `../CLAUDE.md` §6.9 (the delegation itself).
+
+## 6. Google account structure — binding (established 2026-11-28)
+
+The owner fixed one Google identity for Inventory AI sign-in. The agent does not ask which account to
+use; it follows this table. The rule itself is `../CLAUDE.md` §6.11.
+
+### 6.1 The identities
+
+| Identity | Address | What it is for |
+| --- | --- | --- |
+| **Primary (sign-in)** | `jeffernmalinaoqwe@gmail.com` | Every Google sign-in, every **Continue with Google**, every account-picker choice, and the default owner of the Google Cloud projects behind the services below |
+| Inventory AI Owner | `cucumberfreebuff17286@gmail.com` | Google-side ownership and recovery identity |
+| Inventory AI Backup 1 | `watermelonfreebuff98171@gmail.com` | Owner/recovery identity, second |
+| Inventory AI Backup 2 | `potatofreebuff23976@gmail.com` | Owner/recovery identity, third |
+
+### 6.2 Which account is used for what
+
+| Service / integration | Google account | State |
+| --- | --- | --- |
+| Google Drive offsite archives — rclone OAuth client (`RCLONE_DRIVE_CLIENT_ID` / `_SECRET` / `RCLONE_DRIVE_TOKEN_DEDICATED`) | **Primary** | configured; the owning Google account has **not** been audited yet |
+| Firebase project `inventoryai-d0d20` (sign-in, identities) | **Primary** | configured |
+| Gmail monitoring mailboxes (`GMAIL_MONITOR_*`) | **Primary** | **not configured** — see §4 |
+| healthchecks.io dead-man switch (recipient email) | **Primary** | configured, notifications delivered 2026-11-28 |
+| Google Cloud projects behind the Drive client and Firebase | **Primary** as owner; the three project identities as additional owners for recovery | to be recorded as each project is created |
+| Cloudflare (if a Google login is used for it) | **Primary** | not configured |
+| GitHub · Render · MongoDB Atlas · OpenRouter · Brevo · Expo · UptimeRobot | not Google — their own accounts, listed in §2 | see §2 |
+
+### 6.3 Rules
+
+1. **Sign in as the primary, always.** A picker that offers another account gets the primary selected.
+   Never complete an Inventory AI sign-in with a different Google account "because it was already
+   signed in".
+2. **The three project identities own and recover; they do not log in.** Add one as an owner, a shared
+   recipient or a recovery contact where a distinct identity is genuinely useful, and name it in the
+   report.
+3. **No secret is ever handled.** Passwords, app passwords, TOTP secrets and MFA backup codes for any of
+   these accounts are entered by the owner and never printed, stored, committed or passed to the agent
+   (§1 of this file, `../CLAUDE.md` §6.9). This table records addresses only.
+4. **Backup key material is never linked to a Google account.** The backup private key and passphrase
+   stay on the owner's machine (`Desktop\Inventory-AI-Backup-Keys`); no Drive share, mailbox or Cloud
+   project may hold them, and no project identity may be given access to them.
+5. **A service found under an unnamed account is reported, not migrated.** Record the service, the
+   account it appears under, and wait for the owner's instruction before moving ownership.
+6. **One known discrepancy to resolve, not to paper over:** the Expo/EAS CLI session authenticates as
+   `jeffernqwe` (§2), which is not the primary address. The owner decides whether that identity is
+   renamed, invited or replaced; the agent does not create a second Expo account.
+
+### 6.4 What has actually been verified
+
+The primary address was observed signed in to the browser on this machine on **2026-11-28**
+(`myaccount.google.com`, account picker reading `Jeffern Malinao (jeffernmalinaoqwe@gmail.com)`).
+The three project identities are recorded as the owner declared them; the agent has not signed in to
+them, has not verified that they exist, and holds no credential for any of them.

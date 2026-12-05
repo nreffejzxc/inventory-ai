@@ -334,6 +334,33 @@ location the owner keeps such notes: what changed, which account or service was 
 it was verified. The note never contains a password, API key, TOTP secret or MFA backup code; record
 only that codes were generated and where the owner stored them.
 
+## 6.11 Google accounts — binding
+
+Inventory AI has one Google identity for sign-in. Do not ask the owner which account to use, and do not
+choose a different one because it happens to be signed in.
+
+| Identity | Address | Role |
+| --- | --- | --- |
+| **Primary (sign-in)** | `jeffernmalinaoqwe@gmail.com` | Every Google sign-in, every **Continue with Google**, every Google Account Picker choice, and the default owner of the Google Cloud projects the services run on |
+| Inventory AI Owner | `cucumberfreebuff17286@gmail.com` | Google-side ownership and recovery identity |
+| Inventory AI Backup 1 | `watermelonfreebuff98171@gmail.com` | Owner/recovery identity, second |
+| Inventory AI Backup 2 | `potatofreebuff23976@gmail.com` | Owner/recovery identity, third |
+
+1. **The primary is the only sign-in account.** If a picker offers several accounts, choose
+   `jeffernmalinaoqwe@gmail.com`. If another account is active, switch to the primary before doing
+   Inventory AI work; never finish a sign-in with a different account for convenience.
+2. **The three project identities are for ownership, sharing and recovery** (Cloud project owners,
+   Drive sharing, service owners) — not for routine sign-ins. Use one only where a distinct owner is
+   genuinely required, and say which one was used in the report.
+3. **Never create, type, print, store or transmit a password, app password, TOTP secret or MFA backup
+   code for any of these accounts** (§6.9). Addresses are recorded here; secrets stay with the owner.
+   When a step needs a sign-in or an MFA approval, the owner performs that one step and the agent
+   continues after it.
+4. **If a service is found owned by an account that this structure does not name**, report the service
+   and the account it appears under. Do not silently migrate, re-share, transfer ownership or delete.
+5. **The per-service mapping is `docs/AGENT_ACCESS.md` §6.** Update that table when an account changes;
+   do not record account addresses anywhere else.
+
 ---
 
 # 7. Delivery Workflow — Only After Authorization
