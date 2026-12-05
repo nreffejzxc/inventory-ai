@@ -237,7 +237,19 @@ export function createHealthHandlers({
         // half failed without parsing a reason out of the status code.
         // `!== false` keeps an injected stub that does not build the whole view from turning
         // a healthy answer into an outage.
-        const ok = freshness.fresh && freshness.alertingHealthy !== false;
+        //
+        // A FAILED RUN IS AN INCIDENT EVEN WHEN THE ARCHIVE IS STILL FRESH. `fresh` answers
+        // "is there a restorable copy inside the threshold"; it cannot say whether the run
+        // that just finished worked, so a failure was masked by any older good archive.
+        // The newest run's outcome is therefore a third, independent condition: FAILED or
+        // INTERRUPTED answers 503 at once, while `fresh`, `state` and the archive fields keep
+        // their meaning and `lastRunFailed`/`lastOutcome` name the run that failed.
+        // `!== true` keeps an injected stub that does not build the whole view from turning
+        // a healthy answer into an outage.
+        const ok =
+          freshness.fresh &&
+          freshness.alertingHealthy !== false &&
+          freshness.lastRunFailed !== true;
         return res.status(ok ? 200 : 503).json({
           ...freshness,
           timestamp: timestamp(),
@@ -258,6 +270,9 @@ export function createHealthHandlers({
           // unreadable, so the field is present and empty rather than absent.
           lastAlertError: null,
           alertingHealthy: false,
+          // Nothing can be said about the newest run when the history itself could not be
+          // read; `state: unreadable` already answers 503 on its own.
+          lastRunFailed: false,
           // Same shape as a successful answer, so a monitor never has to parse a reason:
           // an unreadable history cannot attest anything.
           scheduledAttested: false,

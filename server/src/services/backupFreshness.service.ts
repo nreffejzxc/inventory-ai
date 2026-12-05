@@ -38,6 +38,13 @@ export type BackupFreshnessView = {
   sha256: string | null;
   lastOutcome: string | null;
   lastOutcomeAt: string | null;
+  /**
+   * The newest run of any kind failed. `fresh` keeps its own meaning — the newest
+   * RESTORABLE archive — so the failure travels beside it: a run that failed while an
+   * older good archive is still inside the threshold is an incident, not a healthy
+   * verdict, and the route answers 503 on this field alone.
+   */
+  lastRunFailed: boolean;
   detail: string | null;
   /**
    * Why the newest failure alert never reached the operator, if it did not: the run row
@@ -93,6 +100,7 @@ export async function readBackupFreshness({
     sha256: null,
     lastOutcome: null,
     lastOutcomeAt: null,
+    lastRunFailed: false,
     detail: null,
     lastAlertError: null,
     alertingHealthy: true,
@@ -116,6 +124,11 @@ export async function readBackupFreshness({
 
   const latest = runs[0] ?? null;
   const verified = runs.find(isVerified) ?? null;
+  // THE NEWEST RUN DECIDES WHETHER THE PIPELINE WORKED, SEPARATELY FROM THE ARCHIVE.
+  // INTERRUPTED is a failure too: the row is still `RUNNING` past the window because the
+  // process that would have written the result is gone.
+  const lastRunFailed =
+    latest !== null && (latest.outcome === 'FAILED' || latest.outcome === 'INTERRUPTED');
   const outcome = {
     lastOutcome: latest ? latest.outcome : null,
     lastOutcomeAt: latest ? (latest.finishedAt ?? latest.startedAt) : null,
@@ -151,6 +164,7 @@ export async function readBackupFreshness({
       ...outcome,
       lastAlertError,
       alertingHealthy,
+      lastRunFailed,
       ...scheduled,
       state: 'missing',
       fresh: false,
@@ -180,6 +194,7 @@ export async function readBackupFreshness({
     ...outcome,
     lastAlertError,
     alertingHealthy,
+    lastRunFailed,
     ...scheduled,
   };
 }

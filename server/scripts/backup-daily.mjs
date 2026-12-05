@@ -189,6 +189,13 @@ let activeRunId = null;
 // failure text, never a credential.
 let activeDestinations = null;
 
+// The per-object removal audit, kept for the failure path for the same reason. A cleanup
+// that removed three archives and then met an object the provider refused is still a run
+// whose evidence has to be written: the process is about to exit, so what is not written
+// here is lost. Only the remote reports this; a local directory removal that throws fails
+// the run before this list is read.
+let activeDeletions = null;
+
 // Who this process is, as the runtime reports it. Read once: it cannot change mid-run, and
 // every row this execution writes must carry the same answer.
 const RUN_PROVENANCE = readProvenance();
@@ -417,6 +424,9 @@ async function main() {
   // Collected BEFORE the failure check, so a run that fails on one destination still
   // records what every other destination reported.
   activeDestinations = offsite.map(({ name, remote, status, detail }) => ({ name, remote, status, detail }));
+  // Collected here, before the failure check below, so a run that fails on a LATER step
+  // still records what its cleanup deleted and what it could not.
+  activeDeletions = offsite.flatMap((entry) => entry.deletions ?? []);
   if (failed.length > 0) {
     // Raised before the local copy and before any retention, so nothing is pruned on
     // the strength of a run that did not reach every destination.
@@ -458,6 +468,9 @@ async function main() {
     offsite: allVerified ? 'verified' : copy && copy.copied ? 'copied' : 'present',
     destinations: activeDestinations,
     pruned,
+    // Every removal attempt, deleted or refused, so the row answers "what did cleanup do"
+    // object by object instead of only naming the archives it meant to remove.
+    deletions: activeDeletions ?? undefined,
     detail: null,
   });
 
@@ -489,6 +502,7 @@ main().catch(async (error) => {
       // the failure happened before any destination was attempted, so the field is not
       // rewritten as an empty list.
       destinations: activeDestinations ?? undefined,
+      deletions: activeDeletions ?? undefined,
       detail: message,
     });
     // After the record is durable, and never able to change the exit status.

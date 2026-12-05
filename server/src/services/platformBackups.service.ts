@@ -340,7 +340,47 @@ export type BackupRun = {
   offsite?: string;
   sizeBytes?: number | null;
   pruned?: string[];
+  /**
+   * Every object the cleanup tried to remove, with its outcome. Written since the
+   * per-object audit existed; a run recorded before that has no list.
+   */
+  deletions?: BackupDeletion[];
 };
+
+export type BackupDeletion = { name: string; status: 'deleted' | 'failed'; detail: string | null };
+
+/**
+ * One object of one run's cleanup, as the console renders it.
+ *
+ * The run rows already carry `deletions[]`; flattening them here keeps the browser from
+ * having to walk every run to draw one table, and gives the shape a single testable place.
+ * Runs arrive newest first, so the order is preserved; the cap bounds a page, not the
+ * record — the row keeps every entry the schema accepts.
+ */
+export type BackupDeletionRow = {
+  runId: string | null;
+  startedAt: string;
+  name: string;
+  status: 'deleted' | 'failed';
+  detail: string | null;
+};
+
+export function deletionAuditRows(runs: BackupRun[], limit = 60): BackupDeletionRow[] {
+  const rows: BackupDeletionRow[] = [];
+  for (const run of runs) {
+    for (const entry of run.deletions ?? []) {
+      rows.push({
+        runId: run.runId ?? null,
+        startedAt: run.startedAt,
+        name: entry.name,
+        status: entry.status,
+        detail: entry.detail,
+      });
+      if (rows.length >= limit) return rows;
+    }
+  }
+  return rows;
+}
 
 /** Runs recorded by the scheduler wrapper's log, newest first. */
 export function parseRuns(logText: string, limit = 20): BackupRun[] {
@@ -425,6 +465,8 @@ export type BackupReport = {
   archives: BackupArchive[];
   runs: BackupRun[];
   history: BackupHistory;
+  /** Flattened per-object cleanup audit, newest run first. Empty for log-parsed runs. */
+  deletionAudit: BackupDeletionRow[];
   asOf: string;
 };
 
@@ -469,6 +511,7 @@ export async function getBackupReport(): Promise<BackupReport> {
       offsite: record.offsite,
       sizeBytes: record.sizeBytes,
       pruned: record.pruned,
+      deletions: record.deletions,
     }));
   } catch (error) {
     durableError = (error as Error).message;
@@ -522,6 +565,7 @@ export async function getBackupReport(): Promise<BackupReport> {
     archives,
     runs,
     history,
+    deletionAudit: deletionAuditRows(runs),
     asOf: new Date().toISOString(),
   };
 }
@@ -730,6 +774,7 @@ export async function deleteArchive(name: string): Promise<DeleteResult> {
 export default {
   PlatformBackupError,
   configPath,
+  deletionAuditRows,
   defaultConfig,
   deleteArchive,
   getBackupReport,

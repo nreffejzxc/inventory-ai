@@ -348,6 +348,13 @@ export async function verifyRemoteArchive(run, remote, name, expectedDigest, { t
  * Deleting the sidecar is best-effort and happens only after its archive was
  * deleted: an orphaned sidecar is harmless, an orphaned archive is not, so the
  * order is never reversed.
+ *
+ * A FAILED DELETION IS RECORDED, NOT THROWN. One object the provider refuses must not
+ * abort the rest of the cleanup, and must not discard the evidence of what was already
+ * removed: every attempt appears in `deletions[]` as `deleted` or `failed` with the
+ * provider's own message, `removed` names only what actually went, and a failure is
+ * logged at error level. Nothing is retried and nothing is reported as done that the
+ * provider did not confirm.
  */
 export async function pruneRemote(run, remote, { counts = {}, protect = [], log = () => {} } = {}) {
   const archives = await listRemoteArchives(run, remote);
@@ -367,17 +374,37 @@ export async function pruneRemote(run, remote, { counts = {}, protect = [], log 
       protect,
     },
   );
+  const deletions = [];
+  const removed = [];
   for (const name of plan.remove) {
-    await run(['deletefile', `${remote}/${name}`]);
-    await run(['deletefile', `${remote}/${name}.sha256`]).catch(() => {});
-    log(`prune    : removed ${name} (+ sidecar) from the remote`);
+    try {
+      await run(['deletefile', `${remote}/${name}`]);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      deletions.push({ name, status: 'failed', detail });
+      log(`prune    : could not remove ${name} from the remote — ${detail}`, 'error');
+      // Its sidecar stays with it: an orphaned sidecar is harmless, an orphaned archive is
+      // not, so the order is never reversed and the pair is retried together next run.
+      continue;
+    }
+    removed.push(name);
+    deletions.push({ name, status: 'deleted', detail: null });
+    try {
+      await run(['deletefile', `${remote}/${name}.sha256`]);
+      deletions.push({ name: `${name}.sha256`, status: 'deleted', detail: null });
+      log(`prune    : removed ${name} (+ sidecar) from the remote`);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      deletions.push({ name: `${name}.sha256`, status: 'failed', detail });
+      log(`prune    : removed ${name}; its sidecar could not be removed — ${detail}`, 'error');
+    }
   }
   log(
     `retain   : ${plan.keep.length} archive(s) kept on the remote (daily ${plan.buckets.daily.length}/${counts.daily ?? RETENTION_DEFAULTS.daily}, ` +
       `weekly ${plan.buckets.weekly.length}/${counts.weekly ?? RETENTION_DEFAULTS.weekly}, ` +
       `monthly ${plan.buckets.monthly.length}/${counts.monthly ?? RETENTION_DEFAULTS.monthly})`,
   );
-  return { removed: plan.remove, kept: plan.keep.length };
+  return { removed, kept: plan.keep.length, deletions };
 }
 
 /**
@@ -411,6 +438,7 @@ export async function syncOffsite({
     digest: verifiedDigest,
     size: uploaded.size,
     pruned: retention.removed,
+    deletions: retention.deletions,
     verified: true,
   };
 }
@@ -456,6 +484,7 @@ export async function syncDestinations({ remotes = [], sync, log = () => {} }) {
         archive: synced.name ?? null,
         digest: synced.digest ?? null,
         pruned: synced.pruned ?? [],
+        deletions: synced.deletions ?? [],
       });
       log(`verified : ${name} — ${synced.name} re-downloaded and matched its SHA-256`);
     } catch (error) {
@@ -465,7 +494,16 @@ export async function syncDestinations({ remotes = [], sync, log = () => {} }) {
           : error && error.message
             ? error.message
             : String(error);
-      results.push({ name, remote, status: 'failed', detail, archive: null, digest: null, pruned: [] });
+      results.push({
+        name,
+        remote,
+        status: 'failed',
+        detail,
+        archive: null,
+        digest: null,
+        pruned: [],
+        deletions: [],
+      });
       log(`failed   : ${name} — ${detail}`, 'error');
     }
   }

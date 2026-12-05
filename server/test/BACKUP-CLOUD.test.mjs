@@ -37,6 +37,8 @@ import {
   utcDayKey,
   verifyRemoteArchive,
 } from '../scripts/backup/cloudSync.mjs';
+import { planRetention } from '../scripts/backup/retention.mjs';
+import { deletionAuditRows } from '../src/services/platformBackups.service.ts';
 import { readBackupFreshness } from '../src/services/backupFreshness.service.ts';
 import { createHealthRouter } from '../src/routes/health.routes.ts';
 
@@ -347,6 +349,287 @@ describe('upload, read back, and retention on the remote', () => {
     await writeFile(path.join(remoteDir, 'notes.txt'), 'keep me');
     await pruneRemote(run, REMOTE, { counts: { daily: 14, weekly: 4, monthly: 3 } });
     assert.ok((await readdir(remoteDir)).includes('notes.txt'));
+  });
+});
+
+// THE SEVEN-DAY CEILING, AND WHY A COUNT POLICY CANNOT EXPRESS IT. 14/4/3 bounds how many
+// copies each period keeps; it does not bound how OLD the oldest one may be, so a quiet
+// month keeps a monthly archive for as long as that month is the newest of its bucket.
+// The window is a separate rule: off unless asked for, measured from the newest archive
+// when no clock is supplied, and it wins over a bucket.
+describe('seven-day age window', () => {
+  // Four six-hourly runs per UTC day for seven days: the 28 archives the audit asked about.
+  const days = ['20261124', '20261125', '20261126', '20261127', '20261128', '20261129', '20261130'];
+  const hours = ['000501', '060501', '120501', '180501'];
+  const twentyEight = days.flatMap((day) =>
+    hours.map((hour) => `inventoryai_prod_db-${day}T${hour}Z.tar.gz.gpg`),
+  );
+  // Generous counts, so the age rule is the only thing under test.
+  const roomy = { daily: 40, weekly: 12, monthly: 6 };
+
+  it('keeps all 28 archives of the last seven days', () => {
+    assert.equal(twentyEight.length, 28);
+    // `recent` names every one of the 28 as a recovery point in its own right, so the age
+    // rule is the only thing that could take one away.
+    const plan = planRetention(twentyEight, { ...roomy, recent: 28, maxAgeDays: 7 });
+    assert.deepEqual(plan.expired, []);
+    assert.deepEqual(plan.remove, []);
+    assert.equal(plan.keep.length, 28);
+  });
+
+  it('identifies the archive that falls outside the window', () => {
+    // 7 days 6 hours before the newest archive, so the 7-day window excludes it.
+    const older = 'inventoryai_prod_db-20261123T120501Z.tar.gz.gpg';
+    const plan = planRetention([older, ...twentyEight], { ...roomy, recent: 28, maxAgeDays: 7 });
+    assert.deepEqual(plan.expired, [older]);
+    assert.deepEqual(plan.remove, [older]);
+    assert.equal(plan.keep.length, 28);
+  });
+
+  it('is a ceiling over the buckets, not a fourth bucket', () => {
+    // The daily bucket still names it, and the window removes it anyway.
+    const first = 'inventoryai_prod_db-20261101T000501Z.tar.gz.gpg';
+    const plan = planRetention([first, ...twentyEight], { ...roomy, recent: 28, maxAgeDays: 7 });
+    assert.ok(plan.buckets.daily.includes(first), 'the count policy still names it');
+    assert.deepEqual(plan.expired, [first]);
+    assert.equal(plan.keep.includes(first), false);
+    assert.equal(plan.keep.length, 28);
+  });
+
+  it('never removes the newest archive, a protected name or an unreadable name', () => {
+    // A clock jump: the only archive is far older than the window, and it is still the newest.
+    const alone = 'inventoryai_prod_db-20260101T000501Z.tar.gz.gpg';
+    const keptNewest = planRetention([alone], { maxAgeDays: 7 });
+    assert.deepEqual(keptNewest.expired, []);
+    assert.deepEqual(keptNewest.keep, [alone]);
+
+    // The archive this run just created outranks the window.
+    const older = 'inventoryai_prod_db-20261101T000501Z.tar.gz.gpg';
+    const protectedPlan = planRetention([older, ...twentyEight], {
+      ...roomy,
+      recent: 28,
+      maxAgeDays: 7,
+      protect: [older],
+    });
+    assert.deepEqual(protectedPlan.expired, []);
+    assert.ok(protectedPlan.keep.includes(older));
+
+    // A name this module cannot parse is never evidence that it is safe to delete.
+    const unknownPlan = planRetention(['notes.txt', ...twentyEight], {
+      ...roomy,
+      recent: 28,
+      maxAgeDays: 7,
+    });
+    assert.deepEqual(unknownPlan.unknown, ['notes.txt']);
+    assert.deepEqual(unknownPlan.remove, []);
+  });
+
+  it('changes nothing when no window is asked for', () => {
+    // The documented count policy, unchanged: one name per UTC day for the seven days.
+    const counted = planRetention(twentyEight, { daily: 14, weekly: 4, monthly: 3 });
+    assert.deepEqual(counted.expired, []);
+    assert.equal(counted.keep.length, 7);
+    assert.equal(counted.remove.length, 21);
+  });
+
+  it('measures from an explicit now when one is supplied', () => {
+    const plan = planRetention(twentyEight, {
+      ...roomy,
+      maxAgeDays: 7,
+      now: '2026-12-03T18:05:01Z',
+    });
+    // Everything older than 2026-11-26T18:05:01Z goes: three days, the last only part-way.
+    assert.equal(plan.expired.length, 11);
+    // The daily bucket named the newest archive of each of the seven days; the window takes
+    // back the two of those that are already older than it, leaving five kept.
+    assert.equal(plan.keep.length, 5);
+    assert.equal(plan.remove.length, 23);
+    // The window is the ceiling: nothing it expired is kept by any bucket.
+    for (const name of plan.expired) assert.equal(plan.keep.includes(name), false);
+  });
+
+  it('refuses a window that is not a positive number of days', () => {
+    assert.throws(() => planRetention(twentyEight, { maxAgeDays: 0 }), /maxAgeDays/);
+    assert.throws(() => planRetention(twentyEight, { maxAgeDays: -7 }), /maxAgeDays/);
+    assert.throws(() => planRetention(twentyEight, { maxAgeDays: 'week' }), /maxAgeDays/);
+  });
+});
+
+// THE CONSOLE'S VIEW OF THE AUDIT. The run rows carry deletions[]; this is the shape the
+// Backups & restore page renders, so a failed removal is visible per object instead of only
+// as a count.
+describe('cleanup audit visibility', () => {
+  const runs = [
+    {
+      runId: 'run-newest',
+      startedAt: '2026-11-30T12:00:00.000Z',
+      deletions: [
+        { name: 'inventoryai_prod_db-20261123T000501Z.tar.gz.gpg', status: 'deleted', detail: null },
+        { name: 'inventoryai_prod_db-20261123T000501Z.tar.gz.gpg.sha256', status: 'failed', detail: 'AccessDenied: the token may not delete this object' },
+      ],
+    },
+    {
+      runId: 'run-older',
+      startedAt: '2026-11-30T06:00:00.000Z',
+      deletions: [{ name: 'inventoryai_prod_db-20261122T180501Z.tar.gz.gpg', status: 'deleted', detail: null }],
+    },
+    // A run recorded before the audit existed contributes no rows, and must not throw.
+    { runId: 'run-before-audit', startedAt: '2026-11-30T00:00:00.000Z' },
+  ];
+
+  it('lists every object with its status and detail, newest run first', () => {
+    const rows = deletionAuditRows(runs);
+    assert.deepEqual(
+      rows.map((row) => [row.runId, row.name, row.status]),
+      [
+        ['run-newest', 'inventoryai_prod_db-20261123T000501Z.tar.gz.gpg', 'deleted'],
+        ['run-newest', 'inventoryai_prod_db-20261123T000501Z.tar.gz.gpg.sha256', 'failed'],
+        ['run-older', 'inventoryai_prod_db-20261122T180501Z.tar.gz.gpg', 'deleted'],
+      ],
+    );
+    // The provider's own message travels with the failed object, not with the archive.
+    assert.equal(rows[1].detail, 'AccessDenied: the token may not delete this object');
+    assert.equal(rows[0].detail, null);
+    // Both statuses are represented, so the reader can tell success from refusal.
+    assert.deepEqual([...new Set(rows.map((row) => row.status))].sort(), ['deleted', 'failed']);
+  });
+
+  it('caps the table without changing what a run recorded', () => {
+    const long = [{ runId: 'run-many', startedAt: '2026-11-30T12:00:00.000Z', deletions: Array.from({ length: 80 }, (_, index) => ({ name: 'a-' + index + '.gpg', status: 'deleted', detail: null })) }];
+    assert.equal(deletionAuditRows(long, 60).length, 60);
+    assert.equal(long[0].deletions.length, 80);
+    assert.deepEqual(deletionAuditRows([], 60), []);
+  });
+});
+
+// PER-OBJECT DELETION AUDIT. Cleanup used to report only the names it MEANT to remove, and
+// a provider refusal either aborted the run before its record was written or vanished. Each
+// attempt is now recorded, and a failure is recorded rather than thrown. The retention policy
+// itself is unchanged: the same names are selected, only the reporting around them is finer.
+describe('deletion audit on the remote', () => {
+  // Real November days only: a name this module cannot parse is never selected for removal.
+  const namesFor = (count) =>
+    Array.from({ length: count }, (_, index) =>
+      `inventoryai_prod_db-202611${String(index + 1).padStart(2, '0')}T024501Z.tar.gz.gpg`,
+    );
+
+  async function seedRemote(remoteDir, names) {
+    await mkdir(remoteDir, { recursive: true });
+    for (const name of names) {
+      await writeFile(path.join(remoteDir, name), name);
+      await writeFile(path.join(remoteDir, `${name}.sha256`), `${'a'.repeat(64)}  ${name}\n`);
+    }
+  }
+
+  const archiveEntries = (result) =>
+    result.deletions.filter((entry) => !entry.name.endsWith('.sha256'));
+
+  it('records every object it deleted, archive and sidecar', async () => {
+    const { run, remoteDir } = await workspace();
+    await seedRemote(remoteDir, namesFor(20));
+
+    const result = await pruneRemote(run, REMOTE, { counts: { daily: 14, weekly: 4, monthly: 3 } });
+
+    assert.ok(result.removed.length > 0);
+    assert.deepEqual(
+      archiveEntries(result).map((entry) => entry.name),
+      result.removed,
+    );
+    for (const entry of result.deletions) assert.equal(entry.status, 'deleted');
+    // One archive entry plus one sidecar entry per removed archive.
+    assert.equal(result.deletions.length, result.removed.length * 2);
+    for (const name of result.removed) {
+      assert.equal(existsSync(path.join(remoteDir, name)), false);
+      assert.equal(existsSync(path.join(remoteDir, `${name}.sha256`)), false);
+    }
+  });
+
+  it('records a refused archive, leaves its sidecar with it, and keeps going', async () => {
+    const { run, remoteDir } = await workspace();
+    const names = namesFor(20);
+    await seedRemote(remoteDir, names);
+    const refused = planRetention(names, { daily: 14, weekly: 4, monthly: 3 }).remove[0];
+
+    const refusing = async (args) => {
+      if (args[0] === 'deletefile' && args[1] === `${REMOTE}/${refused}`) {
+        throw new Error('AccessDenied: the token may not delete this object');
+      }
+      return run(args);
+    };
+    const result = await pruneRemote(refusing, REMOTE, { counts: { daily: 14, weekly: 4, monthly: 3 } });
+
+    // The refusal is recorded against that object, with the provider's own message.
+    assert.deepEqual(
+      result.deletions.find((entry) => entry.name === refused),
+      { name: refused, status: 'failed', detail: 'AccessDenied: the token may not delete this object' },
+    );
+    // It is never reported as removed, and its sidecar is not left orphaned.
+    assert.equal(result.removed.includes(refused), false);
+    assert.ok(existsSync(path.join(remoteDir, refused)));
+    assert.ok(existsSync(path.join(remoteDir, `${refused}.sha256`)));
+    // THE REST OF THE CLEANUP STILL HAPPENED: one refusal does not abandon the plan.
+    assert.equal(
+      result.removed.length,
+      planRetention(names, { daily: 14, weekly: 4, monthly: 3 }).remove.length - 1,
+    );
+    assert.equal(result.deletions.filter((entry) => entry.status === 'failed').length, 1);
+  });
+
+  it('records a sidecar that could not be removed while keeping the archive deletion', async () => {
+    const { run, remoteDir } = await workspace();
+    const names = namesFor(20);
+    await seedRemote(remoteDir, names);
+    const target = planRetention(names, { daily: 14, weekly: 4, monthly: 3 }).remove[0];
+
+    const refusing = async (args) => {
+      if (args[0] === 'deletefile' && args[1] === `${REMOTE}/${target}.sha256`) {
+        throw new Error('AccessDenied: sidecar');
+      }
+      return run(args);
+    };
+    const result = await pruneRemote(refusing, REMOTE, { counts: { daily: 14, weekly: 4, monthly: 3 } });
+
+    // An orphaned sidecar is harmless, so the archive deletion stands and is still reported.
+    assert.ok(result.removed.includes(target));
+    assert.deepEqual(
+      result.deletions.find((entry) => entry.name === `${target}.sha256`),
+      { name: `${target}.sha256`, status: 'failed', detail: 'AccessDenied: sidecar' },
+    );
+    assert.equal(existsSync(path.join(remoteDir, target)), false);
+  });
+
+  it('carries the deletion audit into the offsite result', async () => {
+    const { run, remoteDir } = await workspace();
+    const older = namesFor(3);
+    await seedRemote(remoteDir, older);
+    const name = 'inventoryai_prod_db-20261201T024501Z.tar.gz.gpg';
+    const { archive } = await makeArchive(path.join(os.tmpdir(), `local-${Date.now()}-audit`), name);
+
+    const result = await syncOffsite({
+      run,
+      remote: REMOTE,
+      archive,
+      counts: { daily: 1, weekly: 1, monthly: 1 },
+    });
+
+    // 1/1/1 keeps only the archive this run uploaded, so all three older copies went.
+    assert.equal(result.pruned.length, older.length);
+    assert.equal(result.deletions.length, result.pruned.length * 2);
+    for (const entry of result.deletions) assert.equal(entry.status, 'deleted');
+  });
+
+  it('is written to the run record on the success path and the failure path', () => {
+    const runner = readFileSync(path.join(REPO_ROOT, 'server/scripts/backup-daily.mjs'), 'utf8');
+    const writes = runner.match(/deletions: activeDeletions \?\? undefined,/g) ?? [];
+    assert.equal(
+      writes.length,
+      2,
+      'the audit must be written when the run succeeds and when it fails',
+    );
+    assert.match(
+      runner,
+      /activeDeletions = offsite\.flatMap\(\(entry\) => entry\.deletions \?\? \[\]\);/,
+    );
   });
 });
 
@@ -946,6 +1229,39 @@ describe('freshness verdict', () => {
     assert.equal(stillBroken.alertingHealthy, false);
   });
 
+  it('marks a failed newest run, so a good older archive cannot mask it', async () => {
+    const now = new Date('2026-11-27T12:00:00.000Z');
+    const failed = verifiedRun({
+      runId: 'r-failed',
+      outcome: 'FAILED',
+      archive: null,
+      sha256: null,
+      offsite: 'unknown',
+      startedAt: '2026-11-27T11:45:00.000Z',
+      finishedAt: '2026-11-27T11:50:00.000Z',
+      // The alert DID go out: this test isolates the failure, not the alert channel.
+      alert: { kind: 'FAILED', sentAt: '2026-11-27T11:51:00.000Z', error: null },
+    });
+    const read = (runs) => readBackupFreshness({ now, listRuns: async () => runs });
+
+    const masked = await read([failed, verifiedRun()]);
+    assert.equal(masked.lastRunFailed, true);
+    // The archive verdict keeps its own meaning: the older good archive is still restorable.
+    assert.equal(masked.fresh, true);
+    assert.equal(masked.alertingHealthy, true);
+    assert.equal(masked.lastOutcome, 'FAILED');
+
+    // A run still MARKED running past the window is a failure too: its writer is gone.
+    const interrupted = await read([verifiedRun({ outcome: 'INTERRUPTED' }), verifiedRun()]);
+    assert.equal(interrupted.lastRunFailed, true);
+
+    const healthy = await read([verifiedRun()]);
+    assert.equal(healthy.lastRunFailed, false);
+
+    const empty = await read([]);
+    assert.equal(empty.lastRunFailed, false);
+  });
+
   it('turns stale past the threshold, and fails closed when unreadable or empty', async () => {
     const stale = await readBackupFreshness({
       now: new Date('2026-11-29T02:45:00.000Z'),
@@ -1145,6 +1461,7 @@ describe('GET /api/health/backup', () => {
             'lastAlertError',
             'lastOutcome',
             'lastOutcomeAt',
+            'lastRunFailed',
             'lastVerifiedAt',
             'maxAgeHours',
             'scheduledAttested',
@@ -1172,6 +1489,33 @@ describe('GET /api/health/backup', () => {
           body.lastAlertError,
           'The email service rejected the message (HTTP 401, unauthorized).',
         );
+      },
+    );
+  });
+
+  it('answers 503 for a failed newest run even though the archive is fresh', async () => {
+    // The finding this closes: a failed run used to be masked by any older good archive.
+    // Status alone is not the whole story — `fresh` and `alertingHealthy` stay true, and
+    // `lastRunFailed` names why the answer is an incident.
+    const now = new Date('2026-11-27T12:00:00.000Z');
+    const failedRun = verifiedRun({
+      runId: 'r-failed',
+      outcome: 'FAILED',
+      archive: null,
+      sha256: null,
+      offsite: 'unknown',
+      startedAt: '2026-11-27T11:45:00.000Z',
+      finishedAt: '2026-11-27T11:50:00.000Z',
+      alert: { kind: 'FAILED', sentAt: '2026-11-27T11:51:00.000Z', error: null },
+    });
+    await request(
+      () => readBackupFreshness({ now, listRuns: async () => [failedRun, verifiedRun()] }),
+      (res, body) => {
+        assert.equal(res.status, 503);
+        assert.equal(body.lastRunFailed, true);
+        assert.equal(body.fresh, true);
+        assert.equal(body.alertingHealthy, true);
+        assert.equal(body.lastOutcome, 'FAILED');
       },
     );
   });

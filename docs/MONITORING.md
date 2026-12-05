@@ -8,6 +8,70 @@ provider's own status page.
 **Who reads it.** Whoever is on call. Every command and field below is read-only. Nothing here
 prints a secret, a token, a prompt, an answer, a tenant id or a member's identity.
 
+### The backup freshness monitor
+
+`/api/health/backup` answers the one question the other probes cannot: **was a restorable, off-machine
+backup actually made?** `/ready` proves the API can reach MongoDB, `/integrity` proves the laptop audit
+ran, and neither can see last night's encrypted archive. Nothing else polls it, so a broken archive
+and a broken alert channel are both invisible without this monitor.
+
+Create it with exactly these settings:
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| Name | `Inventory AI backup freshness` | matches the two existing monitors |
+| Monitor type | **HTTP(s)** | the verdict is the status code, not a page |
+| URL | `https://ai-inventory-l1mi.onrender.com/api/health/backup` | public, token-free, `no-store` |
+| Monitoring interval | **5 minutes** | the free-plan minimum, and the same cadence as `/ready` |
+| Timeout | **30 seconds** | a free Render instance cold-starts in tens of seconds; 15 s would page on a cold start |
+| Alert when | **DOWN** | UptimeRobot treats 4xx/5xx and a missing keyword as DOWN |
+| Keyword | `"state":"fresh"` **must exist** | a proxy or cached page answering `200` is not a verdict |
+| Alert contacts | the verified email contact (add a second when one is available) | one inbox is currently the only destination |
+| Maintenance window | none | a scheduled pause would hide exactly the failure this exists for |
+
+**What a DOWN means.** `503` is returned for four different states, and the body separates them:
+`stale` or `missing` (no verified archive inside the threshold), `unreadable` (the run history could
+not be read), a failed newest run (`lastRunFailed: true`, with `lastOutcome` and `detail` naming it),
+and `alertingHealthy: false` (a fresh archive exists, but the newest failure's alert was never
+delivered, so the next failure would be silent too). Read the body before acting; the status code
+alone does not say which half broke.
+
+**A failed run answers 503 at once.** `fresh` describes the newest *restorable* archive, so a FAILED
+run used to be masked by any older archive still inside the threshold. `lastRunFailed` is a separate
+condition: the newest run ending `FAILED` or `INTERRUPTED` is an incident even when the archive half
+is healthy, and the body still reports `fresh: true` so the reader knows an older copy is usable.
+
+**Expect it to be DOWN until the alert configuration is complete.** A host with no `BACKUP_ALERT_KEY`
+or no `BACKUP_ALERT_EMAIL` answers `503`, by design: an alert nobody would receive is not a healthy
+verdict. Complete that configuration first, then create the monitor, so its first state is meaningful.
+
+**What it does not cover.** It reads the run record, never the archive itself, and a stored alert
+rejection from an older failure stays published until a later failure's alert is reported. It also
+cannot say whether cleanup did what it planned to, because that evidence lives on the run row rather
+than in the probe: `pruned[]` names the archives the run believes it removed, and `deletions[]` is the
+per-object answer.
+
+### Reading the cleanup audit
+
+Retention is destructive, so the console keeps the per-object evidence instead of only a count.
+`backup_runs.deletions[]` holds one entry per removal attempt — the archive and its `.sha256` sidecar
+separately — with `name`, `status` (`deleted` or `failed`) and the provider's own `detail` when it
+refused. A refused archive keeps its sidecar beside it so the pair is retried together on the next
+run, and a failed attempt is never reported as removed.
+
+The **Backups & restore** page shows this in two places:
+
+| Where | What it shows |
+| --- | --- |
+| **Recent runs** → `Cleanup` column | `3 deleted`, or `2 deleted · 1 failed`, for that run |
+| **Cleanup audit** table | the run's start time, the object name, `deleted`/`failed`, and the provider's message; newest run first, at most 60 objects per page |
+
+The table is built from the durable run records, so it is empty when the history has fallen back to the
+scheduler log (log-parsed runs carry no `deletions[]`); the panel says so instead of implying a
+successful cleanup. A row written before the audit existed simply contributes no rows. The console is
+read-only here: it never retries a deletion, and the next run re-plans retention from what is actually
+on the remote.
+
 ---
 
 ## 1. The health endpoints
@@ -17,7 +81,7 @@ prints a secret, a token, a prompt, an answer, a tenant id or a member's identit
 | `GET /api/health` | Which process is answering, in which posture, with what response counters | Always `200` while the process is up | Reported, not required |
 | `GET /api/health/live` | Is the process alive? | Always `200` | Never consulted |
 | `GET /api/health/ready` | Can MongoDB be reached right now? | `200` ready, `503` not ready | Checked |
-| Backup freshness | `GET /api/health/backup` | Was a verified off-machine backup made recently? | `200` fresh, `503` stale/missing/unreadable | Read (`backup_runs`) |
+| Backup freshness | `GET /api/health/backup` | Was a verified off-machine backup made recently, and did the last run work? | `200` fresh and healthy, `503` stale, missing, unreadable, newest run failed, or an alert undelivered | Read (`backup_runs`) |
 
 `GET /health` and `GET /ready` are backward-compatible aliases of the two `api` paths. They run
 the **same handlers** and return the same bodies and status codes; they are not a second
@@ -128,16 +192,20 @@ value. The response is `Cache-Control: no-store`.
 | `maxAgeHours` | The threshold that was applied to this verdict |
 | `archive`, `sha256` | The qualifying archive's file name and digest, `null` when none qualifies |
 | `lastOutcome`, `lastOutcomeAt` | The newest run of any kind, so a failing backup is visible even when an older archive is still fresh |
+| `lastRunFailed` | `true` when the newest run ended `FAILED` or `INTERRUPTED`. The route answers `503` on this alone, even while `fresh` is `true` and an older archive is restorable |
 | `detail` | One sentence naming why the verdict is not `fresh` |
 | `scheduledAttested` | Whether the newest run that **claims** `SCHEDULED` can be proved to be this repository's GitHub schedule (`backup-daily.yml` on `refs/heads/main`, `event: schedule`, numeric run id, 40-character SHA, Linux runner). Independent of `fresh`: a manual recovery run satisfies `fresh` but cannot attest the schedule |
 | `attestationReason` | Why the claim is not attested, or `null` when it is. Every row written before provenance was captured reads `no provenance was recorded …` |
 | `attestedAt`, `scheduledRunId` | When that claiming run finished, and its id — so the operator knows which execution was judged |
 
-**HTTP 200** means `state: "fresh"`: the newest qualifying run is inside the threshold. **HTTP 503**
-means the opposite, and the body separates the cases — `stale` (a verified archive exists but is
-older than the threshold), `missing` (no run has ever recorded a verified archive, including a
-history of runs that were `copied` locally, failed, or never written), and `unreadable` (the run
-history could not be read at all). Unlike the integrity probe, a `503` here is **not** excluded from
+**HTTP 200** means the newest qualifying run is inside the threshold **and the newest run did not
+fail**. **HTTP 503** means the opposite, and the body separates the cases — `stale` (a verified
+archive exists but is older than the threshold), `missing` (no run has ever recorded a verified
+archive, including a history of runs that were `copied` locally, failed, or never written),
+`unreadable` (the run history could not be read at all), `lastRunFailed: true` (the newest run ended
+`FAILED` or `INTERRUPTED`, even though an older archive is still restorable), and
+`alertingHealthy: false` (the newest failure's alert was never delivered, so the next failure would
+be silent). Unlike the integrity probe, a `503` here is **not** excluded from
 `serverErrors`: a deployment with no recoverable backup is an operational failure, not a state
 report.
 
@@ -247,7 +315,8 @@ These are the rules worth waking someone for. They are written for an outside up
 now watched by **UptimeRobot** with two five-minute monitors: readiness requires
 `/api/health/ready` to return `200`, and the health keyword monitor alerts when `"db":"connected"` is
 absent from `/api/health`. Both were **Up** after creation, and UptimeRobot accepted a test alert to
-the account's email contact. The repository also ships a GitHub-hosted probe:
+the account's email contact. The third, the backup freshness monitor, is specified at the top of
+this document and is **to create**. The repository also ships a GitHub-hosted probe:
 `.github/workflows/production-health-watch-v2.yml` runs the read-only
 `scripts/check-production-health.mjs`; GitHub still has not emitted a `schedule` event, so its manual
 dispatch and the GitHub issue path remain a fallback. The Windows task is disabled.
@@ -258,6 +327,7 @@ dispatch and the GitHub issue path remain a fallback. The Windows task is disabl
 | Server errors | `counters.serverErrors` increases by 2 or more within 5 minutes | Two consecutive 5xx answers are a failure, not a blip; the monitoring-only integrity `503` is excluded |
 | Posture | `environment` is not `production` on the production host | A deployment booted into the wrong posture and is probably using the wrong database |
 | Build | `commit` is not the commit that was merged | A stale build or a failed deploy is serving traffic |
+| Backup freshness | `/api/health/backup` returns `503` | No restorable off-machine archive, the newest run failed, or the alert channel that would report the next failure is broken |
 | AI failures | `failedTurns / turns > 0.10` over 15 minutes, with at least 5 turns | The assistant is failing more often than it answers |
 | AI latency | `p95Ms` more than twice the last 7-day p95, sustained for 15 minutes | A model or upstream has slowed down |
 | AI spend | `totals.cost.providerReportedUsd` for a UTC day exceeds the agreed daily allowance | Paid fallback or research is spending faster than expected |
@@ -478,12 +548,13 @@ ledger index and quantity-anchored recovery still keep inventory safe.
 
 ### Hosted scheduler: UptimeRobot
 
-UptimeRobot provides the five-minute automatic checks. The two monitors are:
+UptimeRobot provides the five-minute automatic checks. The three monitors are:
 
 | Check | Target | Rule | Interval | State at cutover |
 | --- | --- | --- | --- | --- |
 | Readiness | `https://ai-inventory-l1mi.onrender.com/api/health/ready` | HTTP `200` | 5 minutes | **Up** |
 | Health keyword | `https://ai-inventory-l1mi.onrender.com/api/health` | incident when `"db":"connected"` is absent | 5 minutes | **Up** |
+| Backup freshness | `https://ai-inventory-l1mi.onrender.com/api/health/backup` | HTTP `200` and `"state":"fresh"` present | 5 minutes | **to create** |
 
 The UptimeRobot email contact was verified during onboarding; the account inbox received both the
 built-in DOWN and UP test messages. The monitor IDs are `804639237` (readiness) and `804639270`

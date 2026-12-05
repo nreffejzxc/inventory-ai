@@ -101,6 +101,26 @@ const backupRunSchema = new Schema(
       default: [],
     },
     pruned: { type: [String], default: [] },
+    // PER-OBJECT REMOVAL AUDIT. `pruned[]` above stays the list of archives this run
+    // removed (the console and the freshness history already read it); this list adds the
+    // outcome of every individual removal attempt — the archive and its sidecar, deleted
+    // or refused — so a cleanup that failed on one object is visible instead of absent.
+    // It is also written on the failure path, which is the run that most needs it.
+    deletions: {
+      type: [
+        new Schema(
+          {
+            name: { type: String, required: true },
+            status: { type: String, enum: ['deleted', 'failed'], required: true },
+            // The provider's own message. Never a credential: the sync path redacts by
+            // never putting one in a message.
+            detail: { type: String, default: null },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
     archiveDir: { type: String, default: null },
     copyDir: { type: String, default: null },
     host: { type: String, default: null },

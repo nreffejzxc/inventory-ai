@@ -18,6 +18,14 @@
 // every bucket, e.g. a clock jump), anything the caller explicitly protects
 // (the archive this run just created), and any name this module cannot parse —
 // an unrecognised file is not evidence that it is safe to delete.
+//
+// AN OPTIONAL AGE WINDOW IS A CEILING, NOT A FOURTH BUCKET. Counts bound how many
+// copies each period keeps; they do not bound how OLD a copy may be, so a quiet month
+// keeps its monthly bucket indefinitely and a busy one keeps fourteen days. `maxAgeDays`
+// says "nothing older than this", and it wins over a bucket: an archive past the window
+// is removed even when the monthly rule named it. The three protections above still win
+// over the window. It is OFF unless the caller asks for it, so a caller that never
+// passes it keeps exactly the policy this module has always applied.
 
 /** Defaults match SECURITY_CHANGE_2026-11-27.md §7. */
 export const RETENTION_DEFAULTS = Object.freeze({ daily: 14, weekly: 4, monthly: 3 });
@@ -68,10 +76,35 @@ function positiveCount(value, label) {
   return value;
 }
 
+/** A window in days. Zero is refused rather than read as "off": omit the option instead. */
+function positiveAge(value) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new TypeError(`retention maxAgeDays must be a positive number of days, got ${value}`);
+  }
+  return parsed;
+}
+
+/**
+ * The instant an age window is measured from.
+ *
+ * `now` when the caller supplies one, otherwise the newest archive's own timestamp, so
+ * the planner stays a pure function of its names and a test needs no clock. Null when
+ * there is neither: an empty directory has nothing to age out.
+ */
+function referenceDate(now, newest) {
+  if (now === undefined) return newest ? newest.at : null;
+  const value = now instanceof Date ? now : new Date(now);
+  if (Number.isNaN(value.getTime())) {
+    throw new TypeError(`retention now must be a parsable date, got ${now}`);
+  }
+  return value;
+}
+
 /**
  * @param {string[]} names archive file names in ONE directory (sidecars are ignored)
- * @param {{daily?: number, weekly?: number, monthly?: number, recent?: number, protect?: string[]}} [options]
- * @returns {{keep: string[], remove: string[], buckets: {daily: string[], weekly: string[], monthly: string[]}, unknown: string[]}}
+ * @param {{daily?: number, weekly?: number, monthly?: number, recent?: number, protect?: string[], maxAgeDays?: number, now?: Date|string|number}} [options]
+ * @returns {{keep: string[], remove: string[], buckets: {daily: string[], weekly: string[], monthly: string[]}, unknown: string[], expired: string[]}}
  */
 export function planRetention(names, options = {}) {
   const counts = {
@@ -120,14 +153,35 @@ export function planRetention(names, options = {}) {
     throw new TypeError(`retention recent must be a non-negative integer, got ${options.recent}`);
   }
 
+  // The age window, resolved once: nothing is aged when the caller did not ask for it.
+  const maxAgeDays = options.maxAgeDays === undefined ? null : positiveAge(options.maxAgeDays);
+  const reference = maxAgeDays === null ? null : referenceDate(options.now, parsed[0] ?? null);
+
   const protectedNames = new Set(options.protect ?? []);
-  const keep = new Set([...Object.values(buckets).flat(), ...protectedNames]);
-  for (const entry of parsed.slice(0, recent)) keep.add(entry.name);
-  if (parsed.length > 0) keep.add(parsed[0].name);
+  // THE THREE PROTECTIONS, KEPT APART FROM THE BUCKETS. The age ceiling has to be able to
+  // take a name back out of a bucket, so what it may never remove is collected on its own.
+  const alwaysKept = new Set(protectedNames);
+  for (const entry of parsed.slice(0, recent)) alwaysKept.add(entry.name);
+  if (parsed.length > 0) alwaysKept.add(parsed[0].name);
+
+  const keep = new Set([...Object.values(buckets).flat(), ...alwaysKept]);
+
+  // Applied after the buckets, so a window removes an archive a bucket had named: the
+  // ceiling is the point, and a protected name is the only thing that may exceed it.
+  const cutoff = reference === null ? null : reference.getTime() - maxAgeDays * 86_400_000;
+  const expired =
+    cutoff === null
+      ? []
+      : parsed
+          .filter((entry) => entry.at.getTime() < cutoff && !alwaysKept.has(entry.name))
+          .map((entry) => entry.name);
+  for (const name of expired) keep.delete(name);
 
   const keepList = parsed.filter((entry) => keep.has(entry.name)).map((entry) => entry.name);
   const remove = parsed.filter((entry) => !keep.has(entry.name)).map((entry) => entry.name);
   // Caller-protected names that are not in this directory are kept by the caller,
-  // not reported here; the list above is only what exists on disk.
-  return { keep: keepList, remove, buckets, unknown };
+  // not reported here; the list above is only what exists on disk. `expired` names what
+  // the window itself removed, so a caller can report that reason without re-deriving it;
+  // it is empty whenever no window was requested.
+  return { keep: keepList, remove, buckets, unknown, expired };
 }
