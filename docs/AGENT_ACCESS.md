@@ -32,13 +32,16 @@ database.
 
 ## 2. The matrix
 
-Status recorded **2026-11-26**: 8 of 9 services answer, 1 is not configured.
+Status recorded **2026-12-06**. Every service with a credential answers; healthchecks.io is recorded
+through `gh secret list` and Gmail stays presence-only (§4). The Render env-name row was re-verified
+read-only on this date — 40 variable names, values never read.
 
 | Service | Used for | Credential lives in | Verification | Status |
 | --- | --- | --- | --- | --- |
 | GitHub | Repository, pull requests, Actions, releases | `gh` CLI session (OS keyring) | `gh auth status` | OK — `nreffejzxc` |
 | Render | Production API, deploy status, logs, environment | `render` CLI session (OS keyring); `RENDER_API_KEY` for the variable-name comparison | `render whoami` | OK |
-| Render env names | Name drift between `server/.env` and the production service | `RENDER_API_KEY` in `server/.env` (the CLI has no env-var command) | `GET /v1/services/{id}/env-vars`, names only | **Not configured** |
+| Render env names | Name drift between `server/.env` and the production service | `RENDER_API_KEY` in `server/.env` (the CLI has no env-var command) | `GET /v1/services/{id}/env-vars`, names only | OK — read-only key answers; 40 names read 2026-12-06, no value read |
+| Cloudflare / R2 | Backup archive storage, offsite retention, bucket inventory | `RCLONE_CONFIG_R2_*` in `server/.env` for local read-only checks (read-only-scoped token, never the writer key); GitHub Actions secrets **`BACKUP_R2_*`** for the scheduled writer — per `../CLAUDE.md` §6.9 the writer key is never mounted on or exposed to the public API service | `rclone lsf <remote>:inventoryai-backups/backups` (listing only) | OK — remote configured; the scheduled writer lives in Actions, not on Render |
 | Expo / EAS | Android builds, OTA update channels | `eas` CLI session (OS keyring) | `eas whoami` | OK — `jeffernqwe` |
 | MongoDB Atlas | Database reads, index and readiness checks | `MONGODB_URI`, `MONGODB_DB_NAME` in `server/.env` | read-only `ping` | OK |
 | OpenRouter | AI assistant provider, model catalogue, spend | `OPENROUTER_API_KEY` in `server/.env` | `GET /api/v1/key` | OK — paid credits |
@@ -113,6 +116,13 @@ can record that one exists but must not sign in, fetch a message or print the ad
 
 ## 5. Standing workflow
 
+**The dashboard is the default route, not the API.** Settings — environment variables, permissions,
+plans, domains, alert contacts — are inspected and changed through the service's own authenticated
+dashboard in the local browser, and an API or CLI call is the instrument for verification, history or
+where no UI exists. A read-only API key (Render's answers `403` on write) is a reason to open the
+dashboard, never a reason to stop or to ask for another credential. The binding rule, including the
+secret-handling and sign-in limits, is `../CLAUDE.md` §6.12.
+
 1. **After any credential change** — a rotation, a new project, a revoked key — run
    `cd server && npm run access:check`. A service that fails there is the cause, not a guess.
 2. **Before blaming a service** for a failing check or deploy, run the same command; on `OK`, the
@@ -125,8 +135,10 @@ Related: `FIREBASE_CREDENTIAL_RUNBOOK.md` (the one credential with its own runbo
 
 ## 6. Google account structure — binding (established 2026-11-28)
 
-The owner fixed one Google identity for Inventory AI sign-in. The agent does not ask which account to
-use; it follows this table. The rule itself is `../CLAUDE.md` §6.11.
+The owner fixed exactly one authorized Google identity for Inventory AI sign-in and browser
+authentication: `jeffernmalinaoqwe@gmail.com`. The binding rule — the sign-in picker, the prohibitions
+and the owner-only steps — is `../CLAUDE.md` §6.11; this section records only which account each
+service uses.
 
 ### 6.1 The identities
 
@@ -151,22 +163,17 @@ use; it follows this table. The rule itself is `../CLAUDE.md` §6.11.
 
 ### 6.3 Rules
 
-1. **Sign in as the primary, always.** A picker that offers another account gets the primary selected.
-   Never complete an Inventory AI sign-in with a different Google account "because it was already
-   signed in".
-2. **The three project identities own and recover; they do not log in.** Add one as an owner, a shared
-   recipient or a recovery contact where a distinct identity is genuinely useful, and name it in the
-   report.
-3. **No secret is ever handled.** Passwords, app passwords, TOTP secrets and MFA backup codes for any of
-   these accounts are entered by the owner and never printed, stored, committed or passed to the agent
-   (§1 of this file, `../CLAUDE.md` §6.9). This table records addresses only.
-4. **Backup key material is never linked to a Google account.** The backup private key and passphrase
+Authentication itself — the picker, the prohibitions and the owner-only steps — is
+`../CLAUDE.md` §6.11. This section keeps only what the per-service table must add:
+
+1. **The three project identities own and recover; they never sign in.** Add one as an owner, a
+   shared recipient or a recovery contact where a distinct identity is genuinely useful, and name it
+   in the report.
+2. **Backup key material is never linked to a Google account.** The backup private key and passphrase
    stay on the owner's machine (`Desktop\Inventory-AI-Backup-Keys`); no Drive share, mailbox or Cloud
    project may hold them, and no project identity may be given access to them.
-5. **A service found under an unnamed account is reported, not migrated.** Record the service, the
-   account it appears under, and wait for the owner's instruction before moving ownership.
-6. **One known discrepancy to resolve, not to paper over:** the Expo/EAS CLI session authenticates as
-   `jeffernqwe` (§2), which is not the primary address. The owner decides whether that identity is
+3. **One known discrepancy to resolve, not to paper over:** the Expo/EAS CLI session authenticates as
+   `jeffernqwe` (§2), which is not the authorized address. The owner decides whether that identity is
    renamed, invited or replaced; the agent does not create a second Expo account.
 
 ### 6.4 What has actually been verified
