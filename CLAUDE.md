@@ -292,6 +292,8 @@ Every final report must state:
 - The exact owner request that authorized the work.
 - Every file changed, and why that file was necessary for that request.
 - The checks actually run and their results.
+- Which platform dashboard was accessed (if any), what was inspected or changed there, and what was
+  verified by an independent check (§6.12).
 - Anything intentionally not changed, and anything found but left for the owner to decide.
 
 If no change was requested, make no change and say so. A question gets an answer, not a modification.
@@ -299,12 +301,13 @@ If no change was requested, make no change and say so. A question gets an answer
 ## 6.9 Delegated service and platform authority
 
 The owner delegates routine operation of these service accounts and platforms: GitHub, Firebase,
-MongoDB Atlas, OpenRouter, Render, Brevo, Expo, UptimeRobot and the project's Gmail accounts. Within a
-task the owner has already requested, the agent may act on them without asking again for each
-reversible step:
+MongoDB Atlas, OpenRouter, Render, Brevo, Expo, UptimeRobot, Cloudflare / Cloudflare R2 and the
+project's Gmail accounts. Within a task the owner has already requested, the agent may act on them
+without asking again for each reversible step:
 
 - Inspect status, logs, metrics, configuration, indexes, deploys, builds, domains, billing state and
-  quota through existing credentials, CLIs and APIs, including read-only production checks.
+  quota through the service's authenticated dashboard where it has one (§6.12), and use CLIs and
+  APIs for history, logs and independent verification — including read-only production checks.
 - Make routine, reversible configuration changes.
 - Edit project files, and delete only disposable test data the requested task itself created — its
   own fixtures, temporary files, scratch collections or scratch rows.
@@ -324,8 +327,18 @@ Two limits are absolute:
   store a credential, API key, TOTP secret or MFA backup code, and never create, copy or move MFA
   backup codes. Enrollment and recovery-code custody stay with the owner.
 - **Destructive or irreversible actions need a fresh confirmation.** Deleting a database, collection
-  or account, rotating or revoking a credential, changing billing, force-pushing or deploying to
-  production requires the exact target and effect, stated and confirmed immediately beforehand.
+  or account, deleting R2 objects, rotating or revoking a credential, changing billing, force-pushing
+  or deploying to production requires the exact target and effect, stated and confirmed immediately
+  beforehand.
+- **R2 credential separation is mandatory.** A delete-capable Cloudflare R2 credential is never mounted
+  on, or exposed to, the public API runtime (Render); only the scheduled backup writer in GitHub
+  Actions holds it. Read-only R2 inventory uses a separately scoped read-only credential. If the
+  current credential does not have that scope, report the gap to the owner for approval — do not
+  create, request, rotate or replace a token (§6.10 records the change once the owner makes it).
+  Verified in the Cloudflare dashboard 2026-12-06: local inventory reads use the read-only token
+  **`inventoryai-inventory-ro`** (Object Read only, bucket `inventoryai-backups`); the scheduled
+  writer is the separate **`inventoryai-backup-r2-v2`** (Object Read & Write), held only in GitHub
+  Actions secrets and absent from Render. The per-service matrix is `docs/AGENT_ACCESS.md`.
 
 ## 6.10 Security-change notes
 
@@ -336,8 +349,10 @@ only that codes were generated and where the owner stored them.
 
 ## 6.11 Google accounts — binding
 
-Inventory AI has one Google identity for sign-in. Do not ask the owner which account to use, and do not
-choose a different one because it happens to be signed in.
+Inventory AI has exactly one authorized Google account for sign-in and browser authentication:
+**`jeffernmalinaoqwe@gmail.com`**. Do not ask the owner which account to use, and do not choose a
+different one because it happens to be signed in. This applies to every Inventory AI service, internal
+or third-party — §6.12 names them — including any website used for Inventory AI operations.
 
 | Identity | Address | Role |
 | --- | --- | --- |
@@ -346,20 +361,64 @@ choose a different one because it happens to be signed in.
 | Inventory AI Backup 1 | `watermelonfreebuff98171@gmail.com` | Owner/recovery identity, second |
 | Inventory AI Backup 2 | `potatofreebuff23976@gmail.com` | Owner/recovery identity, third |
 
-1. **The primary is the only sign-in account.** If a picker offers several accounts, choose
-   `jeffernmalinaoqwe@gmail.com`. If another account is active, switch to the primary before doing
-   Inventory AI work; never finish a sign-in with a different account for convenience.
-2. **The three project identities are for ownership, sharing and recovery** (Cloud project owners,
-   Drive sharing, service owners) — not for routine sign-ins. Use one only where a distinct owner is
-   genuinely required, and say which one was used in the report.
-3. **Never create, type, print, store or transmit a password, app password, TOTP secret or MFA backup
-   code for any of these accounts** (§6.9). Addresses are recorded here; secrets stay with the owner.
-   When a step needs a sign-in or an MFA approval, the owner performs that one step and the agent
-   continues after it.
-4. **If a service is found owned by an account that this structure does not name**, report the service
-   and the account it appears under. Do not silently migrate, re-share, transfer ownership or delete.
-5. **The per-service mapping is `docs/AGENT_ACCESS.md` §6.** Update that table when an account changes;
-   do not record account addresses anywhere else.
+1. **Sign in only as that account.** Use **Continue with Google** / **Sign in with Google** when
+   offered and select `jeffernmalinaoqwe@gmail.com` in the picker; never finish an Inventory AI sign-in
+   as another Google account. If the site auto-selects a different account, switch through the picker
+   or stop and report the blocker. Where the site shows the signed-in identity, verify it before
+   opening or changing any setting.
+2. **The three project identities own and recover; they never sign in.** Their addresses are for
+   ownership, sharing and recovery only. Use one only where a distinct owner is genuinely required,
+   and name it in the report.
+3. **Secrets and owner-only steps.** Never create, request, type, print, expose, copy or store a password, app
+   password, TOTP secret, recovery code or MFA backup code (§6.9). MFA, CAPTCHA, passkey approval and
+   account recovery are performed by the owner: stop and ask for that one step, then continue. Do not
+   claim authentication unless the browser shows the signed-in account.
+4. **No fallback identity.** Never use another Gmail or Google account as a fallback and never create
+   an account to bypass an access restriction. A service that uses email/password, another identity
+   provider or an organization login is not a reason to substitute an account or change the login
+   method: report the method and the limitation, and ask the owner. Changing an account email,
+   account or organization ownership, or platform permissions needs explicit approval.
+5. **Unnamed accounts are reported, not migrated.** If a service is owned by an account this table
+   does not name, record the service and the account, then wait — never migrate, re-share, transfer
+   or delete. The per-service mapping is `docs/AGENT_ACCESS.md` §6: update that table when an account
+   changes, and record addresses nowhere else.
+
+## 6.12 Platform access — dashboard first, binding
+
+When a task needs a platform setting inspected, verified, added, edited or managed — environment
+variables, credentials' configuration, permissions, domains, plans, alert contacts — the agent uses
+the **local browser against the service's own dashboard** before it reaches for an API key or a CLI.
+
+1. **Open the official dashboard** for the service the task names — GitHub, Firebase, MongoDB Atlas,
+   OpenRouter, Render, Brevo, Expo/EAS, UptimeRobot, Cloudflare/R2, Gmail — and work in it. This is
+   the same service list delegated in §6.9 and mapped in `docs/AGENT_ACCESS.md`.
+2. **Inspect the real setting**, not a proxy for it: a listing endpoint can omit, mask or reformat
+   exactly the field the question is about.
+3. **Act through the dashboard** when the task authorizes the change (add, edit, verify, update)
+   rather than handing routine work back to the owner.
+4. **Verify independently**: the same dashboard, plus one other reliable check — a read-only API
+   read, a status command, or a live request against the running service.
+5. **Preserve everything the task did not name.** No unrelated variable, credential, domain, plan or
+   permission change (§6.3).
+6. **Never expose a secret value** — not in a screenshot, tool output, log, commit, report or chat
+   message. Values can be supplied to a page from a loopback helper and filled in-page instead of
+   being typed into a tool argument, so the value never enters the transcript.
+7. **Ask the owner only for the steps reserved to them**: a sign-in, MFA/CAPTCHA, or explicit approval
+   of a destructive or high-impact action (§6.9). Do not transfer routine configuration or
+   verification back to the owner.
+
+**A read-only API is not a blocker.** A key that answers `403` on write means "use the dashboard", not
+"this cannot be done". Do not create, provision or request an extra token, key or elevation before
+trying the authenticated dashboard. Use an API or CLI where it is genuinely the better instrument —
+GitHub Actions history, deploy logs, an independent read-only verification — or where no browser path
+exists.
+
+**When browser access is unavailable** — the session is signed out and the sign-in belongs to the
+owner, or the service has no usable UI — stop and report the exact blocker: the URL, what was tried,
+and the single step the owner must take. Never substitute a claim that was not observed.
+
+Reporting is part of the rule: every task states which dashboard was opened (§6.8), what was
+inspected or changed, what was verified and how, and what still needs the owner's approval.
 
 ---
 
@@ -771,6 +830,9 @@ DOCUMENT
 REPORT
 ```
 
+`DOCUMENT` is conditional: it happens only when the request or §15 requires a documentation change.
+§6.3 forbids documentation, changelog and comment updates that were not asked for.
+
 Do not rush directly into implementation.
 
 Before making substantial changes, understand the existing project.
@@ -799,7 +861,7 @@ Any remaining problems or limitations.
 
 ### Next Step
 
-The recommended next development step.
+An optional observation the owner may consider — not started, and not a work queue (§6.6).
 
 Keep reports concise and factual.
 
@@ -822,10 +884,11 @@ after the work that the log records.
   was not done and why, findings, blockers, resource use and the next priority. Update the roadmap
   when a status, priority or milestone changes. Never record "complete" because code was written, a
   commit exists or a deploy was triggered — only because the check was run and its result seen.
-- **Close** on `main` with no uncommitted files and no unpushed commits.
-  `node scripts/check-repo-state.mjs` fetches `origin/main` and must report the worktree clean and
-  `main` level with it. A docs-only change still needs its own pull request; it does not need a
-  Render deploy.
+- **Close** on `main` with no uncommitted files and no unpushed commits **when the owner authorised
+  the delivery step** (§7.5). `node scripts/check-repo-state.mjs` fetches `origin/main` and must report
+  the worktree clean and `main` level with it. When the owner asked only for a change and not for a
+  commit or push, leave the worktree as it is and report the uncommitted files instead — §7.5 wins.
+  A docs-only change still needs its own pull request; it does not need a Render deploy.
 
 ## AI assistant testing
 

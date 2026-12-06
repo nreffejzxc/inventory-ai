@@ -18,11 +18,14 @@ it.
 
 ### Delegated platform operations
 
-Routine operations on GitHub, Firebase, MongoDB Atlas, OpenRouter, Render, Brevo, Expo, UptimeRobot
-and the project's Gmail accounts are delegated; `CLAUDE.md` §6.9 defines that scope and its limits,
-including the narrow deletion allowance for disposable test data. Report every service changed, keep
-secrets out of the repository and chat, confirm the exact target and effect before anything
-destructive or irreversible, and never create, copy or store MFA backup codes.
+Routine operations on GitHub, Firebase, MongoDB Atlas, OpenRouter, Render, Brevo, Expo, UptimeRobot,
+Cloudflare/R2 and the Gmail monitoring mailboxes (credentials only) are delegated; `CLAUDE.md` §6.9
+defines that scope and its limits, including the narrow deletion allowance for disposable test data
+and the rule that a delete-capable R2 credential is never mounted on the public API runtime. Report
+every service changed, keep secrets out of the repository and chat, confirm the exact target and
+effect before anything destructive or irreversible, and never create, copy or store MFA backup codes.
+Google-based sign-in is limited to `jeffernmalinaoqwe@gmail.com` (`CLAUDE.md` §6.11); these mailbox
+credentials do not authorize signing in as any other Google account.
 
 ## 1. Start from a clean `main`
 
