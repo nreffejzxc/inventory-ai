@@ -335,6 +335,10 @@ Two limits are absolute:
   Actions holds it. Read-only R2 inventory uses a separately scoped read-only credential. If the
   current credential does not have that scope, report the gap to the owner for approval — do not
   create, request, rotate or replace a token (§6.10 records the change once the owner makes it).
+  Verified in the Cloudflare dashboard 2026-12-06: local inventory reads use the read-only token
+  **`inventoryai-inventory-ro`** (Object Read only, bucket `inventoryai-backups`); the scheduled
+  writer is the separate **`inventoryai-backup-r2-v2`** (Object Read & Write), held only in GitHub
+  Actions secrets and absent from Render. The per-service matrix is `docs/AGENT_ACCESS.md`.
 
 ## 6.10 Security-change notes
 
