@@ -51,6 +51,40 @@ const provenanceSchema = new Schema(
   { _id: false },
 );
 
+/** One object a cleanup pass tried to remove, and what the object store answered. */
+const deletionSchema = new Schema(
+  {
+    name: { type: String, required: true },
+    status: { type: String, enum: ['deleted', 'failed'], required: true },
+    detail: { type: String, default: null },
+  },
+  { _id: false },
+);
+
+/** The age policy's own result, recorded when the cleanup pass ran. */
+const retentionSchema = new Schema(
+  {
+    maxAgeDays: { type: Number, required: true },
+    // The rclone remote path, never a credential.
+    remote: { type: String, default: null },
+    archivesBefore: { type: Number, default: null },
+    archivesAfter: { type: Number, default: null },
+    expired: { type: [String], default: [] },
+    deleted: { type: [String], default: [] },
+    failed: {
+      type: [
+        new Schema(
+          { name: { type: String }, detail: { type: String, default: null } },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    executedAt: { type: Date, default: null },
+  },
+  { _id: false },
+);
+
 const backupRunSchema = new Schema(
   {
     runId: { type: String, required: true, unique: true },
@@ -101,6 +135,18 @@ const backupRunSchema = new Schema(
       default: [],
     },
     pruned: { type: [String], default: [] },
+    /**
+     * What the age-based cleanup tried to remove, object by object. `pruned` above names
+     * the archives it meant to remove; this records whether each archive and its sidecar
+     * were actually deleted or refused, so a provider failure cannot look like success.
+     */
+    deletions: { type: [deletionSchema], default: [] },
+    /**
+     * The 7-day policy's own summary for this run: the inventory it listed, what it
+     * identified as expired, and what it deleted. The console reads this rather than the
+     * laptop's filesystem, which cannot see R2 at all.
+     */
+    retention: { type: retentionSchema, default: null },
     archiveDir: { type: String, default: null },
     copyDir: { type: String, default: null },
     host: { type: String, default: null },

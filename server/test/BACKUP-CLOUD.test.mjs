@@ -32,13 +32,15 @@ import {
   precheckSameDay,
   pruneRemote,
   readSidecarDigest,
+  summarizeRetention,
   syncDestinations,
   syncOffsite,
   utcDayKey,
   verifyRemoteArchive,
 } from '../scripts/backup/cloudSync.mjs';
-import { readBackupFreshness } from '../src/services/backupFreshness.service.ts';
-import { createHealthRouter } from '../src/routes/health.routes.ts';
+import { planRetention } from '../scripts/backup/retention.mjs';
+import { readBackupFreshness, scheduledCadence } from '../src/services/backupFreshness.service.ts';
+import { createHealthHandlers, createHealthRouter } from '../src/routes/health.routes.ts';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(testDir, '..', '..');
@@ -1012,6 +1014,9 @@ describe('workflow and runner guards', () => {
     assert.match(workflow, /if \[ "\$\{\{ inputs\.force \}\}" != "true" \]; then\s*\n\s*args\+=\(--skip-if-recent=5\)/);
     // The interval guard must not be the day-based one: that one suppresses three of
     // every four runs, which is the failure this cadence change exists to avoid.
+    // Retention is the owner's 7-day age policy, passed by the active schedule itself.
+    assert.match(workflow, /args\+=\(--max-age-days=7\)/);
+    // The audit asked for the recent-8 protection to be preserved alongside the age window.
     assert.match(workflow, /args\+=\(--recent=8\)/);
     assert.match(workflow, /force:[\s\S]{0,200}?default: false/);
     assert.doesNotMatch(
@@ -1022,8 +1027,14 @@ describe('workflow and runner guards', () => {
     // `offsite: 'verified'` may only be recorded for a run whose every configured
     // destination came back verified, and only after the sync ran.
     const verifiedAt = runner.indexOf("offsite: allVerified ? 'verified'");
-    const syncAt = runner.indexOf('syncOffsite({ run: rcloneRunner(), remote, archive, counts })');
+    const syncAt = runner.indexOf('syncOffsite({ run: rcloneRunner(), remote, archive, counts');
     assert.ok(syncAt > 0, 'the runner must sync through syncOffsite');
+    // The active runner passes the age window and a real clock into that sync, so the
+    // cleanup the schedule relies on is the 7-day policy and not an inert default.
+    assert.match(
+      runner,
+      /syncOffsite\(\{ run: rcloneRunner\(\), remote, archive, counts, maxAgeDays, now: new Date\(\) \}\)/,
+    );
     assert.ok(verifiedAt > syncAt, 'verified must be recorded only after the sync ran');
 
     // A SECOND DESTINATION IS ATTEMPTED, RECORDED SEPARATELY, AND CANNOT BE MASKED.
@@ -1058,7 +1069,7 @@ describe('workflow and runner guards', () => {
     // makes 'verified' a statement about bytes that came back rather than one about a
     // request that was accepted.
     assert.ok(
-      module.indexOf("status: 'verified'") > module.indexOf('const synced = await sync(remote)'),
+      module.indexOf("status: 'verified',") > module.indexOf('const synced = await sync(remote)'),
     );
   });
 });
@@ -1115,7 +1126,16 @@ describe('GET /api/health/backup', () => {
   it('is mounted and answers 200 for a fresh verified archive', async () => {
     const now = new Date('2026-11-27T12:00:00.000Z');
     await request(
-      () => readBackupFreshness({ now, listRuns: async () => [verifiedRun()] }),
+      () =>
+        readBackupFreshness({
+          now,
+          // Three scheduled runs inside the 24 h window: the cadence floor this route enforces.
+          listRuns: async () => [
+            verifiedRun(),
+            verifiedRun({ runId: 'r2', startedAt: '2026-11-27T08:40:00.000Z', finishedAt: '2026-11-27T08:45:00.000Z' }),
+            verifiedRun({ runId: 'r3', startedAt: '2026-11-27T10:40:00.000Z', finishedAt: '2026-11-27T10:45:00.000Z' }),
+          ],
+        }),
       (res, body) => {
         assert.equal(res.status, 200);
         assert.equal(res.headers.get('cache-control'), 'no-store');
@@ -1147,8 +1167,12 @@ describe('GET /api/health/backup', () => {
             'lastOutcomeAt',
             'lastVerifiedAt',
             'maxAgeHours',
+            'missedScheduledRuns',
             'scheduledAttested',
+            'scheduledCadenceDetail',
             'scheduledRunId',
+            'scheduledRunsLast24h',
+            'scheduledRunsRequired24h',
             'sha256',
             'state',
             'timestamp',
@@ -1256,5 +1280,304 @@ describe('invalid skip window', () => {
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+});
+
+
+describe('7-day age retention', () => {
+  const NOW = new Date('2026-12-06T12:00:00Z');
+  const archiveName = (at) =>
+    `inventoryai_prod_db-${at.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')}.tar.gz.gpg`;
+
+  /** Nine days of the schedule: one archive every six hours, ending four hours before NOW. */
+  function scheduledHistory() {
+    const made = [];
+    for (let hoursAgo = 4; hoursAgo <= 9 * 24; hoursAgo += 6) {
+      const at = new Date(NOW.getTime() - hoursAgo * 3_600_000);
+      made.push({ name: archiveName(at), at });
+    }
+    return made;
+  }
+
+  async function seed(remoteDir, entries) {
+    await mkdir(remoteDir, { recursive: true });
+    for (const entry of entries) {
+      await writeFile(path.join(remoteDir, entry.name), entry.name);
+      await writeFile(path.join(remoteDir, `${entry.name}.sha256`), `${'a'.repeat(64)}  ${entry.name}\n`);
+    }
+  }
+
+  it('keeps every archive younger than 7 days and removes only older ones', async () => {
+    const { run, remoteDir } = await workspace();
+    const history = scheduledHistory();
+    await seed(remoteDir, history);
+    const cutoff = NOW.getTime() - 7 * 86_400_000;
+    const expired = history.filter((entry) => entry.at.getTime() < cutoff);
+    const retained = history.filter((entry) => entry.at.getTime() >= cutoff);
+    assert.ok(expired.length > 0 && retained.length > 0, 'the fixture must straddle the window');
+
+    const result = await pruneRemote(run, REMOTE, { maxAgeDays: 7, now: NOW });
+    const remaining = await readdir(remoteDir);
+
+    assert.deepEqual(result.expired.sort(), expired.map((entry) => entry.name).sort());
+    assert.deepEqual(result.removed.sort(), expired.map((entry) => entry.name).sort());
+    assert.equal(result.scanned, history.length);
+    for (const entry of retained) {
+      assert.ok(remaining.includes(entry.name), `${entry.name} is younger than 7 days and must be kept`);
+      assert.ok(remaining.includes(`${entry.name}.sha256`), `${entry.name} sidecar must be kept`);
+    }
+    for (const entry of expired) {
+      assert.equal(remaining.includes(entry.name), false, `${entry.name} is older than 7 days`);
+      assert.equal(remaining.includes(`${entry.name}.sha256`), false, `${entry.name} sidecar travels with it`);
+    }
+  });
+
+  it('never deletes the newest archive, even when it is older than the window', async () => {
+    const { run, remoteDir } = await workspace();
+    const old = 'inventoryai_prod_db-20200101T000000Z.tar.gz.gpg';
+    await seed(remoteDir, [{ name: old, at: new Date('2020-01-01T00:00:00Z') }]);
+
+    const result = await pruneRemote(run, REMOTE, { maxAgeDays: 7, now: NOW });
+    const remaining = await readdir(remoteDir);
+
+    assert.equal(result.removed.length, 0);
+    assert.ok(remaining.includes(old));
+    assert.ok(remaining.includes(`${old}.sha256`));
+  });
+
+  it('records a refused archive deletion and continues with the rest', async () => {
+    const { run, remoteDir } = await workspace();
+    const history = scheduledHistory();
+    await seed(remoteDir, history);
+    const cutoff = NOW.getTime() - 7 * 86_400_000;
+    const expired = history.filter((entry) => entry.at.getTime() < cutoff);
+    const blocked = expired[0].name;
+
+    const refusingOne = async (args) => {
+      if (args[0] === 'deletefile' && args[1] === `${REMOTE}/${blocked}`) {
+        throw new Error('Object is locked by a retention policy');
+      }
+      return run(args);
+    };
+
+    const result = await pruneRemote(refusingOne, REMOTE, { maxAgeDays: 7, now: NOW });
+    const remaining = await readdir(remoteDir);
+
+    assert.equal(result.removed.includes(blocked), false);
+    assert.ok(remaining.includes(blocked), 'a refused archive is still there');
+    assert.ok(remaining.includes(`${blocked}.sha256`), 'its sidecar is not orphaned by the refusal');
+    const failure = result.deletions.find((entry) => entry.name === blocked && entry.status === 'failed');
+    assert.ok(failure, 'the refusal is recorded');
+    assert.match(failure.detail, /locked/);
+    // The other expired archives were still removed.
+    assert.equal(result.removed.length, expired.length - 1);
+    for (const entry of expired.filter((entry) => entry.name !== blocked)) {
+      assert.equal(remaining.includes(entry.name), false);
+    }
+  });
+
+  it('records a sidecar deletion failure without claiming the archive survived it', async () => {
+    const { run, remoteDir } = await workspace();
+    const history = scheduledHistory();
+    await seed(remoteDir, history);
+
+    const refusingSidecars = async (args) => {
+      if (args[0] === 'deletefile' && args[1].endsWith('.sha256')) {
+        throw new Error('sidecar refused');
+      }
+      return run(args);
+    };
+
+    const result = await pruneRemote(refusingSidecars, REMOTE, { maxAgeDays: 7, now: NOW });
+    const failures = result.deletions.filter((entry) => entry.status === 'failed');
+    assert.ok(failures.length > 0);
+    assert.ok(failures.every((entry) => entry.name.endsWith('.sha256') && /refused/.test(entry.detail)));
+    for (const name of result.removed) {
+      assert.equal(result.deletions.find((entry) => entry.name === name).status, 'deleted');
+    }
+  });
+
+  it('leaves unrecognised objects and the protected archive alone', async () => {
+    const { run, remoteDir } = await workspace();
+    const history = scheduledHistory();
+    await seed(remoteDir, history);
+    await writeFile(path.join(remoteDir, 'notes.txt'), 'keep me');
+
+    const result = await pruneRemote(run, REMOTE, { maxAgeDays: 7, now: NOW });
+    const remaining = await readdir(remoteDir);
+    assert.ok(remaining.includes('notes.txt'));
+    assert.equal(remaining.includes(history[0].name), true);
+    assert.equal(result.removed.includes(history[0].name), false);
+  });
+
+  it('keeps the newest eight archives even when the whole set is past the window', () => {
+    // The audit asked for the recent-8 protection to survive the age policy. A stalled
+    // schedule is exactly when it matters: every archive is old, and the newest eight must
+    // still be recovery points.
+    const names = [];
+    for (let day = 1; day <= 10; day += 1) {
+      names.push(`inventoryai_prod_db-202611${String(day).padStart(2, '0')}T000000Z.tar.gz.gpg`);
+    }
+    const plan = planRetention(names, { maxAgeDays: 7, now: NOW, recent: 8 });
+    assert.equal(plan.keep.length, 8);
+    assert.deepEqual(plan.remove.sort(), names.slice(0, 2).sort());
+    assert.equal(plan.keep.includes(names[9]), true, 'the newest archive is always kept');
+  });
+
+  it('refuses a window that is not a positive number of days', () => {
+    assert.throws(() => planRetention(['x'], { maxAgeDays: 0 }), /positive number of days/);
+    assert.throws(() => planRetention(['x'], { maxAgeDays: -1 }), /positive number of days/);
+    assert.throws(() => planRetention(['x'], { maxAgeDays: 'seven' }), /positive number of days/);
+  });
+});
+
+
+describe('missed scheduled-run alert', () => {
+  const NOW = new Date('2026-12-06T12:00:00Z');
+  const run = (hoursAgo, trigger = 'SCHEDULED') => ({
+    trigger,
+    startedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000).toISOString(),
+    finishedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000 + 60_000).toISOString(),
+  });
+
+  it('flags fewer than three scheduled runs in the trailing 24 hours', () => {
+    const cadence = scheduledCadence([run(2), run(8)], NOW, 3);
+    assert.equal(cadence.windowHours, 24);
+    assert.equal(cadence.scheduledRuns, 2);
+    assert.equal(cadence.required, 3);
+    assert.equal(cadence.missed, true);
+  });
+
+  it('does not flag three or more, and never counts manual or stale runs', () => {
+    assert.equal(scheduledCadence([run(2), run(8), run(20)], NOW, 3).missed, false);
+    // Exactly at the floor.
+    assert.equal(scheduledCadence([run(2), run(8), run(23)], NOW, 3).scheduledRuns, 3);
+
+    const manual = scheduledCadence([run(2), run(8), run(1, 'MANUAL')], NOW, 3);
+    assert.equal(manual.scheduledRuns, 2, 'a manual run must not stand in for the schedule');
+    assert.equal(manual.missed, true);
+
+    const stale = scheduledCadence([run(25), run(30), run(40)], NOW, 3);
+    assert.equal(stale.scheduledRuns, 0);
+    assert.equal(stale.missed, true);
+  });
+
+  it('answers 503 with the shortfall when the floor is missed, and 200 at three', async () => {
+    for (const missed of [true, false]) {
+      const handlers = createHealthHandlers({
+        readBackup: async () => ({
+          state: 'fresh',
+          fresh: true,
+          lastVerifiedAt: NOW.toISOString(),
+          ageHours: 1,
+          maxAgeHours: 30,
+          archive: 'inventoryai_prod_db-20261206T060000Z.tar.gz.gpg',
+          sha256: 'a'.repeat(64),
+          lastOutcome: 'SUCCESS',
+          lastOutcomeAt: NOW.toISOString(),
+          detail: null,
+          lastAlertError: null,
+          alertingHealthy: true,
+          scheduledAttested: true,
+          attestationReason: null,
+          attestedAt: NOW.toISOString(),
+          scheduledRunId: 'run-1',
+          scheduledRunsLast24h: missed ? 2 : 3,
+          scheduledRunsRequired24h: 3,
+          missedScheduledRuns: missed,
+          scheduledCadenceDetail: missed
+            ? '2 of 3 scheduled runs landed in the last 24 hours; the schedule intends four a day.'
+            : null,
+        }),
+      });
+      let status = 0;
+      let body = null;
+      const res = {
+        setHeader() {},
+        status(code) { status = code; return this; },
+        json(value) { body = value; return this; },
+      };
+      await handlers.backup({}, res);
+      assert.equal(status, missed ? 503 : 200);
+      if (missed) {
+        assert.equal(body.missedScheduledRuns, true);
+        assert.equal(body.scheduledRunsLast24h, 2);
+        assert.equal(body.scheduledRunsRequired24h, 3);
+        assert.match(body.scheduledCadenceDetail, /2 of 3 scheduled runs landed/);
+      } else {
+        assert.equal(body.missedScheduledRuns, false);
+      }
+    }
+  });
+});
+
+describe('retention summary is recorded only for a verified destination', () => {
+  const NOW = new Date('2026-12-06T12:00:00Z');
+  const VERIFIED = {
+    name: 'r2',
+    remote: 'r2:inventoryai-backups/backups',
+    status: 'verified',
+    scanned: 12,
+    kept: 10,
+    expired: ['a.tar.gz.gpg', 'b.tar.gz.gpg'],
+    pruned: ['a.tar.gz.gpg', 'b.tar.gz.gpg'],
+    deletions: [
+      { name: 'a.tar.gz.gpg', status: 'deleted', detail: null },
+      { name: 'a.tar.gz.gpg.sha256', status: 'deleted', detail: null },
+      { name: 'b.tar.gz.gpg', status: 'deleted', detail: null },
+      { name: 'b.tar.gz.gpg.sha256', status: 'failed', detail: 'sidecar refused' },
+    ],
+  };
+  const FAILED = {
+    name: 'r2',
+    remote: 'r2:inventoryai-backups/backups',
+    status: 'failed',
+    detail: 'rclone copyto failed with exit 1',
+    scanned: null,
+    kept: null,
+    expired: [],
+    pruned: [],
+    deletions: [],
+  };
+
+  it('summarises a verified destination with its counts and confirmed deletions', () => {
+    const summary = summarizeRetention([VERIFIED], { maxAgeDays: 7, now: NOW });
+    assert.equal(summary.maxAgeDays, 7);
+    assert.equal(summary.archivesBefore, 12);
+    assert.equal(summary.archivesAfter, 10);
+    assert.deepEqual(summary.expired, VERIFIED.expired);
+    assert.deepEqual(summary.deleted, VERIFIED.pruned);
+    assert.deepEqual(summary.failed, [{ name: 'b.tar.gz.gpg.sha256', detail: 'sidecar refused' }]);
+    assert.equal(summary.executedAt, NOW.toISOString());
+  });
+
+  it('returns null when the only destination failed its upload', () => {
+    assert.equal(summarizeRetention([FAILED], { maxAgeDays: 7, now: NOW }), null);
+  });
+
+  it('returns null when read-back verification failed before any cleanup', () => {
+    // `syncOffsite` refuses on a digest mismatch, so this destination never reaches `verified`
+    // and carries no cleanup counts; the summary must not invent an execution time.
+    const readBackFailure = {
+      ...FAILED,
+      detail: 'the archive read back from the remote hashes to … but its sidecar records …',
+    };
+    assert.equal(summarizeRetention([readBackFailure], { maxAgeDays: 7, now: NOW }), null);
+  });
+
+  it('uses the verified destination in a mixed result and never the failed one', () => {
+    const summary = summarizeRetention([FAILED, { ...VERIFIED, name: 'r2-secondary' }], {
+      maxAgeDays: 7,
+      now: NOW,
+    });
+    assert.equal(summary.remote, VERIFIED.remote);
+    assert.equal(summary.archivesBefore, 12);
+  });
+
+  it('is what the runner records, and a failed-only run cannot produce one', () => {
+    const runner = readFileSync(path.join(REPO_ROOT, 'server/scripts/backup-daily.mjs'), 'utf8');
+    assert.match(runner, /activeRetention = summarizeRetention\(offsite, \{ maxAgeDays \}\);/);
+    // The defect this pins: a failed destination used to be read as `offsite[0]`.
+    assert.doesNotMatch(runner, /offsite\[0\] \?\? null/);
   });
 });

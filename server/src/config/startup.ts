@@ -25,7 +25,12 @@ import env, {
 } from './env.ts';
 import type { NodeEnvKind } from './env.ts';
 import { connectDatabase, disconnectDatabase } from './db.ts';
-import { deploymentLine, deploymentNotes, proxyTrustNote, integrationReport } from './deploymentReadiness.ts';
+import {
+  deploymentLine,
+  deploymentNotes,
+  proxyTrustNote,
+  integrationReport,
+} from './deploymentReadiness.ts';
 import type { IntegrationReport } from './deploymentReadiness.ts';
 import {
   createShutdownHandler,

@@ -1149,6 +1149,11 @@
     var archives = data.archives || [];
     var runs = data.runs || [];
     var history = data.history || {};
+    var cleanup = data.cleanup || {};
+    var policy = cleanup.policy || schedule.retention || {};
+    var latestCleanup = cleanup.latest || null;
+    var cleanupHistory = cleanup.history || [];
+    var cadence = data.cadence || {};
     var newest = archives.length ? archives[0] : null;
     var lastRun = runs.length ? runs[0] : null;
     var canManage = hasCapability('platform.admin.manage');
@@ -1163,7 +1168,12 @@
       { label: 'Archives on disk', value: formatNumber(archives.length), detail: host.available ? 'Encrypted, checksum re-read' : 'Not on this host', tone: host.available ? 'good' : 'warn' },
       { label: 'Newest archive', value: newest ? formatBytes(newest.sizeBytes) : '—', detail: newest ? formatTime(newest.createdAt) : 'None' },
       { label: 'Scheduled', value: schedule.time || '—', detail: (schedule.timeZone || '') + (task.nextRunTime ? ' · next ' + formatTime(task.nextRunTime) : '') },
-      { label: 'Last run', value: lastLabel, detail: lastRun ? formatTime(lastRun.startedAt) : (task.lastRunTime ? formatTime(task.lastRunTime) : 'No recorded run'), tone: lastOk ? 'good' : (lastRun || task.lastResult != null ? 'bad' : '') }
+      { label: 'Last run', value: lastLabel, detail: lastRun ? formatTime(lastRun.startedAt) : (task.lastRunTime ? formatTime(task.lastRunTime) : 'No recorded run'), tone: lastOk ? 'good' : (lastRun || task.lastResult != null ? 'bad' : '') },
+      { label: 'Retention policy', value: policy.maxAgeDays ? policy.maxAgeDays + ' days' : '—', detail: 'Age-based · R2 is the only destination' },
+      { label: 'Archives in R2', value: latestCleanup && latestCleanup.archivesAfter != null ? formatNumber(latestCleanup.archivesAfter) : '—', detail: latestCleanup && latestCleanup.archivesBefore != null ? formatNumber(latestCleanup.archivesBefore) + ' before cleanup' : 'No cleanup recorded yet' },
+      { label: 'Expired identified', value: latestCleanup ? formatNumber((latestCleanup.expired || []).length) : '—', detail: latestCleanup ? formatTime(latestCleanup.executedAt) : 'Runs after a verified upload' },
+      { label: 'Deleted / failed', value: latestCleanup ? formatNumber((latestCleanup.deleted || []).length) + ' / ' + formatNumber((latestCleanup.failed || []).length) : '—', detail: latestCleanup && latestCleanup.remote ? latestCleanup.remote : 'Nothing deleted unless confirmed', tone: latestCleanup && (latestCleanup.failed || []).length > 0 ? 'bad' : (latestCleanup ? 'good' : '') },
+      { label: 'Scheduled runs (24h)', value: formatNumber(cadence.scheduledRuns) + ' / ' + formatNumber(cadence.required), detail: cadence.missed ? 'Below the configured run floor' : 'At or above the configured floor', tone: cadence.missed ? 'bad' : 'good' }
     ]);
 
     var hostNode = byId('backup-host');
@@ -1177,6 +1187,8 @@
     lines.push('Scheduled task: ' + (host.taskName || '—'));
     lines.push('Scheduler log: ' + (host.schedulerLog || '—'));
     lines.push('Run history: ' + (history.note || 'unavailable') + (history.source === 'durable' ? '' : ' (source: ' + (history.source || 'unknown') + ')'));
+    lines.push('Scheduled runs (last 24 h): ' + formatNumber(cadence.scheduledRuns) + ' of ' + formatNumber(cadence.required) + (cadence.missed ? ' — MISSED-RUN ALERT' : ''));
+    if (cadence.detail) lines.push('Cadence: ' + cadence.detail);
     if (task.error) lines.push(task.error);
     (host.warnings || []).forEach(function (warning) { lines.push(warning); });
     lines.forEach(function (line) {
@@ -1184,6 +1196,33 @@
       text(p, line);
       hostNode.appendChild(p);
     });
+
+    var cleanupNote = byId('backup-cleanup-note');
+    if (cleanupNote) {
+      clear(cleanupNote);
+      if (!latestCleanup) {
+        var noCleanup = document.createElement('p');
+        text(noCleanup, 'No cleanup result has been recorded yet. Cleanup runs only after a new archive is uploaded to R2 and its read-back SHA-256 matches.');
+        cleanupNote.appendChild(noCleanup);
+      } else {
+        [
+          'Policy: delete every archive older than ' + latestCleanup.maxAgeDays + ' day(s); keep the newest archive and everything younger.',
+          'Executed: ' + formatTime(latestCleanup.executedAt) + (latestCleanup.remote ? ' · destination ' + latestCleanup.remote : ''),
+          'Archives in R2: ' + formatNumber(latestCleanup.archivesBefore) + ' before, ' + formatNumber(latestCleanup.archivesAfter) + ' after.',
+          'Expired identified: ' + (latestCleanup.expired || []).length + ' · deleted: ' + (latestCleanup.deleted || []).length + ' · failed: ' + (latestCleanup.failed || []).length + '.'
+        ].forEach(function (line) {
+          var p = document.createElement('p');
+          text(p, line);
+          cleanupNote.appendChild(p);
+        });
+        (latestCleanup.failed || []).forEach(function (entry) {
+          var p = document.createElement('p');
+          p.className = 'error';
+          text(p, entry.name + ' — ' + (entry.detail || 'deletion was not confirmed'));
+          cleanupNote.appendChild(p);
+        });
+      }
+    }
 
     byId('backup-time').value = schedule.time || '';
     byId('backup-archive-dir').value = host.archiveDir || '';
@@ -1218,6 +1257,24 @@
 
     var runsSource = byId('backup-runs-source');
     if (runsSource) text(runsSource, history.source === 'durable' ? 'Durable run records · survive log rotation' : 'Parsed from the scheduler log on this host');
+
+    renderTable(byId('backup-cleanup-history'), [
+      { label: 'Executed', value: function (row) { return formatTime(row.retention ? row.retention.executedAt : row.startedAt); }, className: 'nowrap' },
+      { label: 'Run', value: function (row) { return row.outcome || '—'; } },
+      { label: 'Policy', value: function (row) { return row.retention && row.retention.maxAgeDays ? row.retention.maxAgeDays + ' days' : '—'; } },
+      { label: 'Before', value: function (row) { return row.retention && row.retention.archivesBefore != null ? formatNumber(row.retention.archivesBefore) : '—'; }, className: 'num' },
+      { label: 'After', value: function (row) { return row.retention && row.retention.archivesAfter != null ? formatNumber(row.retention.archivesAfter) : '—'; }, className: 'num' },
+      { label: 'Expired', value: function (row) { return row.retention ? formatNumber((row.retention.expired || []).length) : '—'; }, className: 'num' },
+      { label: 'Deleted', value: function (row) { return row.retention ? formatNumber((row.retention.deleted || []).length) : '—'; }, className: 'num' },
+      { label: 'Failed', value: function (row) { return row.retention ? formatNumber((row.retention.failed || []).length) : '—'; }, className: 'num' },
+      { label: 'Detail', value: function (row) {
+        var failed = (row.retention && row.retention.failed) || [];
+        if (failed.length) {
+          return failed.map(function (entry) { return entry.name + ': ' + (entry.detail || 'not confirmed'); }).join('; ');
+        }
+        return ((row.retention && row.retention.deleted) || []).join(', ');
+      } }
+    ], cleanupHistory, 'No cleanup has been recorded yet.');
 
     var listStatus = byId('backup-list-status');
     text(listStatus, 'Read at ' + formatTime(data.asOf) + ' · ' + formatNumber(archives.length) + ' archive(s)');

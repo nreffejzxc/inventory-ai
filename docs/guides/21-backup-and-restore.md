@@ -133,13 +133,13 @@ ls -lh /c/Users/jeffe/OneDrive/Inventory-AI-Backups/   # historical only
 ```
 
 **Local archive folder only (since 2026-11-30):** the laptop task writes the archive and its sidecar
-to `archives\`, applies 14 daily / 4 weekly / 3 monthly retention there, and **copies them nowhere
+to `archives\`, applies the 7-day age policy there, and **copies them nowhere
 else**. It runs `backup:daily --local-only` for that reason: the archive is the restore drill's
 source, not an offsite copy. The old OneDrive folder still holds whatever it held on 2026-11-30 and
 is no longer updated.
 
 **Cloudflare R2 (the only offsite destination, GitHub job only):** bucket `inventoryai-backups`, folder `backups`,
-holding the same `.gpg` + `.sha256` pairs under the same 14/4/3 retention. Nothing on this laptop
+holding the same `.gpg` + `.sha256` pairs under the same 7-day age policy. Nothing on this laptop
 uploads there, and the upload was re-downloaded and its SHA-256 matched on 2026-11-29 (§9).
 
 ---
@@ -548,7 +548,7 @@ A Windows task named **`InventoryAI Daily Encrypted Database Backup`** runs the 
 Each run, in order:
 
 1. creates the encrypted archive exactly as §3 describes — public key only, no passphrase;
-2. applies 14 daily / 4 weekly / 3 monthly retention in `C:\Users\jeffe\inventory-ai-backups\archives`; it
+2. applies the 7-day age policy in `C:\Users\jeffe\inventory-ai-backups\archives`; it
    copies nothing anywhere else (`--local-only`), so there is no second local folder and no OneDrive;
 3. has no offsite step — the R2 upload is the GitHub job's;
 4. records the run as **`MANUAL`**, not `SCHEDULED` (`scripts/run-db-backup.ps1`). `SCHEDULED` means the
@@ -557,17 +557,14 @@ Each run, in order:
    genuine GitHub run, because the newest `SCHEDULED` claim is the one judged. The backup itself is
    unchanged by the label.
 
-**Retention — 14 daily, 4 weekly, 3 monthly** keeps the newest archive of:
-
-- each of the 14 most recent UTC days,
-- each of the 4 most recent ISO weeks,
-- each of the 3 most recent calendar months,
-
-and unions those sets with the newest archive and the one the run just created. A `.gpg` is only ever
-deleted together with its `.sha256`, and unrecognised files are never touched. The practical effect is
-**one archive per UTC day**: a second backup on the same day replaces the earlier one at the next
-retention pass. The first retention run on 2026-11-27 did exactly that and removed the two same-day
-archives from 05:17 and 05:45 UTC.
+**Retention — 7-day maximum age** deletes every encrypted archive older than seven days, together
+with its `.sha256` sidecar, and keeps everything younger. It is an age policy, not a count: four runs
+a day means four recovery points a day inside the window. The newest archive and the archive the run
+just created are always protected, unrecognised files are never touched, and cleanup runs only after
+the new upload has been read back and its SHA-256 matched — so a failed upload never deletes the
+older copy that is still the newest good one. Each pass records what it expired, what it deleted and
+what the object store refused in `backup_runs`, and the Internal Operations console shows that
+evidence beside the policy.
 
 What the schedule does **not** do:
 
@@ -626,7 +623,7 @@ Cloudflare R2, the only offsite destination since 2026-11-30.
 | Encryption | `backup:db:encrypted`, public key only, to whatever fingerprint `BACKUP_GPG_RECIPIENT` holds |
 | Upload | `rclone` to `BACKUP_CLOUD_REMOTE`, whose default is now `r2:inventoryai-backups/backups`. R2 credentials arrive as `RCLONE_CONFIG_R2_*` from repository secrets; a missing one fails the job before the dump. `BACKUP_CLOUD_REMOTE_SECONDARY` stays supported but is unset |
 | Proof | the archive is **re-downloaded from R2** and its SHA-256 compared with the `.sha256` sidecar before the run may report `offsite: 'verified'`; with more than one destination configured, every one must match |
-| Retention | the same 14/4/3 planner, applied to the remote; the newest archive is always kept, and `--recent=8` keeps the eight newest whole so the intraday copies survive the next run |
+| Retention | a strict 7-day age ceiling on the remote (`--max-age-days=7`): archives older than seven days are deleted with their `.sha256` sidecar, everything younger is kept, and the newest archive is always protected. Cleanup runs only after the read-back digest matches |
 | Idempotency | `--skip-if-recent=5`: a delivery is skipped only when every destination already holds an archive younger than five hours, read from the timestamp in the archive's own name. A second run inside the window exits 0 without a second archive, run row or email, and the next six-hourly delivery is past the window so it always runs. A manual dispatch can opt out with `force: true`, which is what a recovery re-run or a heartbeat check needs; the schedule never sets it |
 | Alarm | `GET /api/health/backup` answers **200** only when the newest `SUCCESS` run carries a verified offsite archive no older than `BACKUP_MAX_AGE_HOURS` (default 30); otherwise **503** |
 
@@ -655,7 +652,7 @@ rclone remote, and the same upload → read back → SHA-256 → prune path in
 | Both attempted? | **Yes.** A failure on the first destination is recorded and the second is still uploaded — that is the point of having a second one |
 | Both required for `verified`? | **Yes.** `offsite: 'verified'` needs every configured destination to have been re-downloaded and matched |
 | Run outcome | Any failed destination fails the run, before the local copy and before any retention pass in any destination |
-| Retention | The same 14/4/3 planner runs per destination, and always protects the archive the run just uploaded |
+| Retention | The 7-day age policy runs per destination, always protects the archive the run just uploaded, and only after that upload verified |
 
 **The exact environment variables that enable R2** (rclone's `s3` backend, configured entirely
 through the environment — no configuration file is written):
@@ -715,9 +712,9 @@ true is that the interval is a time window, not a scheduled-slot ledger: if GitH
 runs more than five hours apart on one day, both make an archive, which is the intended behaviour.
 
 **Cost.** R2's free allowance (10 GB-month, 1 M Class A and 10 M Class B operations, free egress) is
-roughly 200× this project's usage — about 0.047 GB-month for the **23** archives a four-runs-a-day
-schedule retains (simulated 120-day history through `planRetention()`: 14 daily + 4 weekly + 3
-monthly in union, plus the 8 newest kept whole), and roughly 600 Class A / 125 Class B operations a
+roughly 200× this project's usage — about 0.06 GB-month for the **28** archives a four-runs-a-day
+schedule retains inside a 7-day window (four a day × seven days; roughly 2.1 MiB each), and roughly
+600 Class A / 125 Class B operations a
 month. Operations, not bytes, are what the cadence multiplies: four deliveries and four delete pairs
 a day instead of one, about 4× the earlier ~124 / ~31 estimate, still under 0.1% of the Class A
 allowance. That is an estimate, not a ceiling: **R2 has no hard spend cap**, so usage above the
@@ -729,7 +726,8 @@ aborts incomplete multipart uploads after 7 days.
 > against the real bucket with a token scoped to `inventoryai-backups` alone: a 4 MiB archive was
 > uploaded, the runner re-downloaded it and matched the `.sha256` sidecar, and a separate `rclone`
 > download hashed to the same digest; a seeded 43-archive year was then pruned to exactly the 14/4/3
-> union, every surviving archive kept its sidecar, and the just-uploaded archive was protected; a
+> union that was the policy on that date (it has since been replaced by the 7-day age policy), every
+> surviving archive kept its sidecar, and the just-uploaded archive was protected; a
 > deliberately wrong secret failed that destination with Cloudflare `403` without touching the
 > objects already present, and `syncDestinations` recorded `verified` for the healthy destination and
 > `failed` for the broken one, leaving `allVerified` false. What that does **not** cover: those archives were synthetic and lived under throwaway `verify-…` prefixes, deleted afterwards.

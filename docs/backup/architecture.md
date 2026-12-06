@@ -33,41 +33,45 @@ names the file that is responsible.
                                              │ ciphertext + sidecar
              ┌───────────────────────────────┼───────────────────────────────┐
              │                               │                               │
-   ┌─────────▼─────────┐          ┌──────────▼──────────┐          ┌─────────▼─────────┐
-   │  Local archive    │          │  Google Drive       │          │  Cloudflare R2    │
-   │  (laptop task)    │          │  gdrive:Inventory-  │          │  r2:inventoryai-  │
-   │                   │          │  AI-Backups         │          │  backups/backups  │
-   └─────────┬─────────┘          └──────────┬──────────┘          └─────────┬─────────┘
-             │                               │                               │
-   ┌─────────▼─────────┐          ┌──────────▼──────────┐          ┌─────────▼─────────┐
-   │  OneDrive copy    │          │  rclone copyto      │          │  rclone copyto    │
-   │  + SHA-256 check  │          │  + read back        │          │  + read back      │
-   └───────────────────┘          │  + SHA-256 compare  │          │  + SHA-256 compare│
-                                  └──────────┬──────────┘          └─────────┬─────────┘
-                                             └───────────────┬───────────────┘
-                                                             │
-                                          ┌──────────────────▼───────────────────┐
-                                          │  backup_runs (MongoDB collection)    │
-                                          │  outcome, archive, sha256, offsite,  │
-                                          │  destinations[], pruned[], detail    │
-                                          └──────────────────┬───────────────────┘
-                                                             │
-                        ┌────────────────────────────────────┼────────────────────────────┐
-                        │                                    │                            │
-             ┌──────────▼──────────┐              ┌──────────▼──────────┐      ┌──────────▼───────────┐
-             │ GET /api/health/    │              │ Failure email       │      │ healthchecks.io ping │
-             │ backup  200 / 503   │              │ (Brevo, one per run)│      │ success or /fail     │
-             └─────────────────────┘              └─────────────────────┘      └──────────────────────┘
+             ┌───────────┴────────────┐
+             │                        │
+   ┌─────────▼─────────┐    ┌─────────▼──────────┐
+   │  Local archive    │    │  Cloudflare R2     │
+   │  (laptop task)    │    │  r2:inventoryai-   │
+   │  restore-drill    │    │  backups/backups   │
+   │  source only      │    │  ONLY offsite copy │
+   └─────────┬─────────┘    └─────────┬──────────┘
+             │                        │
+   ┌─────────▼─────────┐    ┌─────────▼──────────┐
+   │  local retention  │    │  rclone copyto     │
+   │  + SHA-256 check  │    │  + read back       │
+   │  no offsite copy  │    │  + SHA-256 compare │
+   └───────────────────┘    │  + 7-day prune     │
+                            └─────────┬──────────┘
+                                      │
+                       ┌──────────────▼──────────────────────┐
+                       │  backup_runs (MongoDB collection)   │
+                       │  outcome, archive, sha256, offsite, │
+                       │  destinations[], pruned[],          │
+                       │  deletions[], retention, detail     │
+                       └──────────────┬──────────────────────┘
+                                      │
+              ┌───────────────────────┼─────────────────────────┐
+              │                       │                         │
+   ┌──────────▼──────────┐ ┌──────────▼─────────┐  ┌───────────▼────────────┐
+   │ GET /api/health/    │ │ Failure email      │  │ healthchecks.io ping   │
+   │ backup  200 / 503   │ │ (Brevo, per run)   │  │ success or /fail       │
+   └─────────────────────┘ └────────────────────┘  └────────────────────────┘
 ```
 
 Two facts the diagram is meant to make obvious:
 
 1. **The backup path is one-way.** The runner creates and encrypts; it never has
    the private key and never decrypts.
-2. **R2 is the only destination since 2026-11-30.** The Google Drive column in
-   the diagram is retired, and the laptop makes no offsite copy at all. When a
-   second remote is configured the rule still holds: every configured destination
-   must verify or the run fails.
+2. **R2 is the only destination since 2026-11-30.** There is no Google Drive or
+   OneDrive column: both are retired, and the laptop makes no offsite copy at all.
+   When a second remote is configured the rule still holds: every configured
+   destination must verify or the run fails.
 
 ---
 
@@ -233,12 +237,13 @@ For each remote, `syncOffsite()`:
    - removes the temp file in a `finally`.
 4. `pruneRemote()` applies retention only after verification succeeds.
 
-The workflow supplies Drive through environment variables:
+The workflow supplies Cloudflare R2 through environment variables — the only offsite
+destination. It carries no Google Drive credential:
 
-- `RCLONE_CONFIG_GDRIVE_TYPE=drive`
-- `RCLONE_CONFIG_GDRIVE_SCOPE=drive.file`
-- `RCLONE_CONFIG_GDRIVE_TOKEN` from `RCLONE_DRIVE_TOKEN_DEDICATED`
-- `RCLONE_DRIVE_CLIENT_ID`, `RCLONE_DRIVE_CLIENT_SECRET`
+- `RCLONE_CONFIG_R2_TYPE=s3`, provider `Cloudflare`, region `auto`
+- `RCLONE_CONFIG_R2_ACCESS_KEY_ID` / `RCLONE_CONFIG_R2_SECRET_ACCESS_KEY`
+- `RCLONE_CONFIG_R2_ENDPOINT`
+- `RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true`
 
 It supplies R2 only when **all three** of `BACKUP_R2_ACCESS_KEY_ID`,
 `BACKUP_R2_SECRET_ACCESS_KEY`, `BACKUP_R2_ENDPOINT` are present. A partial set
@@ -250,8 +255,8 @@ fails the job before the dump.
 records one result per remote:
 
 ```js
-{ name: 'gdrive', remote: 'gdrive:InventoryAI-Backups', status: 'verified', detail: null }
-{ name: 'r2',     remote: 'r2:inventoryai-backups/backups', status: 'failed', detail: '...' }
+{ name: 'r2', remote: 'r2:inventoryai-backups/backups', status: 'verified', detail: null }
+// A second remote would add its own entry here; none is configured today.
 ```
 
 `allVerified` is `true` only when there is at least one destination, every
@@ -266,21 +271,29 @@ destination is `verified`, and none failed.
 
 ### Step 10 — Retention and pruning
 
-`planRetention(names, { daily: 14, weekly: 4, monthly: 3, protect })` in
+`planRetention(names, { maxAgeDays: 7, now, protect })` in
 `backup/retention.mjs`:
 
 - parses names of the exact form
   `<database>-<YYYYMMDD>T<HHMMSS>Z.tar.gz.gpg`;
-- keeps the newest archive in each of the **14 most recent UTC days**, the **4
-  most recent ISO weeks**, and the **3 most recent calendar months**;
-- the keep set is the **union**, so one bucket never deletes another's archive;
+- **age is the policy**: every archive younger than 7 days is kept, and every
+  archive older than 7 days is removed. A count of files is not a limit, so a
+  four-runs-a-day schedule keeps four recovery points a day;
+- the count buckets (`daily` / `weekly` / `monthly`) still exist for a caller
+  that omits the window, but they no longer decide anything when `maxAgeDays` is
+  set;
 - always keeps the newest archive and anything passed in `protect` (the archive
-  just created);
+  just created), even when it is past the window;
 - never deletes an unrecognised file;
 - deletes an archive and its sidecar together, archive first.
 
 Retention runs independently in the local archive directory, the local copy
-directory, and each verified remote.
+directory, and each verified remote — and **only after** the new archive has
+been uploaded and its read-back SHA-256 has matched. A run that fails to upload
+or verify never reaches the prune, so the older copy stays the newest good one.
+The remote pass records every attempt in `backup_runs.deletions[]` and its own
+summary in `backup_runs.retention`; a refused deletion is recorded as `failed`
+with the provider's message instead of being reported as done.
 
 ### Step 11 — The run is recorded
 
@@ -351,12 +364,12 @@ The workflow therefore passes `--skip-if-recent=5` unless its `force` input is t
 A duplicate delivery inside the window is still a clean no-op — no second archive, no
 second run row, no second email.
 
-**Retention had to follow.** `planRetention()` keeps one name per bucket period, so
-a 14-slot daily bucket holds one archive per UTC day. With four runs a day the 06:05
-run would have pruned the 00:05 archive it replaced. `--recent=8` (/`BACKUP_RETENTION_RECENT`)
-adds the eight newest archives to the keep set unconditionally — two days of intraday
-recovery points on top of the 14/4/3 union. The default is `0`, which is exactly the
-old daily policy.
+**Retention is an age ceiling, not a count.** `--max-age-days=7`
+(`BACKUP_RETENTION_MAX_AGE_DAYS`) keeps every archive younger than seven days and
+deletes only what is past it, so four runs a day means four recovery points a day
+instead of one per UTC day. The count buckets (`--recent`, daily/weekly/monthly) remain
+available to a caller that omits the window, but the workflow always passes it. Cleanup
+runs inside the verified remote pass, after the read-back digest matches.
 
 > The older owner guide still says the guard checks only the primary remote.
 > That is no longer true; see [`security-and-limitations.md`](security-and-limitations.md) §7.
@@ -433,9 +446,9 @@ connection is opened.
 - GPG encryption to the public key.
 - SHA-256 sidecar for the encrypted archive.
 - rclone upload, read-back and digest verification.
-- Google Drive and Cloudflare R2 destinations.
+- Cloudflare R2 as the only offsite destination (Google Drive retired 2026-11-30).
 - Same-day guard across all configured destinations.
-- 14/4/3 retention in every destination.
+- 7-day age retention in every destination, applied only after a verified upload.
 - `backup_runs` history, freshness endpoint, failure alerts, heartbeat.
 - `--verify`, `restore:db`, `drill:restore`.
 - Windows local archive task scripts (no offsite copy since 2026-11-30).
@@ -459,10 +472,10 @@ connection is opened.
 ### Legacy or unused
 
 - **`mongodump`** — never invoked. The exporter is the project's own Node code.
-- **R2 has no remote on this laptop** — `rclone listremotes` answered only
-  `gdrive:` and `gdrive2:` on 2026-11-30. A manual download needs an `r2` remote
-  added first, or the Cloudflare dashboard. The workflow uses its own R2
-  credential, which this laptop does not have
-  definition from the laptop's.
+- **`gdrive:` / `gdrive2:` remotes** — retired with the Google Drive leg on
+  2026-11-30. An `r2` remote is configured in the repository's `server/.env`
+  (`RCLONE_CONFIG_R2_*`), and `rclone lsf r2:inventoryai-backups/backups` works
+  from this laptop when those values are exported. The Cloudflare dashboard lists
+  the same objects.
 - **`BACKUP_TRIGGER=SCHEDULED` on a local run** — refused; a local run is
   recorded as `MANUAL`. Only a GitHub `schedule` event can claim `SCHEDULED`.

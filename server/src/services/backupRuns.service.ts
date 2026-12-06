@@ -50,6 +50,30 @@ export type BackupRunDestination = {
   detail: string | null;
 };
 
+export type BackupRunDeletion = {
+  name: string;
+  status: 'deleted' | 'failed';
+  detail: string | null;
+};
+
+/**
+ * The age-based cleanup's recorded result.
+ *
+ * `expired` is what the policy identified for removal; `deleted` is what the object store
+ * confirmed; `failed` carries the provider's own message for everything it refused. A
+ * console must never present the first as the third.
+ */
+export type BackupRetentionSummary = {
+  maxAgeDays: number;
+  remote: string | null;
+  archivesBefore: number | null;
+  archivesAfter: number | null;
+  expired: string[];
+  deleted: string[];
+  failed: { name: string; detail: string | null }[];
+  executedAt: string | null;
+};
+
 export type BackupRunRecord = {
   runId: string;
   trigger: BackupRunTrigger;
@@ -62,6 +86,8 @@ export type BackupRunRecord = {
   offsite: BackupRunOffsite;
   destinations: BackupRunDestination[];
   pruned: string[];
+  deletions: BackupRunDeletion[];
+  retention: BackupRetentionSummary | null;
   detail: string | null;
   /** What the runtime said about who started this run; `null` when it said nothing. */
   provenance: BackupRunProvenance | null;
@@ -88,6 +114,8 @@ export type FinishRunInput = {
   offsite?: BackupRunOffsite;
   destinations?: BackupRunDestination[];
   pruned?: string[];
+  deletions?: BackupRunDeletion[];
+  retention?: BackupRetentionSummary | null;
   detail?: string | null;
 };
 
@@ -116,6 +144,60 @@ function normaliseDestinations(value: unknown): BackupRunDestination[] {
       };
     })
     .filter((entry): entry is BackupRunDestination => entry !== null);
+}
+
+function normaliseDeletions(value: unknown): BackupRunDeletion[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .slice(0, 100)
+    .map((entry): BackupRunDeletion | null => {
+      if (!entry || typeof entry !== 'object') return null;
+      const raw = entry as { name?: unknown; status?: unknown; detail?: unknown };
+      const name = clip(raw.name, 200);
+      if (!name) return null;
+      // Anything that is not an explicit confirmation is reported as failed, because
+      // claiming a deletion the provider did not confirm is the one error that matters.
+      return {
+        name,
+        status: raw.status === 'deleted' ? 'deleted' : 'failed',
+        detail: clip(raw.detail, 300),
+      };
+    })
+    .filter((entry): entry is BackupRunDeletion => entry !== null);
+}
+
+function stringList(value: unknown, max: number): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((name): name is string => typeof name === 'string').map((name) => name.slice(0, 200)).slice(0, max);
+}
+
+function normaliseRetention(value: unknown): BackupRetentionSummary | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  const maxAgeDays = Number(raw.maxAgeDays);
+  if (!Number.isFinite(maxAgeDays) || maxAgeDays <= 0) return null;
+  const before = Number(raw.archivesBefore);
+  const after = Number(raw.archivesAfter);
+  return {
+    maxAgeDays,
+    remote: clip(raw.remote, 200),
+    archivesBefore: Number.isFinite(before) && before >= 0 ? Math.trunc(before) : null,
+    archivesAfter: Number.isFinite(after) && after >= 0 ? Math.trunc(after) : null,
+    expired: stringList(raw.expired, 100),
+    deleted: stringList(raw.deleted, 100),
+    failed: Array.isArray(raw.failed)
+      ? raw.failed
+          .slice(0, 100)
+          .map((entry) => {
+            if (!entry || typeof entry !== 'object') return null;
+            const item = entry as { name?: unknown; detail?: unknown };
+            const name = clip(item.name, 200);
+            return name ? { name, detail: clip(item.detail, 300) } : null;
+          })
+          .filter((entry): entry is { name: string; detail: string | null } => entry !== null)
+      : [],
+    executedAt: iso(raw.executedAt),
+  };
 }
 
 function clip(value: unknown, max: number): string | null {
@@ -147,6 +229,8 @@ export async function startBackupRunRecord(input: StartRunInput): Promise<void> 
         sizeBytes: null,
         offsite: 'unknown',
         pruned: [],
+        deletions: [],
+        retention: null,
         archiveDir: clip(input.archiveDir, 500),
         copyDir: clip(input.copyDir, 500),
         host: clip(input.host, 120),
@@ -186,6 +270,8 @@ export async function finishBackupRunRecord(input: FinishRunInput): Promise<void
       ? input.pruned.filter((name) => typeof name === 'string').map((name) => name.slice(0, 200)).slice(0, 50)
       : [];
   }
+  if (input.deletions !== undefined) set.deletions = normaliseDeletions(input.deletions);
+  if (input.retention !== undefined) set.retention = normaliseRetention(input.retention);
   await BackupRun.updateOne({ runId }, { $set: set }, { upsert: false }).exec();
 }
 
@@ -202,6 +288,8 @@ type BackupRunRow = {
   offsite?: unknown;
   destinations?: unknown;
   pruned?: unknown;
+  deletions?: unknown;
+  retention?: unknown;
   detail?: unknown;
   provenance?: unknown;
   alert?: { kind?: unknown; sentAt?: unknown; error?: unknown } | null;
@@ -229,6 +317,8 @@ function toRecord(row: BackupRunRow, now: number): BackupRunRecord {
     offsite: (row.offsite as BackupRunOffsite) ?? 'unknown',
     destinations: normaliseDestinations(row.destinations),
     pruned: Array.isArray(row.pruned) ? row.pruned.filter((n): n is string => typeof n === 'string') : [],
+    deletions: normaliseDeletions(row.deletions),
+    retention: normaliseRetention(row.retention),
     detail: typeof row.detail === 'string' ? row.detail : null,
     provenance: normaliseProvenance(row.provenance),
     alert: {

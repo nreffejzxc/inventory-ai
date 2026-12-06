@@ -27,6 +27,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { listBackupRunRecords } from './backupRuns.service.ts';
+import { scheduledCadence } from './backupFreshness.service.ts';
 
 /** Refusals carry their own status so the controller can answer without a translation table. */
 export class PlatformBackupError extends Error {
@@ -42,7 +43,7 @@ export class PlatformBackupError extends Error {
 }
 
 const DEFAULT_TASK_NAME = 'InventoryAI Daily Encrypted Database Backup';
-const RETENTION = Object.freeze({ daily: 14, weekly: 4, monthly: 3 });
+const RETENTION = Object.freeze({ maxAgeDays: 7 });
 const ARCHIVE_NAME = /^[A-Za-z0-9_.]+-\d{8}T\d{6}Z\.tar\.gz\.gpg$/;
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -89,7 +90,7 @@ export type BackupConfig = {
   timeZone: string;
   archiveDir: string;
   copyDir: string;
-  retention: { daily: number; weekly: number; monthly: number };
+  retention: { maxAgeDays: number };
 };
 
 export function defaultConfig(): BackupConfig {
@@ -327,6 +328,24 @@ async function listArchives(
   return rows.sort((a, b) => b.name.localeCompare(a.name));
 }
 
+export type BackupDeletion = {
+  name: string;
+  status: 'deleted' | 'failed';
+  detail: string | null;
+};
+
+/** The age-based cleanup's own result, as the runner recorded it. */
+export type BackupRetentionRun = {
+  maxAgeDays: number;
+  remote: string | null;
+  archivesBefore: number | null;
+  archivesAfter: number | null;
+  expired: string[];
+  deleted: string[];
+  failed: { name: string; detail: string | null }[];
+  executedAt: string | null;
+};
+
 export type BackupRun = {
   startedAt: string;
   finishedAt: string | null;
@@ -340,6 +359,10 @@ export type BackupRun = {
   offsite?: string;
   sizeBytes?: number | null;
   pruned?: string[];
+  /** Every object the cleanup tried to remove, and what the store confirmed. */
+  deletions?: BackupDeletion[];
+  /** The 7-day policy's summary for this run; absent on runs that never cleaned up. */
+  retention?: BackupRetentionRun | null;
 };
 
 /** Runs recorded by the scheduler wrapper's log, newest first. */
@@ -419,12 +442,40 @@ export type BackupReport = {
   schedule: {
     time: string;
     timeZone: string;
-    retention: { daily: number; weekly: number; monthly: number };
+    retention: { maxAgeDays: number };
     task: TaskState;
   };
   archives: BackupArchive[];
   runs: BackupRun[];
   history: BackupHistory;
+  /**
+   * The age policy and what its last recorded passes did.
+   *
+   * This comes from the runner's own R2 listing, not from this host's archive directory:
+   * an API instance cannot see the object store, and the laptop cannot see it either.
+   */
+  cleanup: {
+    policy: { maxAgeDays: number };
+    latest: (BackupRetentionRun & { runId: string; startedAt: string }) | null;
+    history: {
+      runId: string;
+      startedAt: string;
+      outcome: BackupRun['outcome'];
+      retention: BackupRetentionRun;
+      deletions: BackupDeletion[];
+    }[];
+  };
+  /**
+   * How many SCHEDULED runs landed in the trailing 24 hours. `missed` is the same condition
+   * `/api/health/backup` answers 503 for, so the console and the alarm cannot disagree.
+   */
+  cadence: {
+    windowHours: number;
+    required: number;
+    scheduledRuns: number;
+    missed: boolean;
+    detail: string;
+  };
   asOf: string;
 };
 
@@ -469,10 +520,22 @@ export async function getBackupReport(): Promise<BackupReport> {
       offsite: record.offsite,
       sizeBytes: record.sizeBytes,
       pruned: record.pruned,
+      deletions: record.deletions,
+      retention: record.retention,
     }));
   } catch (error) {
     durableError = (error as Error).message;
   }
+
+  // The cadence alarm reads the same durable rows as the freshness endpoint. When the history
+  // itself is unreadable, no shortfall is claimed — there is no evidence either way, and the
+  // detail says so rather than inventing a count.
+  const cadence = scheduledCadence(durableRuns, new Date());
+  const cadenceDetail = durableError
+    ? `The durable run history could not be read (${durableError}), so scheduled runs cannot be counted.`
+    : cadence.missed
+      ? `${cadence.scheduledRuns} of ${cadence.required} scheduled runs landed in the last ${cadence.windowHours} hours; the schedule intends four a day.`
+      : `${cadence.scheduledRuns} scheduled runs landed in the last ${cadence.windowHours} hours (floor ${cadence.required}).`;
 
   const useDurable = durableRuns.length > 0;
   const runs = useDurable ? durableRuns : logRuns;
@@ -486,6 +549,21 @@ export async function getBackupReport(): Promise<BackupReport> {
         ? `The durable run history could not be read (${durableError}); showing the scheduler log on this host.`
         : 'No durable run record exists yet; showing the scheduler log on this host.',
   };
+
+  // THE CLEANUP'S OWN EVIDENCE, NOT THIS HOST'S FILESYSTEM. R2 is the only automated
+  // destination, so the console reports what the runner listed and deleted there. A run
+  // without a retention summary is not counted, and a record whose summary the schema
+  // does not accept is dropped rather than shown as a policy that never ran.
+  const cleanupHistory = durableRuns
+    .filter((run) => run.retention)
+    .map((run) => ({
+      runId: run.runId ?? '',
+      startedAt: run.startedAt,
+      outcome: run.outcome,
+      retention: run.retention as BackupRetentionRun,
+      deletions: run.deletions ?? [],
+    }));
+  const newestCleanup = cleanupHistory.length > 0 ? cleanupHistory[0]! : null;
 
   if (!archiveDirExists) {
     warnings.push(
@@ -522,6 +600,22 @@ export async function getBackupReport(): Promise<BackupReport> {
     archives,
     runs,
     history,
+    cleanup: {
+      policy: { maxAgeDays: config.retention.maxAgeDays },
+      latest: newestCleanup
+        ? {
+            ...newestCleanup.retention,
+            runId: newestCleanup.runId,
+            startedAt: newestCleanup.startedAt,
+          }
+        : null,
+      history: cleanupHistory,
+    },
+    cadence: {
+      ...cadence,
+      missed: durableError === null ? cadence.missed : false,
+      detail: cadenceDetail,
+    },
     asOf: new Date().toISOString(),
   };
 }
