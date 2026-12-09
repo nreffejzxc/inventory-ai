@@ -14,10 +14,9 @@ name: backup-daily
 # points a day instead of one. Two things had to change with it, and neither is the
 # cron line itself. `--skip-if-today` would have made three of the four runs a
 # no-op ("today already exists"), so the guard is now `--skip-if-recent=5`: skip only
-# when every destination holds an archive younger than five hours. And a 14-slot
-# daily bucket keeps one name per UTC day, so each run would have pruned the
-# intraday copy before it — `--recent=8` keeps the eight newest archives whole
-# (two days of four) on top of the 14/4/3 union.
+# when every destination holds an archive younger than five hours. Retention is a
+# 7-day age ceiling, not a count: `--max-age-days=7` keeps every archive younger
+# than seven days — four a day — and deletes only what is past it.
 #
 # WHAT MAKES A RUN COUNT. Not this job succeeding. `backup:daily --cloud` writes
 # `offsite: 'verified'` only after the archive has been re-downloaded from
@@ -160,9 +159,15 @@ jobs:
           # `inputs.force` is empty for a scheduled run, so the schedule always keeps the
           # interval guard; only an explicit dispatch with force=true skips it.
           args=(--cloud="$BACKUP_CLOUD_REMOTE")
-          # EIGHT NEWEST ARCHIVES ARE KEPT WHOLE. Four runs a day against a 14-slot daily
-          # bucket means one name per UTC day survives that bucket; without this window
-          # the 06:05 run would prune the 00:05 archive it just replaced.
+          # A STRICT 7-DAY AGE CEILING. Any archive older than seven days is deleted from
+          # R2 with its sidecar after this run's upload has been read back and matched;
+          # anything younger, and the newest archive, is kept. Age — not a count of files —
+          # is the policy, so a four-runs-a-day schedule keeps four recovery points a day
+          # instead of pruning three of them as "a second archive of the day".
+          args+=(--max-age-days=7)
+          # EIGHT NEWEST ARCHIVES STAY PROTECTED even if a stalled schedule made them older
+          # than the window. Age decides what is eligible; this window is the explicit
+          # "newest recovery points are never deleted" guarantee the audit asked to preserve.
           args+=(--recent=8)
           if [ "${{ inputs.force }}" != "true" ]; then
             args+=(--skip-if-recent=5)

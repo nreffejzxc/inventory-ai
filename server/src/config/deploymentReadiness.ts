@@ -262,4 +262,10 @@ export function buildInfo(
   };
 }
 
-export default { integrationReport, deploymentLine, deploymentNotes, proxyTrustNote, buildInfo };
+export default {
+  integrationReport,
+  deploymentLine,
+  deploymentNotes,
+  proxyTrustNote,
+  buildInfo,
+};

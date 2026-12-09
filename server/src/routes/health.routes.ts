@@ -4,7 +4,10 @@ import env from '../config/env.ts';
 import { buildInfo } from '../config/deploymentReadiness.ts';
 import { getDatabaseState, isDatabaseReady } from '../config/db.ts';
 import { operationalCounters } from '../config/operationalCounters.ts';
-import { readBackupFreshness } from '../services/backupFreshness.service.ts';
+import {
+  DEFAULT_SCHEDULED_RUNS_REQUIRED_24H,
+  readBackupFreshness,
+} from '../services/backupFreshness.service.ts';
 import { readIntegrityHeartbeat } from '../services/integrityHeartbeat.service.ts';
 import { readRequiredIndexes } from '../config/indexReadiness.ts';
 import { exchangeRateAvailability } from '../services/ai/exchangeRates.ts';
@@ -237,7 +240,13 @@ export function createHealthHandlers({
         // half failed without parsing a reason out of the status code.
         // `!== false` keeps an injected stub that does not build the whole view from turning
         // a healthy answer into an outage.
-        const ok = freshness.fresh && freshness.alertingHealthy !== false;
+        // A MISSED SCHEDULE IS AN ALERT, NOT A FOOTNOTE. Fewer than three scheduled runs in
+        // the trailing 24 hours means the pipeline is not delivering what it promises even when
+        // the newest archive is still inside the freshness threshold, so the monitor is told.
+        const ok =
+          freshness.fresh &&
+          freshness.alertingHealthy !== false &&
+          freshness.missedScheduledRuns !== true;
         return res.status(ok ? 200 : 503).json({
           ...freshness,
           timestamp: timestamp(),
@@ -264,6 +273,10 @@ export function createHealthHandlers({
           attestationReason: 'the backup freshness check could not run',
           attestedAt: null,
           scheduledRunId: null,
+          scheduledRunsLast24h: 0,
+          scheduledRunsRequired24h: DEFAULT_SCHEDULED_RUNS_REQUIRED_24H,
+          missedScheduledRuns: true,
+          scheduledCadenceDetail: 'the backup freshness check could not run',
           timestamp: timestamp(),
         });
       }

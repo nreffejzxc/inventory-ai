@@ -66,7 +66,7 @@ Legend:
 | SHA-256 sidecar | **Operational** | written by `backup-db-encrypted.mjs` |
 | Google Drive upload + read-back | **Retired 2026-11-30** — R2 is the only offsite destination; the code path is kept but unused | `server/scripts/backup/cloudSync.mjs` |
 | Cloudflare R2 upload + read-back | **Operational — the only offsite destination**; live proof recorded 2026-11-29 in `docs/guides/21-backup-and-restore.md` §9 | same module, enabled by workflow env |
-| Retention 14 / 4 / 3 | **Operational** | `server/scripts/backup/retention.mjs` |
+| Retention — 7-day maximum age | **Operational** — after each verified R2 upload, archives older than 7 days are deleted with their `.sha256` sidecar; the newest archive is protected | `server/scripts/backup/retention.mjs`, `.github/workflows/backup-daily.yml` |
 | Run history in MongoDB | **Operational** | `backup_runs`, `server/src/services/backupRuns.service.ts` |
 | Freshness endpoint | **Operational** | `GET /api/health/backup` |
 | Dead-man heartbeat | **Operational when the secret is set** | `server/scripts/backup/heartbeat.mjs` |
@@ -142,11 +142,11 @@ archives encrypted to them can never be read again.
 | Archive name | `<database>-<YYYYMMDD>T<HHMMSS>Z.tar.gz.gpg` |
 | Sidecar name | `<archive>.sha256` |
 | Archive contents | one gzipped Extended-JSON file per collection + `manifest.json` |
-| Retention | 14 daily, 4 weekly, 3 monthly (union of buckets), plus the 8 newest archives kept whole (`--recent=8`) |
+| Retention | **7-day maximum age** (`--max-age-days=7`): archives older than 7 days are deleted from R2 with their sidecar after a verified upload; everything younger and the newest archive are kept |
 | GitHub schedule | `5 */6 * * *` (00:05, 06:05, 12:05, 18:05 UTC — four runs a day) |
 | Laptop schedule | daily 03:00 Asia/Manila (UTC+8) |
 | Offsite destination | `r2:inventoryai-backups/backups` — the only one |
-| Manual download | needs an rclone `r2` remote; this laptop has only `gdrive:` and `gdrive2:` configured |
+| Manual download | `rclone lsf r2:inventoryai-backups/backups` works from this laptop once the `RCLONE_CONFIG_R2_*` values in `server/.env` are exported; the Cloudflare dashboard lists the same objects |
 | R2 remote | `r2:inventoryai-backups/backups` |
 | Approved restore targets | `inventoryai_test_db`, `inventoryai_dev_db` |
 | Allowed archive age for `fresh` | 30 hours (`BACKUP_MAX_AGE_HOURS`) |

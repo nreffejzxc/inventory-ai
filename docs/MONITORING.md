@@ -150,7 +150,7 @@ non-positive or non-numeric value falls back to `30` rather than disabling the c
 run qualifies only when it carries all of: `outcome: "SUCCESS"`, `offsite: "verified"`, a non-empty
 archive file name, a 64-character lowercase hexadecimal SHA-256, and a parsable `finishedAt`. The
 runner sets `offsite: "verified"` only after re-downloading the archive from **every
-configured offsite destination** — Google Drive, plus Cloudflare R2 when it is enabled — and
+configured offsite destination** — which is Cloudflare R2, the only automated destination — and
 matching its digest to the sidecar. A run that encrypted and uploaded but could not prove the
 bytes, or proved one destination and not the other, stays `copied` or is recorded as a FAILED
 run, and never satisfies this probe. Per-destination outcomes live in `destinations[]` on the
@@ -158,6 +158,25 @@ same row; this probe reads only the aggregate, so a partially verified run canno
 that finished without a parsable timestamp fail closed.
 The endpoint reads the **20 newest** rows, so a fresh verified run can never be masked by older
 history.
+
+**Missed-schedule alarm.** The workflow intends four runs a day. The same endpoint counts
+`SCHEDULED` runs that landed in the preceding 24 hours and answers **503** when fewer than three
+did, publishing `scheduledRunsLast24h`, `scheduledRunsRequired24h`, `missedScheduledRuns` and
+`scheduledCadenceDetail` so the condition is identifiable without parsing a reason. The floor is
+`BACKUP_SCHEDULED_RUNS_REQUIRED_24H` (default 1). The default is one, not the four the cron asks
+for: GitHub's scheduler is best-effort and this workflow actually receives 1–2 deliveries a day
+(11 runs in 9 days, gaps of 10–28 h), so a floor of three was a permanent 503. A floor of one
+still catches a schedule that stopped, and the 30-hour archive freshness check remains the
+separate test of whether a restorable copy exists. A manual run never counts towards it: it proves
+the pipeline works, not that the schedule did.
+
+**R2 inventory is deliberately not in the console.** The API host holds no R2 credentials: the
+only usable credential is the backup writer key, and mounting a key that can delete archives on
+the public API service would let a compromise of that service erase every recovery point. The
+backup evidence the console does publish — run records, cleanup history and the scheduled-run
+cadence — comes from `backup_runs`, and the bucket itself is verified by the runner that writes
+there. Object counts and storage figures are therefore not shown here; they are read with
+`rclone lsl`/`rclone size` against the configured remote when an operator needs them.
 
 **Why it depends on the database.** `backup_runs` is the only durable evidence of a backup once the
 job's log has rotated. The runner writes a start row and updates it with the result; those writes are

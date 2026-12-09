@@ -342,18 +342,22 @@ export async function verifyRemoteArchive(run, remote, name, expectedDigest, { t
 }
 
 /**
- * Apply 14/4/3 plus the newest `recent` archives on the remote, using the same pure
- * planner as the local pass.
+ * Apply the age window (or the count policy when no window is given) on the remote,
+ * using the same pure planner as the local pass.
  *
  * Deleting the sidecar is best-effort and happens only after its archive was
  * deleted: an orphaned sidecar is harmless, an orphaned archive is not, so the
  * order is never reversed.
  */
-export async function pruneRemote(run, remote, { counts = {}, protect = [], log = () => {} } = {}) {
+export async function pruneRemote(
+  run,
+  remote,
+  { counts = {}, maxAgeDays, now, protect = [], log = () => {} } = {},
+) {
   const archives = await listRemoteArchives(run, remote);
   if (archives.length === 0) {
     log('retain   : no archives on the remote');
-    return { removed: [], kept: 0 };
+    return { removed: [], kept: 0, scanned: 0, expired: [], deletions: [] };
   }
   const plan = planRetention(
     archives.map((entry) => entry.name),
@@ -364,20 +368,91 @@ export async function pruneRemote(run, remote, { counts = {}, protect = [], log 
       // A sub-daily schedule needs this on the remote as much as on the local disk:
       // without it the intraday archives are pruned by the next run of the same day.
       recent: counts.recent ?? 0,
+      // When supplied, age is the removal rule and the count buckets are reported only.
+      // `now` is what the age is measured against; a test may pass it, and the runner
+      // always does, so the window cannot drift with the newest archive's own timestamp.
+      ...(maxAgeDays === undefined ? {} : { maxAgeDays }),
+      ...(now === undefined ? {} : { now }),
       protect,
     },
   );
+  // A REFUSED DELETION IS RECORDED, NOT THROWN. One object the provider refuses must not
+  // abort the rest of the cleanup, and must not discard the evidence of what was already
+  // removed. Every attempt appears in `deletions[]` as `deleted` or `failed` with the
+  // provider's own message, and `removed` names only what actually went.
+  const deletions = [];
+  const removed = [];
   for (const name of plan.remove) {
-    await run(['deletefile', `${remote}/${name}`]);
-    await run(['deletefile', `${remote}/${name}.sha256`]).catch(() => {});
-    log(`prune    : removed ${name} (+ sidecar) from the remote`);
+    try {
+      await run(['deletefile', `${remote}/${name}`]);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      deletions.push({ name, status: 'failed', detail });
+      log(`prune    : could not remove ${name} from the remote — ${detail}`, 'error');
+      // Its sidecar stays with it: an orphaned sidecar is harmless, an orphaned archive is
+      // not, so the pair is retried together next run.
+      continue;
+    }
+    removed.push(name);
+    deletions.push({ name, status: 'deleted', detail: null });
+    try {
+      await run(['deletefile', `${remote}/${name}.sha256`]);
+      deletions.push({ name: `${name}.sha256`, status: 'deleted', detail: null });
+      log(`prune    : removed ${name} (+ sidecar) from the remote`);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      deletions.push({ name: `${name}.sha256`, status: 'failed', detail });
+      log(`prune    : removed ${name}; its sidecar could not be removed — ${detail}`, 'error');
+    }
   }
   log(
-    `retain   : ${plan.keep.length} archive(s) kept on the remote (daily ${plan.buckets.daily.length}/${counts.daily ?? RETENTION_DEFAULTS.daily}, ` +
-      `weekly ${plan.buckets.weekly.length}/${counts.weekly ?? RETENTION_DEFAULTS.weekly}, ` +
-      `monthly ${plan.buckets.monthly.length}/${counts.monthly ?? RETENTION_DEFAULTS.monthly})`,
+    maxAgeDays === undefined
+      ? `retain   : ${plan.keep.length} archive(s) kept on the remote (daily ${plan.buckets.daily.length}/${counts.daily ?? RETENTION_DEFAULTS.daily}, ` +
+          `weekly ${plan.buckets.weekly.length}/${counts.weekly ?? RETENTION_DEFAULTS.weekly}, ` +
+          `monthly ${plan.buckets.monthly.length}/${counts.monthly ?? RETENTION_DEFAULTS.monthly})`
+      : `retain   : ${plan.keep.length} archive(s) kept on the remote (max age ${maxAgeDays}d, ${plan.expired.length} expired)`,
   );
-  return { removed: plan.remove, kept: plan.keep.length };
+  return {
+    removed,
+    kept: plan.keep.length,
+    scanned: archives.length,
+    expired: plan.expired,
+    deletions,
+  };
+}
+
+/**
+ * The cleanup summary a run record may carry, or null.
+ *
+ * ONLY A VERIFIED DESTINATION CAN PRODUCE ONE. Upload, read-back and prune all happen inside
+ * `syncOffsite`, so `status: 'verified'` is the only state in which a prune could have run
+ * against confirmed bytes. A failed destination must leave the summary null: a summary with an
+ * execution time and empty counts would read as "cleanup ran and had nothing to delete", which
+ * is exactly the opposite of what an unverified upload means.
+ *
+ * `deleted` names only archives the provider confirmed; a refused sidecar stays in `failed`
+ * with its own message, so a partially successful pass is reported as partial.
+ */
+export function summarizeRetention(destinations, { maxAgeDays, now = new Date() } = {}) {
+  const days = Number(maxAgeDays);
+  if (!Number.isFinite(days) || days <= 0) return null;
+  const verified = (destinations ?? []).find((entry) => entry && entry.status === 'verified') ?? null;
+  if (!verified) return null;
+  const executedAt = now instanceof Date ? now : new Date(now);
+  if (Number.isNaN(executedAt.getTime())) return null;
+  const failed = (verified.deletions ?? [])
+    .filter((entry) => entry && entry.status === 'failed' && typeof entry.name === 'string')
+    .map((entry) => ({ name: entry.name, detail: entry.detail ?? null }));
+  return {
+    maxAgeDays: days,
+    remote: verified.remote ?? null,
+    archivesBefore: verified.scanned ?? null,
+    archivesAfter: verified.kept ?? null,
+    expired: verified.expired ?? [],
+    deleted: verified.pruned ?? [],
+    failed,
+    executedAt: executedAt.toISOString(),
+  };
 }
 
 /**
@@ -398,6 +473,8 @@ export async function syncOffsite({
   remote,
   archive,
   counts = {},
+  maxAgeDays,
+  now,
   log = () => {},
   tmpDir,
 }) {
@@ -405,12 +482,22 @@ export async function syncOffsite({
   const uploaded = await uploadArchive(run, remote, archive, log);
   const verifiedDigest = await verifyRemoteArchive(run, remote, uploaded.name, expected, { tmpDir });
   log(`verified : ${uploaded.name} re-downloaded from ${remote} and matched its SHA-256`);
-  const retention = await pruneRemote(run, remote, { counts, protect: [uploaded.name], log });
+  const retention = await pruneRemote(run, remote, {
+    counts,
+    maxAgeDays,
+    now,
+    protect: [uploaded.name],
+    log,
+  });
   return {
     name: uploaded.name,
     digest: verifiedDigest,
     size: uploaded.size,
     pruned: retention.removed,
+    deletions: retention.deletions,
+    scanned: retention.scanned,
+    kept: retention.kept,
+    expired: retention.expired,
     verified: true,
   };
 }
@@ -456,6 +543,10 @@ export async function syncDestinations({ remotes = [], sync, log = () => {} }) {
         archive: synced.name ?? null,
         digest: synced.digest ?? null,
         pruned: synced.pruned ?? [],
+        deletions: synced.deletions ?? [],
+        scanned: synced.scanned ?? null,
+        kept: synced.kept ?? null,
+        expired: synced.expired ?? [],
       });
       log(`verified : ${name} — ${synced.name} re-downloaded and matched its SHA-256`);
     } catch (error) {
@@ -465,7 +556,19 @@ export async function syncDestinations({ remotes = [], sync, log = () => {} }) {
           : error && error.message
             ? error.message
             : String(error);
-      results.push({ name, remote, status: 'failed', detail, archive: null, digest: null, pruned: [] });
+      results.push({
+        name,
+        remote,
+        status: 'failed',
+        detail,
+        archive: null,
+        digest: null,
+        pruned: [],
+        deletions: [],
+        scanned: null,
+        kept: null,
+        expired: [],
+      });
       log(`failed   : ${name} — ${detail}`, 'error');
     }
   }
@@ -486,6 +589,7 @@ export default {
   uploadArchive,
   verifyRemoteArchive,
   pruneRemote,
+  summarizeRetention,
   syncOffsite,
   syncDestinations,
 };

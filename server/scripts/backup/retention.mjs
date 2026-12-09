@@ -1,4 +1,5 @@
-// Which encrypted archives to keep — 14 daily, 4 weekly, 3 monthly.
+// Which encrypted archives to keep — a 7-day age ceiling, or 14 daily / 4 weekly /
+// 3 monthly for a caller that passes no window.
 //
 // WHY THIS IS A SEPARATE, PURE MODULE. Retention deletes the only copy of a
 // recovery point, so the decision has to be provable without a database, a
@@ -18,6 +19,15 @@
 // every bucket, e.g. a clock jump), anything the caller explicitly protects
 // (the archive this run just created), and any name this module cannot parse —
 // an unrecognised file is not evidence that it is safe to delete.
+//
+// AN AGE WINDOW REPLACES THE COUNTS. Counts bound how many copies each period
+// keeps, and because a bucket keeps one name per day a four-runs-a-day schedule
+// loses three of today's four recovery points. `maxAgeDays` says "nothing older
+// than this", and when it is set only age decides what is removed: every archive
+// inside the window is retained, every archive past it is removed, and the three
+// protections above still win. It is off unless the caller asks for it, so a
+// caller that never passes it keeps exactly the count policy this module has
+// always applied.
 
 /** Defaults match SECURITY_CHANGE_2026-11-27.md §7. */
 export const RETENTION_DEFAULTS = Object.freeze({ daily: 14, weekly: 4, monthly: 3 });
@@ -68,10 +78,35 @@ function positiveCount(value, label) {
   return value;
 }
 
+/** A window in days. Zero is refused rather than read as "off": omit the option instead. */
+function positiveAge(value) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new TypeError(`retention maxAgeDays must be a positive number of days, got ${value}`);
+  }
+  return parsed;
+}
+
+/**
+ * The instant an age window is measured from.
+ *
+ * `now` when the caller supplies one, otherwise the newest archive's own timestamp, so
+ * the planner stays a pure function of its names and a test needs no clock. Null when
+ * there is neither: an empty directory has nothing to age out.
+ */
+function referenceDate(now, newest) {
+  if (now === undefined) return newest ? newest.at : null;
+  const value = now instanceof Date ? now : new Date(now);
+  if (Number.isNaN(value.getTime())) {
+    throw new TypeError(`retention now must be a parsable date, got ${now}`);
+  }
+  return value;
+}
+
 /**
  * @param {string[]} names archive file names in ONE directory (sidecars are ignored)
- * @param {{daily?: number, weekly?: number, monthly?: number, recent?: number, protect?: string[]}} [options]
- * @returns {{keep: string[], remove: string[], buckets: {daily: string[], weekly: string[], monthly: string[]}, unknown: string[]}}
+ * @param {{daily?: number, weekly?: number, monthly?: number, recent?: number, protect?: string[], maxAgeDays?: number, now?: Date|string|number}} [options]
+ * @returns {{keep: string[], remove: string[], buckets: {daily: string[], weekly: string[], monthly: string[]}, unknown: string[], expired: string[]}}
  */
 export function planRetention(names, options = {}) {
   const counts = {
@@ -120,14 +155,41 @@ export function planRetention(names, options = {}) {
     throw new TypeError(`retention recent must be a non-negative integer, got ${options.recent}`);
   }
 
+  // THE AGE POLICY REPLACES THE COUNT POLICY; IT DOES NOT ADD TO IT. A count bucket keeps
+  // one archive per period and drops the other intraday copies, so under a 7-day policy a
+  // four-runs-a-day schedule would delete three of today's four recovery points while none
+  // of them is a day old. When `maxAgeDays` is set the buckets are still computed for
+  // reporting, but only age decides what goes, and the protections below outrank age.
+  const maxAgeDays = options.maxAgeDays === undefined ? null : positiveAge(options.maxAgeDays);
+  const reference = maxAgeDays === null ? null : referenceDate(options.now, parsed[0] ?? null);
+
   const protectedNames = new Set(options.protect ?? []);
-  const keep = new Set([...Object.values(buckets).flat(), ...protectedNames]);
-  for (const entry of parsed.slice(0, recent)) keep.add(entry.name);
-  if (parsed.length > 0) keep.add(parsed[0].name);
+  // Collected on their own so the age cutoff below cannot take them back out of `keep`.
+  const alwaysKept = new Set(protectedNames);
+  for (const entry of parsed.slice(0, recent)) alwaysKept.add(entry.name);
+  if (parsed.length > 0) alwaysKept.add(parsed[0].name);
+
+  const keep = new Set([...Object.values(buckets).flat(), ...alwaysKept]);
+
+  let expired = [];
+  if (maxAgeDays !== null) {
+    // Keep everything, then remove only what is past the window. This is what makes
+    // "younger than seven days is retained" true regardless of how often the schedule runs.
+    keep.clear();
+    for (const entry of parsed) keep.add(entry.name);
+    for (const name of alwaysKept) keep.add(name);
+    const cutoff = reference.getTime() - maxAgeDays * 86_400_000;
+    expired = parsed
+      .filter((entry) => entry.at.getTime() < cutoff && !alwaysKept.has(entry.name))
+      .map((entry) => entry.name);
+    for (const name of expired) keep.delete(name);
+  }
 
   const keepList = parsed.filter((entry) => keep.has(entry.name)).map((entry) => entry.name);
   const remove = parsed.filter((entry) => !keep.has(entry.name)).map((entry) => entry.name);
   // Caller-protected names that are not in this directory are kept by the caller,
-  // not reported here; the list above is only what exists on disk.
-  return { keep: keepList, remove, buckets, unknown };
+  // not reported here; the list above is only what exists on disk. `expired` names what
+  // the age window itself removed, so the console can report that reason without
+  // re-deriving it; it is empty whenever no window was requested.
+  return { keep: keepList, remove, buckets, unknown, expired };
 }

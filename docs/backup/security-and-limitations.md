@@ -156,9 +156,11 @@ hostile tar archives.
 - The exporter is Node/Mongoose-based and does **not** invoke `mongodump`.
 - The workflow imports only a public key; no private-key or passphrase secret
   name appears in it.
-- Retention is 14 daily / 4 weekly / 3 monthly, implemented as a union, plus the eight
-  newest archives kept whole (`--recent=8`) for the four-runs-a-day schedule: a
-  simulated 120-day history retains **23** archives (`recent=0` retains 17).
+- Retention is a strict **7-day maximum age** (`--max-age-days=7`): every archive
+  older than seven days is deleted from R2 with its `.sha256` sidecar, and every
+  archive younger than seven days is kept, including the four runs a day. The
+  newest archive and anything the current run protects are never deleted, and a
+  cleanup runs only after the new upload's read-back SHA-256 has matched.
 - Both skip guards check **every configured destination**: `--skip-if-today` (the
   day's archive) and `--skip-if-recent=<hours>` (the newest archive's age).
 - Restore targets are exactly `inventoryai_test_db` and `inventoryai_dev_db`.

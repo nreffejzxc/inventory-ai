@@ -512,7 +512,7 @@
               </div>
               <label for="backup-copy-dir">Off-machine copy directory</label>
               <input id="backup-copy-dir" maxlength="400" required>
-              <p class="muted small">Retention is fixed by the backup policy: 14 daily, 4 weekly and 3 monthly copies, applied in both directories.</p>
+              <p class="muted small">Retention is a strict age policy: an encrypted archive older than 7 days is deleted from Cloudflare R2 with its <code>.sha256</code> sidecar, after the new upload has been read back and verified. Anything younger than 7 days and the newest archive are always kept.</p>
               <p id="backup-schedule-error" class="error" role="alert" hidden></p>
               <p id="backup-schedule-status" class="status-line" aria-live="polite"></p>
               <button id="backup-schedule-save" class="button primary" type="submit">Save schedule</button>
@@ -525,8 +525,16 @@
             <div id="backup-table" class="table-wrap"></div>
           </section>
           <section class="panel">
+            <div class="panel-head"><h2>Retention cleanup</h2><span class="muted small">From the last recorded R2 cleanup</span></div>
+            <div id="backup-cleanup-note" class="note-list"></div>
+          </section>
+          <section class="panel">
             <div class="panel-head"><h2>Recent runs</h2><span id="backup-runs-source" class="muted small">Durable run records</span></div>
             <div id="backup-runs" class="table-wrap"></div>
+          </section>
+          <section class="panel">
+            <div class="panel-head"><h2>Cleanup history</h2><span class="muted small">Per run · deleted and failed objects</span></div>
+            <div id="backup-cleanup-history" class="table-wrap"></div>
           </section>
         </section>
 

@@ -13,10 +13,10 @@
 //      reads the archive back from the remote before claiming `verified`), and
 //      optionally onto a SECOND cloud remote (`--cloud-secondary`); every
 //      configured remote is attempted, and any of them failing fails the run;
-//   3. applies the retention policy (14 daily / 4 weekly / 3 monthly, plus the newest
-//      `--recent=N` archives when a sub-daily schedule asks for intraday recovery
-//      points) in every destination, independently, never touching the archive just
-//      created.
+//   3. applies the 7-day age policy in every destination, independently, never touching
+//      the archive just created: an archive older than `--max-age-days` (7 by default) is
+//      removed with its sidecar, and everything younger is kept. A count policy is still
+//      available to a caller that omits the window, but the scheduled backup never does.
 //
 // `--local-only` IS THE ONE EXCEPTION to the off-machine requirement. It writes the
 // archive and applies retention in `--out` only, and records `offsite: 'present'`.
@@ -49,12 +49,16 @@ import {
   precheckSameDay,
   rcloneRunner,
   readSidecarDigest,
+  summarizeRetention,
   syncDestinations,
   syncOffsite,
 } from './backup/cloudSync.mjs';
 import { closeRunRecord, closeRunStore, openRunRecord } from './backup/runStore.mjs';
 
 const COMMAND = 'backup:daily';
+
+/** The maximum age of an automated backup archive, in days. */
+const RETENTION_MAX_AGE_DAYS = 7;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverRoot = path.resolve(here, '..');
 const repoRoot = path.resolve(serverRoot, '..');
@@ -154,7 +158,7 @@ async function copyArchive(archive, destinationDir) {
   return { name, digest, copied: true };
 }
 
-async function prune(directory, counts, protect) {
+async function prune(directory, counts, protect, maxAgeDays) {
   const archives = await listArchives(directory);
   if (archives.length === 0) {
     console.log(`[${COMMAND}] retain   : no archives in ${directory}`);
@@ -162,7 +166,8 @@ async function prune(directory, counts, protect) {
   }
   const plan = planRetention(
     archives.map((entry) => entry.name),
-    { ...counts, protect },
+    // Age decides when a window is configured; the count buckets are reported only.
+    { ...counts, maxAgeDays, now: new Date(), protect },
   );
   for (const name of plan.remove) {
     await rm(path.join(directory, name), { force: true });
@@ -171,8 +176,7 @@ async function prune(directory, counts, protect) {
   }
   console.log(
     `[${COMMAND}] retain   : ${plan.keep.length} archive(s) kept in ${directory} ` +
-      `(daily ${plan.buckets.daily.length}/${counts.daily}, weekly ${plan.buckets.weekly.length}/${counts.weekly}, ` +
-      `monthly ${plan.buckets.monthly.length}/${counts.monthly})`,
+      `(max age ${maxAgeDays}d, ${plan.expired.length} expired)`,
   );
   return plan.remove;
 }
@@ -188,6 +192,17 @@ let activeRunId = null;
 // is about to exit, so anything not written here is lost. `detail` is the runner's own
 // failure text, never a credential.
 let activeDestinations = null;
+
+// The per-object removal audit, kept for the failure path for the same reason. A cleanup
+// that removed three archives and then met an object the provider refused is still a run
+// whose evidence has to be written: the process is about to exit, so what is not written
+// here is lost. Only the remote reports this; a local removal that throws fails the run.
+let activeDeletions = null;
+
+// What the R2 cleanup pass itself found and did. Written to the run record so the console
+// can show the policy, the inventory before and after, and every expiry it identified
+// without reading the runner's log or this laptop's filesystem.
+let activeRetention = null;
 
 // Who this process is, as the runtime reports it. Read once: it cannot change mid-run, and
 // every row this execution writes must carry the same answer.
@@ -229,6 +244,20 @@ function parseHours(raw, flag) {
   return value;
 }
 
+/**
+ * A positive age window in days.
+ *
+ * THE SAME TRAP AS `parseHours`: `Number('7d')` is `NaN`, and a bare `NaN` compared
+ * against a cutoff would quietly delete every archive or none. A bad value fails the run.
+ */
+function parseDays(raw, flag) {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new BackupSafetyError(`${flag} must be a positive number of days, got "${raw}".`);
+  }
+  return value;
+}
+
 async function main() {
   const outDir = argValue('--out') || process.env.BACKUP_DIR || '';
   const copyDir = argValue('--copy-to') || process.env.BACKUP_COPY_DIR || '';
@@ -265,6 +294,13 @@ async function main() {
     // second archive of a day the daily bucket has already filled.
     recent: Number(argValue('--recent') || process.env.BACKUP_RETENTION_RECENT || 0),
   };
+  // THE 7-DAY CEILING. The owner replaced the count policy with a maximum age: nothing
+  // older than this survives, and anything younger does. A bad value is refused here, in
+  // the failure path that already has a run record to close, rather than read as NaN.
+  const maxAgeDays = parseDays(
+    argValue('--max-age-days') || process.env.BACKUP_RETENTION_MAX_AGE_DAYS || RETENTION_MAX_AGE_DAYS,
+    '--max-age-days',
+  );
 
   // A TYPO IN THE WINDOW IS A FAILED RUN, NOT A SILENT EXIT. `parseHours` refuses `5h` — a
   // bare Number() would read it as NaN and switch the guard off — so this run's record is
@@ -411,12 +447,23 @@ async function main() {
   const { results: offsite, failed, allVerified } = await syncDestinations({
     remotes: [cloud, secondary].filter(Boolean),
     sync: (remote) =>
-      syncOffsite({ run: rcloneRunner(), remote, archive, counts }),
+      syncOffsite({ run: rcloneRunner(), remote, archive, counts, maxAgeDays, now: new Date() }),
     log: (line, level) => (level === 'error' ? console.error : console.log)(`[${COMMAND}] ${line}`),
   });
   // Collected BEFORE the failure check, so a run that fails on one destination still
   // records what every other destination reported.
   activeDestinations = offsite.map(({ name, remote, status, detail }) => ({ name, remote, status, detail }));
+  // Collected before the failure check below, so a run that fails on a LATER step still
+  // records what its cleanup deleted and what it could not.
+  activeDeletions = offsite.flatMap((entry) => entry.deletions ?? []);
+  // The cleanup evidence, taken from a VERIFIED destination's own listing before and after
+  // its pass. A run that later fails on the local copy still leaves this behind.
+  //
+  // A FAILED DESTINATION PRODUCES NO SUMMARY. Nothing was verified, so no prune could have
+  // run against confirmed bytes; recording an execution time with empty counts would claim a
+  // cleanup that never happened. `summarizeRetention` returns null unless a destination
+  // completed upload, read-back and prune.
+  activeRetention = summarizeRetention(offsite, { maxAgeDays });
   if (failed.length > 0) {
     // Raised before the local copy and before any retention, so nothing is pruned on
     // the strength of a run that did not reach every destination.
@@ -429,8 +476,8 @@ async function main() {
   const digest = allVerified ? offsite[0].digest : copy ? copy.digest : await readSidecarDigest(archive);
 
   const pruned = [
-    ...(await prune(target, counts, [created.name])),
-    ...(copyTarget ? await prune(copyTarget, counts, [created.name]) : []),
+    ...(await prune(target, counts, [created.name], maxAgeDays)),
+    ...(copyTarget ? await prune(copyTarget, counts, [created.name], maxAgeDays) : []),
     ...offsite.flatMap((entry) => entry.pruned),
   ];
 
@@ -458,6 +505,9 @@ async function main() {
     offsite: allVerified ? 'verified' : copy && copy.copied ? 'copied' : 'present',
     destinations: activeDestinations,
     pruned,
+    // Every removal attempt, deleted or refused, and the cleanup's own summary.
+    deletions: activeDeletions ?? undefined,
+    retention: activeRetention ?? undefined,
     detail: null,
   });
 
@@ -489,6 +539,8 @@ main().catch(async (error) => {
       // the failure happened before any destination was attempted, so the field is not
       // rewritten as an empty list.
       destinations: activeDestinations ?? undefined,
+      deletions: activeDeletions ?? undefined,
+      retention: activeRetention ?? undefined,
       detail: message,
     });
     // After the record is durable, and never able to change the exit status.

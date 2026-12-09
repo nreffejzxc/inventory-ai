@@ -9,7 +9,7 @@
  *
  * WHAT COUNTS AS A BACKUP. A SUCCESS row is not enough. The row must also carry
  * the archive name and its SHA-256 and record `offsite: 'verified'`, which the
- * runner sets only after re-downloading the archive from Google Drive and
+ * runner sets only after re-downloading the archive from the destination and
  * matching the digest. A run that encrypted and uploaded but could not prove the
  * bytes therefore never satisfies the monitor.
  *
@@ -27,6 +27,30 @@ import { attestScheduledRun } from './backupProvenance.service.ts';
 
 /** One missed daily run plus slack: the schedule is daily, the alarm is not. */
 export const DEFAULT_BACKUP_MAX_AGE_HOURS = 30;
+
+/**
+ * The fewest scheduled deliveries in 24 h that still means "the schedule is working".
+ *
+ * WHY ONE AND NOT FOUR. The cron asks for four deliveries a day, but GitHub's scheduler is
+ * best-effort and this repository actually receives one to two: nine days of history showed 11
+ * scheduled runs (about 1.2/day) with gaps of 10-28 h. A floor of three therefore described a
+ * guarantee nobody makes, and answered 503 permanently — an alarm an operator learns to ignore,
+ * which is worse than no alarm. A floor of one still distinguishes "the schedule stopped" from
+ * "the schedule delivered fewer than requested", and the archive's own freshness (30 h) remains
+ * the check on whether a restorable copy exists. Raise it through
+ * `BACKUP_SCHEDULED_RUNS_REQUIRED_24H` if the trigger becomes reliable.
+ */
+export const DEFAULT_SCHEDULED_RUNS_REQUIRED_24H = 1;
+
+/** The trailing window the cadence is counted over. */
+export const SCHEDULED_CADENCE_WINDOW_HOURS = 24;
+
+export type ScheduledCadence = {
+  windowHours: number;
+  required: number;
+  scheduledRuns: number;
+  missed: boolean;
+};
 
 export type BackupFreshnessView = {
   state: 'fresh' | 'stale' | 'missing' | 'unreadable';
@@ -56,11 +80,57 @@ export type BackupFreshnessView = {
   attestationReason: string | null;
   attestedAt: string | null;
   scheduledRunId: string | null;
+  /** SCHEDULED runs that landed in the trailing 24 hours, and the floor they are judged against. */
+  scheduledRunsLast24h: number;
+  scheduledRunsRequired24h: number;
+  /** True when fewer than the floor landed; the route answers 503 so the alarm fires. */
+  missedScheduledRuns: boolean;
+  /** A sentence naming the shortfall, or null when the cadence is healthy. */
+  scheduledCadenceDetail: string | null;
 };
 
 function positiveHours(value: unknown, fallback: number): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function positiveInteger(value: unknown, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/**
+ * How many scheduled executions landed in the trailing window.
+ *
+ * Only `trigger: 'SCHEDULED'` rows count: a manual recovery run proves the pipeline works but
+ * says nothing about the schedule, and counting it would hide a schedule that stopped landing.
+ * A run is placed by its completion time (or its start when it never finished), because that
+ * is when its archive became available to a restore.
+ */
+/** The fields the cadence needs; a console row may leave the trigger unset. */
+export type CadenceRun = {
+  trigger?: string | null;
+  startedAt: string;
+  finishedAt?: string | null;
+};
+
+export function scheduledCadence(
+  runs: CadenceRun[],
+  now: Date = new Date(),
+  required = positiveInteger(process.env.BACKUP_SCHEDULED_RUNS_REQUIRED_24H, DEFAULT_SCHEDULED_RUNS_REQUIRED_24H),
+): ScheduledCadence {
+  const windowStart = now.getTime() - SCHEDULED_CADENCE_WINDOW_HOURS * 3_600_000;
+  const scheduledRuns = (runs ?? []).filter((run) => {
+    if (run.trigger !== 'SCHEDULED') return false;
+    const at = Date.parse(run.finishedAt ?? run.startedAt);
+    return Number.isFinite(at) && at >= windowStart && at <= now.getTime();
+  }).length;
+  return {
+    windowHours: SCHEDULED_CADENCE_WINDOW_HOURS,
+    required,
+    scheduledRuns,
+    missed: scheduledRuns < required,
+  };
 }
 
 function isVerified(record: BackupRunRecord): boolean {
@@ -100,6 +170,10 @@ export async function readBackupFreshness({
     attestationReason: null,
     attestedAt: null,
     scheduledRunId: null,
+    scheduledRunsLast24h: 0,
+    scheduledRunsRequired24h: DEFAULT_SCHEDULED_RUNS_REQUIRED_24H,
+    missedScheduledRuns: false,
+    scheduledCadenceDetail: null,
   };
 
   let runs: BackupRunRecord[];
@@ -111,6 +185,18 @@ export async function readBackupFreshness({
       state: 'unreadable',
       fresh: false,
       detail: `the backup run history could not be read (${(error as Error).message})`.slice(0, 300),
+      // With no readable history the cadence cannot be counted; the detail says that rather
+      // than claiming a healthy number that was never observed.
+      scheduledRunsLast24h: 0,
+      // The configured floor still applies: an unreadable history must not also misreport
+      // the threshold an operator set.
+      scheduledRunsRequired24h: positiveInteger(
+        process.env.BACKUP_SCHEDULED_RUNS_REQUIRED_24H,
+        DEFAULT_SCHEDULED_RUNS_REQUIRED_24H,
+      ),
+      missedScheduledRuns: true,
+      scheduledCadenceDetail:
+        'the backup run history could not be read, so the scheduled cadence cannot be counted',
     };
   }
 
@@ -145,6 +231,17 @@ export async function readBackupFreshness({
     scheduledRunId: scheduledClaim ? scheduledClaim.runId : null,
   };
 
+  const cadence = scheduledCadence(runs, now);
+  const cadenceFields = {
+    scheduledRunsLast24h: cadence.scheduledRuns,
+    scheduledRunsRequired24h: cadence.required,
+    missedScheduledRuns: cadence.missed,
+    scheduledCadenceDetail: cadence.missed
+      ? `${cadence.scheduledRuns} of ${cadence.required} scheduled runs landed in the last ` +
+        `${cadence.windowHours} hours; the schedule intends four a day.`
+      : null,
+  };
+
   if (!verified) {
     return {
       ...empty,
@@ -152,6 +249,7 @@ export async function readBackupFreshness({
       lastAlertError,
       alertingHealthy,
       ...scheduled,
+      ...cadenceFields,
       state: 'missing',
       fresh: false,
       detail: latest
@@ -181,7 +279,13 @@ export async function readBackupFreshness({
     lastAlertError,
     alertingHealthy,
     ...scheduled,
+    ...cadenceFields,
   };
 }
 
-export default { DEFAULT_BACKUP_MAX_AGE_HOURS, readBackupFreshness };
+export default {
+  DEFAULT_BACKUP_MAX_AGE_HOURS,
+  DEFAULT_SCHEDULED_RUNS_REQUIRED_24H,
+  readBackupFreshness,
+  scheduledCadence,
+};
