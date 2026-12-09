@@ -309,7 +309,7 @@ it, then disable/delete the old one. Do not share a developer account across peo
 | **Support center** | Internal ticket queue, assignment, status/priority and notes | `SUPPORT`, `SUPERADMIN` |
 | **Errors & incidents** | Durable 5xx totals, groups and recent events; no request bodies | `SUPPORT`, `SECURITY`, `SUPERADMIN` |
 | **Deployments & releases** | Current commit and boot-observed history | `SUPPORT`, `SECURITY`, `SUPERADMIN` |
-| **Backups & restore** | Archive, schedule and run status, the cleanup audit, and the encryption key's expiry | All four roles (management buttons need `SUPERADMIN`) |
+| **Backups & restore** | The destination, the GitHub cron and the rate it actually delivers, freshness and alert delivery, the cleanup audit with every deletion, the newest restore drill, and the encryption key's fingerprint and expiry | All four roles (management buttons need `SUPERADMIN`) |
 | **System checks & reports** | Configuration predicates for DB, platform auth/MFA, AI, mail and Firebase | All four roles |
 | **Audit trail** | Sign-ins, MFA events, denials, report reads and lifecycle events | `SECURITY`, `SUPERADMIN` |
 | **Team management** | Administrator roster and lifecycle actions | `SUPERADMIN` |
@@ -363,7 +363,7 @@ material:
 | **Days remaining** (e.g. `412 days`) | The key is healthy: `ok` |
 | **`No expiry`** | The key records no expiration date (`no-expiry`). It cannot become due on its own, so the rotation has to be scheduled deliberately |
 | **Expired** | The key has passed its expiry date. Archives already written stay readable with its private key, but no new archive may be encrypted to it |
-| **Not checked** | The status is unavailable: no public key is configured on the API host (`BACKUP_GPG_PUBLIC_KEY` or `BACKUP_GPG_KEY_FILE`), the file cannot be read, or GnuPG cannot run there. The detail line gives the reason instead of a verdict |
+| **Not checked** | The status is unavailable: the configured key file cannot be read, or GnuPG cannot run on that host. The detail line gives the reason instead of a verdict. With no configuration at all the page reads the public key that ships in `server/assets/backup-public-key.asc`, so a host with no environment still reports the key the workflow encrypts to |
 
 The detail line names the expiry date (or `no expiration date`) and the raw status — `ok`,
 `warning`, `urgent`, `expired`, `no-expiry` or `unknown`. The **Encryption key** line below the

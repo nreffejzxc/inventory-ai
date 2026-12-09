@@ -37,6 +37,7 @@ import { fileURLToPath } from 'node:url';
 
 import { BackupSafetyError, assertBackupDir, formatBytes, sha256File } from './backup/lib.mjs';
 import { RETENTION_DEFAULTS, parseArchiveName, planRetention } from './backup/retention.mjs';
+import { RETENTION_MAX_AGE_DAYS } from './backup/retentionPolicy.mjs';
 // `cloudSync.mjs` is imported below the local helpers on purpose: the local path
 // is still the one that runs on the owner's laptop, and the cloud path is only
 // reached when a remote is configured.
@@ -58,7 +59,8 @@ import { closeRunRecord, closeRunStore, openRunRecord } from './backup/runStore.
 const COMMAND = 'backup:daily';
 
 /** The maximum age of an automated backup archive, in days. */
-const RETENTION_MAX_AGE_DAYS = 7;
+// The ceiling comes from `backup/retentionPolicy.mjs`, the same module the console reads, so the
+// policy the page states and the policy this runner enforces cannot drift apart.
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverRoot = path.resolve(here, '..');
 const repoRoot = path.resolve(serverRoot, '..');
