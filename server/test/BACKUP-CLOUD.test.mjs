@@ -1029,11 +1029,12 @@ describe('workflow and runner guards', () => {
     const verifiedAt = runner.indexOf("offsite: allVerified ? 'verified'");
     const syncAt = runner.indexOf('syncOffsite({ run: rcloneRunner(), remote, archive, counts');
     assert.ok(syncAt > 0, 'the runner must sync through syncOffsite');
-    // The active runner passes the age window and a real clock into that sync, so the
-    // cleanup the schedule relies on is the 7-day policy and not an inert default.
+    // The active runner passes the age window, a real clock and the job's own logger into
+    // that sync, so the cleanup the schedule relies on is the 7-day policy and not an inert
+    // default — and its removals reach the Actions log instead of only the run record.
     assert.match(
       runner,
-      /syncOffsite\(\{ run: rcloneRunner\(\), remote, archive, counts, maxAgeDays, now: new Date\(\) \}\)/,
+      /syncOffsite\(\{[\s\S]{0,200}?maxAgeDays,[\s\S]{0,80}?now: new Date\(\)[\s\S]{0,40}?log: destinationLog[\s\S]{0,20}?\}\)/,
     );
     assert.ok(verifiedAt > syncAt, 'verified must be recorded only after the sync ran');
 

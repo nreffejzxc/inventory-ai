@@ -444,11 +444,16 @@ async function main() {
   // destinations where one did not verify is not a dual-destination backup, so anything
   // short of all of them verified leaves `offsite` off 'verified' — the single field
   // `/api/health/backup` reads.
+  // ONE LOGGER FOR THE WHOLE DESTINATION. `syncDestinations` logs per-destination status, and
+  // `syncOffsite` logs the upload, the read-back verification and every prune it performs. Both
+  // need the same sink, or the remote cleanup runs with no line in the Actions log.
+  const destinationLog = (line, level) =>
+    (level === 'error' ? console.error : console.log)(`[${COMMAND}] ${line}`);
   const { results: offsite, failed, allVerified } = await syncDestinations({
     remotes: [cloud, secondary].filter(Boolean),
     sync: (remote) =>
-      syncOffsite({ run: rcloneRunner(), remote, archive, counts, maxAgeDays, now: new Date() }),
-    log: (line, level) => (level === 'error' ? console.error : console.log)(`[${COMMAND}] ${line}`),
+      syncOffsite({ run: rcloneRunner(), remote, archive, counts, maxAgeDays, now: new Date(), log: destinationLog }),
+    log: destinationLog,
   });
   // Collected BEFORE the failure check, so a run that fails on one destination still
   // records what every other destination reported.
