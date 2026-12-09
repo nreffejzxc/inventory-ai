@@ -6,7 +6,7 @@ that warns before a key lapses. It never asks for, prints or stores a private ke
 passphrase, and no step here puts either one on GitHub, Render, a runner log or this
 repository.
 
-Related pages: [`gpg-key-management.md`](gpg-key-management.md) explains what the pieces
+Related pages: [`gpg-key-management-guide.md`](gpg-key-management-guide.md) explains what the pieces
 are; [`key-custody.md`](key-custody.md) records where the private key and passphrase are
 kept; [`recovery-runbook.md`](recovery-runbook.md) uses them to restore an archive.
 
@@ -66,7 +66,7 @@ passphrase, and no step requires either one to be pasted anywhere except into Bi
 1. **Confirm the current state.** Run the check above. It prints the fingerprint, creation
    date and expiry. On this machine, use the native GnuPG build with the backup keyring:
    `& "C:\Program Files\GnuPG\bin\gpg.exe" --homedir "C:\Users\jeffe\.gnupg" --list-secret-keys --with-colons`
-   (Git Bash's own `gpg` cannot start an agent here; see `gpg-key-management.md` §2).
+   (Git Bash's own `gpg` cannot start an agent here; see `gpg-key-management-guide.md` §2).
 2. **Generate the replacement** with a two-year expiry, on the owner's machine, with a
    passphrase typed into pinentry — never on a command line:
    `gpg --homedir "$HOME\.gnupg" --quick-generate-key "Inventory AI DB Backup <backup@inventory-ai.local>" rsa4096 encr 2y`
@@ -92,7 +92,7 @@ passphrase, and no step requires either one to be pasted anywhere except into Bi
    the old private key from Bitwarden.
 9. **Retire the old key.** Only then: delete the old private key and passphrase from
    Bitwarden, and keep the old public key and its revocation certificate. Do not import the
-   revocation certificate; keep it, as `gpg-key-management.md` §5 explains.
+   revocation certificate; keep it, as `gpg-key-management-guide.md` §5 explains.
 
 **Do not delete the old private key at step 8.** A deleted private key cannot be recovered,
 and an archive inside retention that was encrypted to it becomes unreadable.

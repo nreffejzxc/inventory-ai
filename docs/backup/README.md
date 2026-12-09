@@ -90,6 +90,7 @@ Legend:
 | Understand the whole architecture and every step, with source references | [`architecture.md`](architecture.md) |
 | Know where the private key and passphrase are kept, and how to restore with them | [`key-custody.md`](key-custody.md) |
 | Follow GPG step by step in Git Bash — the only GPG guide: install, keys, passphrase, expiry, revoke, recovery | [`gpg-key-management-guide.md`](gpg-key-management-guide.md) |
+| Rotate the key before it expires, and read the console's key card | [`gpg-key-rotation.md`](gpg-key-rotation.md) |
 | Look up a command instead of reading the whole guide | [`gpg-command-reference.md`](gpg-command-reference.md) |
 | Recover a database: find, download, checksum, decrypt, restore | [`recovery-runbook.md`](recovery-runbook.md) |
 | Know exactly what is protected, what is not, and what would happen if the laptop died | [`security-and-limitations.md`](security-and-limitations.md) |
