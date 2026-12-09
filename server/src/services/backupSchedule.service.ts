@@ -89,7 +89,7 @@ export function readWorkflowSchedule(repoRoot: string): WorkflowSchedule {
       reason: `No workflow file at ${file}; the schedule cannot be read on this host.`,
     };
   }
-  let text = '';
+  let text: string;
   try {
     text = readFileSync(file, 'utf8');
   } catch (error) {

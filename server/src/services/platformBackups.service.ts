@@ -562,7 +562,7 @@ function readRestoreEvidence(root: string): BackupReport['restore'] {
     note: 'No restore drill report was found on this host.',
   };
   if (!existsSync(base)) return empty;
-  let entries: string[] = [];
+  let entries: string[];
   try {
     entries = readdirSync(base)
       .filter((name) => /^restore-drill-\d{4}-\d{2}-\d{2}$/.test(name))
