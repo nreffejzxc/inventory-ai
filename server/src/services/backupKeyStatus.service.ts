@@ -235,21 +235,30 @@ export function readKeyStatus(
   };
 }
 
+/**
+ * The public key to report on.
+ *
+ * THE REPOSITORY COPY IS THE FALLBACK, AND IT IS NOT A SECRET. A public key is meant to be
+ * published — it is what every archive is encrypted to. Keeping it in the tree means the console
+ * can report the key's identity and expiry on a host that holds no configuration at all, and the
+ * value it reports is the key the workflow encrypts to. A configured file that cannot be read is
+ * still an error: falling back there would hide a misconfiguration behind a plausible answer.
+ */
 function keyMaterial(): { armored: string | null; reason: string | null } {
   const inline = (process.env.BACKUP_GPG_PUBLIC_KEY ?? '').trim();
   if (inline) return { armored: inline, reason: null };
-  const file = (process.env.BACKUP_GPG_KEY_FILE ?? '').trim();
-  if (!file) {
-    return {
-      armored: null,
-      reason:
-        'No public key is configured on this host (BACKUP_GPG_PUBLIC_KEY or BACKUP_GPG_KEY_FILE).',
-    };
-  }
+  const configured = (process.env.BACKUP_GPG_KEY_FILE ?? '').trim();
+  const file = configured || path.resolve(import.meta.dirname, '../../assets/backup-public-key.asc');
   try {
     return { armored: readFileSync(file, 'utf8'), reason: null };
   } catch (error) {
-    return { armored: null, reason: `The public key file could not be read (${(error as Error).message}).` };
+    const detail = (error as Error).message;
+    return {
+      armored: null,
+      reason: configured
+        ? `The configured public key file could not be read (${detail}).`
+        : `The repository public key could not be read (${detail}).`,
+    };
   }
 }
 

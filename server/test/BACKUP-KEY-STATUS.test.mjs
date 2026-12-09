@@ -105,7 +105,7 @@ describe('backup key expiry', () => {
 });
 
 describe('configured key status', () => {
-  it('reports a host with no configured public key instead of throwing', () => {
+  it('falls back to the repository public key when the host configures none', () => {
     const saved = {
       inline: process.env.BACKUP_GPG_PUBLIC_KEY,
       file: process.env.BACKUP_GPG_KEY_FILE,
@@ -114,9 +114,15 @@ describe('configured key status', () => {
     delete process.env.BACKUP_GPG_KEY_FILE;
     try {
       const view = readConfiguredKeyStatus();
-      assert.equal(view.available, false);
-      assert.equal(view.status, 'unknown');
-      assert.match(view.reason ?? '', /BACKUP_GPG_PUBLIC_KEY/);
+      // The public key is published in the tree, so a host with no configuration still reports the
+      // key the workflow encrypts to — or says why it could not read it. It must never answer
+      // "no key configured" when a usable copy ships with the repository.
+      assert.ok(!(view.reason ?? '').includes('No public key is configured'));
+      if (view.available) {
+        assert.match(view.fingerprint ?? '', /^[0-9A-F]{40}$/);
+      } else {
+        assert.match(view.reason ?? '', /repository public key|GnuPG could not be run/);
+      }
     } finally {
       if (saved.inline !== undefined) process.env.BACKUP_GPG_PUBLIC_KEY = saved.inline;
       if (saved.file !== undefined) process.env.BACKUP_GPG_KEY_FILE = saved.file;

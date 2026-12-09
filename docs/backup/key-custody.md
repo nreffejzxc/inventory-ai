@@ -145,3 +145,36 @@ Once the export and the passphrase live off this machine, losing the laptop cost
 you the machine, not the data. That is the whole point of this page — and it is
 not true until those copies exist. On 2026-12-05 the key and the export exist;
 the off-machine copies do not.
+
+## 7. The second keyring under `%APPDATA%` (found 2026-12-09)
+
+There are **two** GnuPG home directories on this laptop, and this page described only one.
+
+| | Documented | Second copy |
+| --- | --- | --- |
+| Path | `C:\Users\jeffe\.gnupg` → junction to `Desktop\Inventory-AI-Backup-Keys\gnupg` | `%APPDATA%\gnupg` |
+| Keygrips | `A361C627…` (primary), `05F35C09…` (encryption subkey) | the same two |
+| File sizes | 422 B, 429 B | 554 B, 563 B |
+| Written | 2026-12-04 11:20 | 2026-12-05 18:26 |
+| Header | `(protected-private-key …)`, `Created: 20261204T032045` | identical |
+
+**It is the same key pair, not a second key.** `gpg --list-keys --with-keygrip` maps `A361C627…` to
+primary `E8990DA9…` and `05F35C09…` to subkey `57AD4933…81439C6B`, and `%APPDATA%\gnupg` holds exactly
+those two files. Both are passphrase-protected. The copies are 9 bytes larger, so the protection
+encoding differs — most likely a different passphrase or a different S2K setting.
+
+**Which one GnuPG uses.** `gpg --version` reports `Home: C:\Users\jeffe\.gnupg`, and `GNUPGHOME` is
+unset, so the live keyring is the junction to the Desktop folder. `%APPDATA%\gnupg` is a stray homedir
+that something created the next day, most likely a GnuPG run that resolved the Windows default home
+instead of the junction.
+
+**What it means.** Key material sits outside the custody this page describes, so the page understated
+where copies exist. If the two passphrases differ, a recovery attempt from the wrong copy fails with a
+"bad passphrase" error that looks like key damage.
+
+**What to do, in this order.**
+
+1. Open the Desktop copy and confirm the working passphrase opens it. Do not touch `%APPDATA%` first.
+2. Then either delete `%APPDATA%\gnupg` (owner approval required) or record it here as a known second
+   copy. Deleting it before step 1 could destroy the only copy a passphrase opens.
+3. Keep the USB export as the off-machine custody; a second folder on the same laptop is not one.
