@@ -55,6 +55,7 @@ what is implemented and verified from what is assumed.
 | [`backup/README.md`](backup/README.md) | The five-minute overview, status at a glance, important facts and reading order |
 | [`backup/architecture.md`](backup/architecture.md) | The complete architecture, every backup step, source references, failure behaviour, and the cloud-runner versus laptop distinction |
 | [`backup/gpg-key-management-guide.md`](backup/gpg-key-management-guide.md) | **The only GPG guide**: install, create, key ID and fingerprint, public and private key export, passphrase, encrypt and decrypt, expiry, revoke, recovery on a new machine, and the two GitHub Actions secrets |
+| [`backup/gpg-key-rotation.md`](backup/gpg-key-rotation.md) | When the archive key expires, how the console reports it, and the rotation procedure that replaces a key without losing the archives encrypted to it |
 | [`backup/gpg-command-reference.md`](backup/gpg-command-reference.md) | The short command reference: key inspection, passphrase checks, encrypt and decrypt probes, and updating the two GitHub secrets with `gh` instead of the web UI |
 | [`backup/key-custody.md`](backup/key-custody.md) | Where the private key and passphrase are kept (Bitwarden plus an offline copy), how to create and store the armoured export, and how to prove the copies work |
 | [`backup/recovery-runbook.md`](backup/recovery-runbook.md) | Find, download, checksum, decrypt, verify and restore a backup, including the restore guards and the separate-machine requirements |
