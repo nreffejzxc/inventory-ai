@@ -21,14 +21,29 @@
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
 import { listBackupRunRecords } from './backupRuns.service.ts';
-import { scheduledCadence } from './backupFreshness.service.ts';
+import {
+  readBackupFreshness,
+  scheduledCadence,
+  type BackupFreshnessView,
+} from './backupFreshness.service.ts';
 import { readConfiguredKeyStatus, type BackupKeyView } from './backupKeyStatus.service.ts';
+import {
+  observedCadence,
+  readWorkflowSchedule,
+  type ObservedCadence,
+  type WorkflowSchedule,
+} from './backupSchedule.service.ts';
+import {
+  RETENTION_MAX_AGE_DAYS,
+  RETENTION_NOTE,
+  RETENTION_RECENT,
+} from '../../scripts/backup/retentionPolicy.mjs';
 
 /** Refusals carry their own status so the controller can answer without a translation table. */
 export class PlatformBackupError extends Error {
@@ -44,7 +59,19 @@ export class PlatformBackupError extends Error {
 }
 
 const DEFAULT_TASK_NAME = 'InventoryAI Daily Encrypted Database Backup';
-const RETENTION = Object.freeze({ maxAgeDays: 7 });
+/**
+ * The retention policy, imported from the module the backup runner uses.
+ *
+ * ONE NUMBER, ONE PLACE. This service used to hold its own copy of the ceiling, so the page could
+ * state a policy the schedule did not enforce. The runner and this report now read the same
+ * module, and the note travels with the number so the page cannot show "7 days" without the
+ * newest-eight exception that goes with it.
+ */
+const RETENTION = Object.freeze({
+  maxAgeDays: RETENTION_MAX_AGE_DAYS,
+  recent: RETENTION_RECENT,
+  note: RETENTION_NOTE,
+});
 const ARCHIVE_NAME = /^[A-Za-z0-9_.]+-\d{8}T\d{6}Z\.tar\.gz\.gpg$/;
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -91,7 +118,7 @@ export type BackupConfig = {
   timeZone: string;
   archiveDir: string;
   copyDir: string;
-  retention: { maxAgeDays: number };
+  retention: { maxAgeDays: number; recent: number; note: string };
 };
 
 export function defaultConfig(): BackupConfig {
@@ -443,8 +470,36 @@ export type BackupReport = {
   schedule: {
     time: string;
     timeZone: string;
-    retention: { maxAgeDays: number };
+    retention: { maxAgeDays: number; recent: number; note: string };
+    /** The laptop's Windows task. It is NOT the scheduler that produces the archives. */
     task: TaskState;
+    /**
+     * What actually produces the archives: the GitHub Actions cron in this repository.
+     * `available: false` means the workflow file could not be read on this host, and `reason` says
+     * why — the page must not fall back to the laptop task and call it the schedule.
+     */
+    workflow: WorkflowSchedule;
+    /** The observed delivery rate, next to the expectation rather than instead of it. */
+    observed: ObservedCadence;
+  };
+  /** The one automated offsite destination, as the runner recorded it. */
+  destination: {
+    kind: 'r2';
+    remote: string | null;
+    note: string;
+  };
+  /** The freshness verdict and alert-delivery state the uptime monitor reads. */
+  health: BackupFreshnessView | { available: false; reason: string };
+  /** The newest recorded restore drill, read from the evidence directory. */
+  restore: {
+    available: boolean;
+    date: string | null;
+    archive: string | null;
+    result: string | null;
+    collections: number | null;
+    documents: number | null;
+    indexes: number | null;
+    note: string;
   };
   archives: BackupArchive[];
   runs: BackupRun[];
@@ -485,6 +540,64 @@ export type BackupReport = {
   key: BackupKeyView;
   asOf: string;
 };
+
+/**
+ * The newest recorded restore drill, read from the evidence directory.
+ *
+ * WHY FROM A FILE AND NOT FROM THE OBJECT STORE. A drill needs the private key and its passphrase,
+ * and neither may exist on an API host. What can be published is the report the drill wrote, so
+ * the console shows when an archive was last actually restored and what came back — instead of
+ * implying that an object in R2 is a tested recovery point.
+ */
+function readRestoreEvidence(root: string): BackupReport['restore'] {
+  const base = path.join(root, 'docs', 'evidence');
+  const empty = {
+    available: false,
+    date: null,
+    archive: null,
+    result: null,
+    collections: null,
+    documents: null,
+    indexes: null,
+    note: 'No restore drill report was found on this host.',
+  };
+  if (!existsSync(base)) return empty;
+  let entries: string[] = [];
+  try {
+    entries = readdirSync(base)
+      .filter((name) => /^restore-drill-\d{4}-\d{2}-\d{2}$/.test(name))
+      .sort()
+      .reverse();
+  } catch {
+    return empty;
+  }
+  for (const entry of entries) {
+    const file = path.join(base, entry, 'drill-report.json');
+    if (!existsSync(file)) continue;
+    try {
+      const report = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+      const number = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+      return {
+        available: true,
+        date: entry.replace('restore-drill-', ''),
+        archive: typeof report.archive === 'string' ? report.archive : null,
+        result: typeof report.result === 'string' ? report.result : null,
+        collections: number(report.collections),
+        documents: number(report.documents),
+        indexes: number(report.indexes),
+        note:
+          'A drill restores one archive into a scratch database and compares it with the manifest. ' +
+          'It is evidence about that archive, not about every archive in the bucket.',
+      };
+    } catch {
+      continue;
+    }
+  }
+  return {
+    ...empty,
+    note: 'The newest drill directories hold no JSON report; see docs/evidence for the written record.',
+  };
+}
 
 export async function getBackupReport(): Promise<BackupReport> {
   const { config, warnings } = readConfigFile();
@@ -590,6 +703,28 @@ export async function getBackupReport(): Promise<BackupReport> {
     // readTaskState() already reported the invalid name; the report still loads.
   }
 
+  // THE SCHEDULE THAT PRODUCES THE ARCHIVES. Read from the workflow file, because that is what
+  // GitHub executes; the Windows task above is the laptop's own, and it is disabled.
+  const workflow = readWorkflowSchedule(repoRoot);
+  const observed = observedCadence(durableRuns, new Date(), 7);
+  if (workflow.expectedPerDay !== null) {
+    observed.belowExpectation = (observed.perDay ?? 0) < workflow.expectedPerDay;
+    observed.detail += ` The cron asks for ${workflow.expectedPerDay}/day.`;
+  }
+
+  // THE SAME VERDICT THE UPTIME MONITOR POLLS, so the page and the alarm cannot disagree.
+  let health: BackupReport['health'];
+  try {
+    health = await readBackupFreshness();
+  } catch (error) {
+    health = {
+      available: false,
+      reason: `The freshness check could not run (${(error as Error).message}).`,
+    };
+  }
+
+  const restore = readRestoreEvidence(repoRoot);
+
   return {
     host: {
       available: archiveDirExists,
@@ -603,7 +738,23 @@ export async function getBackupReport(): Promise<BackupReport> {
       schedulerLog: log,
       taskName: name,
     },
-    schedule: { time: config.time, timeZone: config.timeZone, retention: config.retention, task },
+    schedule: {
+      time: config.time,
+      timeZone: config.timeZone,
+      retention: config.retention,
+      task,
+      workflow,
+      observed,
+    },
+    destination: {
+      kind: 'r2',
+      remote: newestCleanup?.retention.remote ?? null,
+      note:
+        'Cloudflare R2 is the only automated offsite destination. This API host holds no R2 ' +
+        'credential, so the object list is not read here; the counts come from the runner that does.',
+    },
+    health,
+    restore,
     archives,
     runs,
     history,

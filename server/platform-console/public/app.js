@@ -1155,6 +1155,11 @@
     var cleanupHistory = cleanup.history || [];
     var cadence = data.cadence || {};
     var key = data.key || {};
+    var workflow = schedule.workflow || {};
+    var observed = schedule.observed || {};
+    var destination = data.destination || {};
+    var health = data.health || {};
+    var restore = data.restore || {};
     var newest = archives.length ? archives[0] : null;
     var lastRun = runs.length ? runs[0] : null;
     var canManage = hasCapability('platform.admin.manage');
@@ -1188,7 +1193,12 @@
     renderCards(byId('backup-cards'), [
       { label: 'Archives on disk', value: formatNumber(archives.length), detail: host.available ? 'Encrypted, checksum re-read' : 'Not on this host', tone: host.available ? 'good' : 'warn' },
       { label: 'Newest archive', value: newest ? formatBytes(newest.sizeBytes) : '—', detail: newest ? formatTime(newest.createdAt) : 'None' },
-      { label: 'Scheduled', value: schedule.time || '—', detail: (schedule.timeZone || '') + (task.nextRunTime ? ' · next ' + formatTime(task.nextRunTime) : '') },
+      { label: 'Schedule (GitHub)', value: workflow.cron || '—', detail: workflow.expectedPerDay ? workflow.expectedPerDay + '/day requested' : (workflow.reason || 'Not readable on this host') },
+      { label: 'Delivered (7d)', value: observed.perDay != null ? observed.perDay + '/day' : '—', detail: observed.detail || 'No scheduled run recorded', tone: observed.belowExpectation ? 'warn' : 'good' },
+      { label: 'Destination', value: destination.kind ? destination.kind.toUpperCase() : '—', detail: destination.remote || 'Recorded by the runner' },
+      { label: 'Freshness', value: health.state || '—', detail: health.ageHours != null ? health.ageHours + ' h old · limit ' + health.maxAgeHours + ' h' : (health.reason || 'No verdict'), tone: health.fresh ? 'good' : 'bad' },
+      { label: 'Alerts', value: health.alertingHealthy === false ? 'Failing' : 'Delivering', detail: health.lastAlertError || 'No undelivered alert', tone: health.alertingHealthy === false ? 'bad' : 'good' },
+      { label: 'Restore test', value: restore.available ? (restore.result || 'recorded') : '—', detail: restore.available ? restore.date + ' · ' + formatNumber(restore.documents) + ' documents' : restore.note },
       { label: 'Last run', value: lastLabel, detail: lastRun ? formatTime(lastRun.startedAt) : (task.lastRunTime ? formatTime(task.lastRunTime) : 'No recorded run'), tone: lastOk ? 'good' : (lastRun || task.lastResult != null ? 'bad' : '') },
       { label: 'Retention policy', value: policy.maxAgeDays ? policy.maxAgeDays + ' days' : '—', detail: 'Age-based · R2 is the only destination' },
       { label: 'Archives in R2', value: latestCleanup && latestCleanup.archivesAfter != null ? formatNumber(latestCleanup.archivesAfter) : '—', detail: latestCleanup && latestCleanup.archivesBefore != null ? formatNumber(latestCleanup.archivesBefore) + ' before cleanup' : 'No cleanup recorded yet' },
@@ -1206,7 +1216,8 @@
       : 'This API host cannot see the archive directory, so no backup history can be reported here.');
     lines.push('Archive directory: ' + (host.archiveDir || '—'));
     lines.push('Off-machine copy: ' + (host.copyDir || '—') + (host.copyDirExists ? '' : ' (not present on this host)'));
-    lines.push('Scheduled task: ' + (host.taskName || '—'));
+    lines.push('Laptop scheduled task (not the scheduler): ' + (host.taskName || '—') + ' — ' + (task.state || 'unknown'));
+    lines.push('Archive directory on this host (local only, not the backup store): ' + (host.archiveDir || '—'));
     lines.push('Scheduler log: ' + (host.schedulerLog || '—'));
     lines.push('Run history: ' + (history.note || 'unavailable') + (history.source === 'durable' ? '' : ' (source: ' + (history.source || 'unknown') + ')'));
     lines.push('Scheduled runs (last 24 h): ' + formatNumber(cadence.scheduledRuns) + ' of ' + formatNumber(cadence.required) + (cadence.missed ? ' — MISSED-RUN ALERT' : ''));
@@ -1236,7 +1247,7 @@
         cleanupNote.appendChild(noCleanup);
       } else {
         [
-          'Policy: delete every archive older than ' + latestCleanup.maxAgeDays + ' day(s); keep the newest archive and everything younger.',
+          policy.note || ('Policy: delete every archive older than ' + latestCleanup.maxAgeDays + ' day(s); keep the newest archive and everything younger.'),
           'Executed: ' + formatTime(latestCleanup.executedAt) + (latestCleanup.remote ? ' · destination ' + latestCleanup.remote : ''),
           'Archives in R2: ' + formatNumber(latestCleanup.archivesBefore) + ' before, ' + formatNumber(latestCleanup.archivesAfter) + ' after.',
           'Expired identified: ' + (latestCleanup.expired || []).length + ' · deleted: ' + (latestCleanup.deleted || []).length + ' · failed: ' + (latestCleanup.failed || []).length + '.'
