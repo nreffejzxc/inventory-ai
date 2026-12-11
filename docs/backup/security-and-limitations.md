@@ -182,8 +182,11 @@ hostile tar archives.
   run).
 - That the current Windows Scheduled Task is registered and enabled (the scripts
   exist; the registration was not queried in this pass).
-- That the attestation monitor's Scheduled Task is registered and running (the
-  wrapper script exists; no registration script or live query was found here).
+- That anything watches `scheduledAttested`. The backup-attestation monitor was
+  removed on 2026-12-11: its wrapper lived only on an unmerged branch, the module
+  it called is in no commit, and the hourly task had failed since 2026-12-05. The
+  fields are still published by `/api/health/backup`; the uptime monitor watches
+  the endpoint's status and freshness, not this field.
 - That the private key is still passphrase-protected (recorded, not re-proved).
 - That a second machine can import the key and restore (not tested).
 - That the workflow's schedule will keep firing on time (GitHub schedules are

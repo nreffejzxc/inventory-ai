@@ -459,8 +459,6 @@ connection is opened.
   run).
 - Recovery on a **separate machine** (not tested; the export was only imported
   into a throwaway keyring on this laptop).
-- The attestation monitor's current Scheduled Task registration (the script
-  exists; the registration was not re-checked).
 
 ### Planned or proposed
 
@@ -471,6 +469,13 @@ connection is opened.
 
 ### Legacy or unused
 
+- **The backup-attestation monitor** — removed 2026-12-11. Only its wrapper
+  (`scripts/run-backup-attestation-monitor.ps1`) ever existed, and only on the
+  unmerged branch `c1afa05`; the module it called
+  (`server/scripts/monitor-backup-attestation.mjs`) is in no commit. The hourly
+  Windows task that pointed at the wrapper had failed with `MODULE_NOT_FOUND`
+  since 2026-12-05, and the task was deleted. `/api/health/backup` still publishes
+  `scheduledAttested`, `attestationReason` and `attestedAt`; nothing polls them.
 - **`mongodump`** — never invoked. The exporter is the project's own Node code.
 - **`gdrive:` / `gdrive2:` remotes** — retired with the Google Drive leg on
   2026-11-30. An `r2` remote is configured in the repository's `server/.env`
