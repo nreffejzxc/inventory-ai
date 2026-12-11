@@ -12,7 +12,7 @@
 import 'dotenv/config';
 
 import { deliverBackupAlert } from '../../src/services/backupAlerts.service.ts';
-import { listInterruptedBackupRuns } from '../../src/services/backupRuns.service.ts';
+import { listInterruptedBackupRuns, recordUndeliveredBackupAlert } from '../../src/services/backupRuns.service.ts';
 import { ensureRunStore } from './runStore.mjs';
 
 /**
@@ -54,18 +54,23 @@ async function bounded(work) {
  * local scripts use. A URL without a key refuses instead of falling back — silently
  * returning to a route known to be rejected is worse than a warning.
  */
-async function requestAlert(runId, kind) {
+export async function requestAlert(runId, kind, {
+  fetchImpl = fetch,
+  markUndelivered = recordUndeliveredBackupAlert,
+} = {}) {
   let base = (process.env.BACKUP_ALERT_API_URL || '').trim();
   while (base.endsWith('/')) base = base.slice(0, -1);
   if (!base) return deliverBackupAlert(runId, kind);
   const key = (process.env.BACKUP_ALERT_KEY || '').trim();
   if (!key) {
-    warn(`${kind} run ${runId}: BACKUP_ALERT_API_URL is set but BACKUP_ALERT_KEY is not; no alert was requested.`);
-    return { sent: false, reason: 'not-configured' };
+    const detail = 'BACKUP_ALERT_API_URL is set but BACKUP_ALERT_KEY is not; no alert was requested.';
+    warn(`${kind} run ${runId}: ${detail}`);
+    await recordUnattempted(markUndelivered, runId, detail);
+    return { sent: false, reason: 'not-configured', detail };
   }
   let response;
   try {
-    response = await fetch(`${base}/api/backup-alerts`, {
+    response = await fetchImpl(`${base}/api/backup-alerts`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-backup-alert-key': key },
       body: JSON.stringify({ runId, kind }),
@@ -76,10 +81,33 @@ async function requestAlert(runId, kind) {
   // A non-JSON body is reported by the status check below.
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
-    return { sent: false, reason: 'delivery-failed', detail: payload?.error ?? `HTTP ${response.status}` };
+    // ANY refusal means no mail left this host: a 401 is a key that does not match the one
+    // the relay expects, a 404 is a relay that was never deployed, a 503 is the relay saying
+    // ITS key is unset, a 429 is the limiter, a 500 is the delivery crashing. All of them are
+    // the operator not being told, so all of them are recorded — the write is filtered on
+    // `alert.sentAt`, so a message that did go out cannot be turned red by a lost response.
+    const detail = payload?.error ?? `HTTP ${response.status}`;
+    await recordUnattempted(markUndelivered, runId, detail);
+    return { sent: false, reason: 'delivery-failed', detail };
   }
   return { sent: payload?.sent === true, reason: payload?.reason ?? 'unknown', detail: payload?.detail ?? null };
 }
+/**
+ * Record a configuration gap on the run itself, so the monitor answers 503 instead of 200.
+ *
+ * `not-configured` used to be a warning on stderr and nothing else: the run row kept no
+ * reason, the health endpoint stayed green, and the operator learned about it only by
+ * reading a job log. Best effort — a store that cannot be written must not become the
+ * reason the runner fails.
+ */
+async function recordUnattempted(markUndelivered, runId, detail) {
+  try {
+    await markUndelivered(runId, detail);
+  } catch (error) {
+    warn(`run ${runId}: could not record the unconfigured alert path: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 
 /**
  * Report one failed run. Never throws, never rejects, never returns a value the
