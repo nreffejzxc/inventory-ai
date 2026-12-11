@@ -1204,7 +1204,7 @@
       { label: 'Archives in R2', value: latestCleanup && latestCleanup.archivesAfter != null ? formatNumber(latestCleanup.archivesAfter) : '—', detail: latestCleanup && latestCleanup.archivesBefore != null ? formatNumber(latestCleanup.archivesBefore) + ' before cleanup' : 'No cleanup recorded yet' },
       { label: 'Expired identified', value: latestCleanup ? formatNumber((latestCleanup.expired || []).length) : '—', detail: latestCleanup ? formatTime(latestCleanup.executedAt) : 'Runs after a verified upload' },
       { label: 'Deleted / failed', value: latestCleanup ? formatNumber((latestCleanup.deleted || []).length) + ' / ' + formatNumber((latestCleanup.failed || []).length) : '—', detail: latestCleanup && latestCleanup.remote ? latestCleanup.remote : 'Nothing deleted unless confirmed', tone: latestCleanup && (latestCleanup.failed || []).length > 0 ? 'bad' : (latestCleanup ? 'good' : '') },
-      { label: 'Scheduled runs (24h)', value: formatNumber(cadence.scheduledRuns) + ' / ' + formatNumber(cadence.required), detail: cadence.missed ? 'Below the configured run floor' : 'At or above the configured floor', tone: cadence.missed ? 'bad' : 'good' },
+      { label: 'Scheduled runs (24h)', value: formatNumber(cadence.scheduledRuns) + ' / ' + formatNumber(cadence.required), detail: cadence.missed ? 'Under the ' + formatNumber(cadence.required) + '/day the workflow promises' : 'At or above the ' + formatNumber(cadence.required) + '/day promise', tone: cadence.missed ? 'bad' : 'good' },
       { label: 'GPG key', value: keyLabel, detail: keyDetail, tone: keyTone }
     ]);
 

@@ -308,9 +308,10 @@ it('exposes scheduledAttested with a reason through /api/health/backup', async (
 
   const attestedView = await readBackupFreshness({
     now: NOW,
-    // Three scheduled runs inside the 24 h window, so the cadence floor is satisfied and
+    // Four scheduled runs inside the 24 h window, so the four-a-day floor is satisfied and
     // this test keeps measuring attestation rather than the missed-run alarm.
     listRuns: async () => [
+      row({ offsite: 'verified', provenance: GITHUB_SCHEDULED_PROVENANCE }),
       row({ offsite: 'verified', provenance: GITHUB_SCHEDULED_PROVENANCE }),
       row({ offsite: 'verified', provenance: GITHUB_SCHEDULED_PROVENANCE }),
       row({ offsite: 'verified', provenance: GITHUB_SCHEDULED_PROVENANCE }),

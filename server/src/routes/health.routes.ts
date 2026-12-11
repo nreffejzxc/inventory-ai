@@ -240,9 +240,10 @@ export function createHealthHandlers({
         // half failed without parsing a reason out of the status code.
         // `!== false` keeps an injected stub that does not build the whole view from turning
         // a healthy answer into an outage.
-        // A MISSED SCHEDULE IS AN ALERT, NOT A FOOTNOTE. Fewer than three scheduled runs in
-        // the trailing 24 hours means the pipeline is not delivering what it promises even when
-        // the newest archive is still inside the freshness threshold, so the monitor is told.
+        // A MISSED SCHEDULE IS AN ALERT, NOT A FOOTNOTE. Fewer than the cadence floor (four
+        // runs a day by default) in the trailing 24 hours means the pipeline is not delivering
+        // what it promises even when the newest archive is still inside the freshness threshold,
+        // so the monitor is told.
         const ok =
           freshness.fresh &&
           freshness.alertingHealthy !== false &&

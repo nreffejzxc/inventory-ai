@@ -159,16 +159,18 @@ that finished without a parsable timestamp fail closed.
 The endpoint reads the **20 newest** rows, so a fresh verified run can never be masked by older
 history.
 
-**Missed-schedule alarm.** The workflow intends four runs a day. The same endpoint counts
-`SCHEDULED` runs that landed in the preceding 24 hours and answers **503** when fewer than three
+**Missed-schedule alarm.** The workflow asks for four runs a day. The same endpoint counts
+`SCHEDULED` runs that landed in the preceding 24 hours and answers **503** when fewer than four
 did, publishing `scheduledRunsLast24h`, `scheduledRunsRequired24h`, `missedScheduledRuns` and
 `scheduledCadenceDetail` so the condition is identifiable without parsing a reason. The floor is
-`BACKUP_SCHEDULED_RUNS_REQUIRED_24H` (default 1). The default is one, not the four the cron asks
-for: GitHub's scheduler is best-effort and this workflow actually receives 1–2 deliveries a day
-(11 runs in 9 days, gaps of 10–28 h), so a floor of three was a permanent 503. A floor of one
-still catches a schedule that stopped, and the 30-hour archive freshness check remains the
-separate test of whether a restorable copy exists. A manual run never counts towards it: it proves
-the pipeline works, not that the schedule did.
+`BACKUP_SCHEDULED_RUNS_REQUIRED_24H` (default 4). The floor is the promise, not the observed
+rate: GitHub's scheduler is best-effort and this workflow currently lands 1.4–1.7 deliveries a
+day, so the endpoint answers 503 until delivery improves. That is the intended reading — a
+schedule that promises four and delivers one has stalled, and a floor of one could not see it.
+The 30-hour archive freshness check remains the separate test of whether a restorable copy
+exists, so a short cadence reports fewer recovery points than promised without hiding a good
+archive. The console shows the 24-hour count against the same four-a-day number. A manual run
+never counts towards it: it proves the pipeline works, not that the schedule did.
 
 **R2 inventory is deliberately not in the console.** The API host holds no R2 credentials: the
 only usable credential is the backup writer key, and mounting a key that can delete archives on
