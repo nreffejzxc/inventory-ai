@@ -77,7 +77,8 @@
     "eval:simple-10k": "node scripts/eval-simple-inventory-scale.mjs",
     "eval:deployed-gate": "node scripts/perf/deployed-gate.mjs",
     "backup:db:encrypted": "node scripts/backup-db-encrypted.mjs",
-    "backup:daily": "node scripts/backup-daily.mjs"
+    "backup:daily": "node scripts/backup-daily.mjs",
+    "backup:recipients": "node scripts/check-archive-recipients.mjs"
   },
   "dependencies": {
     "@simplewebauthn/server": "^13.3.3",
