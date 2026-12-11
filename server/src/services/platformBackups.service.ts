@@ -647,14 +647,20 @@ export async function getBackupReport(): Promise<BackupReport> {
     durableError = (error as Error).message;
   }
 
-  // The cadence alarm reads the same durable rows as the freshness endpoint. When the history
-  // itself is unreadable, no shortfall is claimed — there is no evidence either way, and the
-  // detail says so rather than inventing a count.
-  const cadence = scheduledCadence(durableRuns, new Date());
+  // THE SCHEDULE THAT PRODUCES THE ARCHIVES. Read from the workflow file, because that is what
+  // GitHub executes; the Windows task is the laptop's own, and it is disabled. It is read before
+  // the cadence so the page compares delivery with the promise the same file makes.
+  const workflow = readWorkflowSchedule(repoRoot);
+
+  // The cadence alarm reads the same durable rows as the freshness endpoint, against the cron's
+  // own promise (four a day) rather than a lower floor that could read green while delivery
+  // stalled. When the history itself is unreadable, no shortfall is claimed — there is no
+  // evidence either way, and the detail says so rather than inventing a count.
+  const cadence = scheduledCadence(durableRuns, new Date(), workflow.expectedPerDay ?? undefined);
   const cadenceDetail = durableError
     ? `The durable run history could not be read (${durableError}), so scheduled runs cannot be counted.`
     : cadence.missed
-      ? `${cadence.scheduledRuns} of ${cadence.required} scheduled runs landed in the last ${cadence.windowHours} hours; the schedule intends four a day.`
+      ? `${cadence.scheduledRuns} of ${cadence.required} scheduled runs landed in the last ${cadence.windowHours} hours; the workflow asks for ${workflow.expectedPerDay ?? cadence.required}/day.`
       : `${cadence.scheduledRuns} scheduled runs landed in the last ${cadence.windowHours} hours (floor ${cadence.required}).`;
 
   const useDurable = durableRuns.length > 0;
@@ -703,9 +709,6 @@ export async function getBackupReport(): Promise<BackupReport> {
     // readTaskState() already reported the invalid name; the report still loads.
   }
 
-  // THE SCHEDULE THAT PRODUCES THE ARCHIVES. Read from the workflow file, because that is what
-  // GitHub executes; the Windows task above is the laptop's own, and it is disabled.
-  const workflow = readWorkflowSchedule(repoRoot);
   const observed = observedCadence(durableRuns, new Date(), 7);
   if (workflow.expectedPerDay !== null) {
     observed.belowExpectation = (observed.perDay ?? 0) < workflow.expectedPerDay;

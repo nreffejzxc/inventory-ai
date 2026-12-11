@@ -39,7 +39,11 @@ import {
   verifyRemoteArchive,
 } from '../scripts/backup/cloudSync.mjs';
 import { planRetention } from '../scripts/backup/retention.mjs';
-import { readBackupFreshness, scheduledCadence } from '../src/services/backupFreshness.service.ts';
+import {
+  DEFAULT_SCHEDULED_RUNS_REQUIRED_24H,
+  readBackupFreshness,
+  scheduledCadence,
+} from '../src/services/backupFreshness.service.ts';
 import { createHealthHandlers, createHealthRouter } from '../src/routes/health.routes.ts';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -1130,11 +1134,12 @@ describe('GET /api/health/backup', () => {
       () =>
         readBackupFreshness({
           now,
-          // Three scheduled runs inside the 24 h window: the cadence floor this route enforces.
+          // Four scheduled runs inside the 24 h window: the four-a-day promise this route enforces.
           listRuns: async () => [
             verifiedRun(),
             verifiedRun({ runId: 'r2', startedAt: '2026-11-27T08:40:00.000Z', finishedAt: '2026-11-27T08:45:00.000Z' }),
             verifiedRun({ runId: 'r3', startedAt: '2026-11-27T10:40:00.000Z', finishedAt: '2026-11-27T10:45:00.000Z' }),
+            verifiedRun({ runId: 'r4', startedAt: '2026-11-27T11:40:00.000Z', finishedAt: '2026-11-27T11:45:00.000Z' }),
           ],
         }),
       (res, body) => {
@@ -1441,29 +1446,34 @@ describe('missed scheduled-run alert', () => {
     finishedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000 + 60_000).toISOString(),
   });
 
-  it('flags fewer than three scheduled runs in the trailing 24 hours', () => {
-    const cadence = scheduledCadence([run(2), run(8)], NOW, 3);
+  it('the default floor is the four runs a day the workflow promises', () => {
+    assert.equal(DEFAULT_SCHEDULED_RUNS_REQUIRED_24H, 4);
+    assert.equal(scheduledCadence([run(2)], NOW).required, DEFAULT_SCHEDULED_RUNS_REQUIRED_24H);
+  });
+
+  it('flags fewer than four scheduled runs in the trailing 24 hours', () => {
+    const cadence = scheduledCadence([run(2), run(8)], NOW, 4);
     assert.equal(cadence.windowHours, 24);
     assert.equal(cadence.scheduledRuns, 2);
-    assert.equal(cadence.required, 3);
+    assert.equal(cadence.required, 4);
     assert.equal(cadence.missed, true);
   });
 
-  it('does not flag three or more, and never counts manual or stale runs', () => {
-    assert.equal(scheduledCadence([run(2), run(8), run(20)], NOW, 3).missed, false);
+  it('does not flag four or more, and never counts manual or stale runs', () => {
+    assert.equal(scheduledCadence([run(2), run(8), run(20), run(22)], NOW, 4).missed, false);
     // Exactly at the floor.
-    assert.equal(scheduledCadence([run(2), run(8), run(23)], NOW, 3).scheduledRuns, 3);
+    assert.equal(scheduledCadence([run(2), run(8), run(20), run(23)], NOW, 4).scheduledRuns, 4);
 
-    const manual = scheduledCadence([run(2), run(8), run(1, 'MANUAL')], NOW, 3);
-    assert.equal(manual.scheduledRuns, 2, 'a manual run must not stand in for the schedule');
+    const manual = scheduledCadence([run(2), run(8), run(20), run(1, 'MANUAL')], NOW, 4);
+    assert.equal(manual.scheduledRuns, 3, 'a manual run must not stand in for the schedule');
     assert.equal(manual.missed, true);
 
-    const stale = scheduledCadence([run(25), run(30), run(40)], NOW, 3);
+    const stale = scheduledCadence([run(25), run(30), run(40), run(41)], NOW, 4);
     assert.equal(stale.scheduledRuns, 0);
     assert.equal(stale.missed, true);
   });
 
-  it('answers 503 with the shortfall when the floor is missed, and 200 at three', async () => {
+  it('answers 503 with the shortfall when the floor is missed, and 200 at four', async () => {
     for (const missed of [true, false]) {
       const handlers = createHealthHandlers({
         readBackup: async () => ({
@@ -1483,11 +1493,11 @@ describe('missed scheduled-run alert', () => {
           attestationReason: null,
           attestedAt: NOW.toISOString(),
           scheduledRunId: 'run-1',
-          scheduledRunsLast24h: missed ? 2 : 3,
-          scheduledRunsRequired24h: 3,
+          scheduledRunsLast24h: missed ? 2 : 4,
+          scheduledRunsRequired24h: 4,
           missedScheduledRuns: missed,
           scheduledCadenceDetail: missed
-            ? '2 of 3 scheduled runs landed in the last 24 hours; the schedule intends four a day.'
+            ? '2 of 4 scheduled runs landed in the last 24 hours; the workflow asks for 4/day.'
             : null,
         }),
       });
@@ -1503,8 +1513,8 @@ describe('missed scheduled-run alert', () => {
       if (missed) {
         assert.equal(body.missedScheduledRuns, true);
         assert.equal(body.scheduledRunsLast24h, 2);
-        assert.equal(body.scheduledRunsRequired24h, 3);
-        assert.match(body.scheduledCadenceDetail, /2 of 3 scheduled runs landed/);
+        assert.equal(body.scheduledRunsRequired24h, 4);
+        assert.match(body.scheduledCadenceDetail, /2 of 4 scheduled runs landed/);
       } else {
         assert.equal(body.missedScheduledRuns, false);
       }

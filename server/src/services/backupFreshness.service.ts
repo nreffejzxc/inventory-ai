@@ -31,16 +31,22 @@ export const DEFAULT_BACKUP_MAX_AGE_HOURS = 30;
 /**
  * The fewest scheduled deliveries in 24 h that still means "the schedule is working".
  *
- * WHY ONE AND NOT FOUR. The cron asks for four deliveries a day, but GitHub's scheduler is
- * best-effort and this repository actually receives one to two: nine days of history showed 11
- * scheduled runs (about 1.2/day) with gaps of 10-28 h. A floor of three therefore described a
- * guarantee nobody makes, and answered 503 permanently — an alarm an operator learns to ignore,
- * which is worse than no alarm. A floor of one still distinguishes "the schedule stopped" from
- * "the schedule delivered fewer than requested", and the archive's own freshness (30 h) remains
- * the check on whether a restorable copy exists. Raise it through
- * `BACKUP_SCHEDULED_RUNS_REQUIRED_24H` if the trigger becomes reliable.
+ * WHY FOUR. The workflow asks for four deliveries a day (every six hours, from the cron at :05). A
+ * floor below the promise
+ * cannot detect a schedule that stopped delivering what it promises: at one a day, three missed
+ * deliveries still answered 200, and the console showed "1 / 1" next to "the cron asks for
+ * 4/day". The floor is now the promise itself.
+ *
+ * WHAT THIS COSTS. GitHub's scheduler is best-effort and this repository currently lands 1.4-1.7
+ * deliveries a day, so the endpoint answers 503 until delivery improves. That is the intended
+ * report — the workflow promises four, the schedule delivers fewer, and an operator should see
+ * it. The archive's own freshness (30 h) remains the separate test of whether a restorable copy
+ * exists, so a short cadence does not hide a good archive; it reports that fewer recovery points
+ * exist than promised.
+ *
+ * Override with `BACKUP_SCHEDULED_RUNS_REQUIRED_24H` when the promise changes.
  */
-export const DEFAULT_SCHEDULED_RUNS_REQUIRED_24H = 1;
+export const DEFAULT_SCHEDULED_RUNS_REQUIRED_24H = 4;
 
 /** The trailing window the cadence is counted over. */
 export const SCHEDULED_CADENCE_WINDOW_HOURS = 24;
@@ -238,7 +244,7 @@ export async function readBackupFreshness({
     missedScheduledRuns: cadence.missed,
     scheduledCadenceDetail: cadence.missed
       ? `${cadence.scheduledRuns} of ${cadence.required} scheduled runs landed in the last ` +
-        `${cadence.windowHours} hours; the schedule intends four a day.`
+        `${cadence.windowHours} hours; the schedule promises ${cadence.required} a day.`
       : null,
   };
 
