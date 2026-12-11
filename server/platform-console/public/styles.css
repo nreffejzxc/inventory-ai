@@ -286,6 +286,8 @@ input[inputmode="numeric"] { font-family: var(--mono); letter-spacing: 0.35em; f
 .actions { display: flex; align-items: flex-end; gap: 10px; flex: 0 0 auto; }
 .select-label { margin: 0; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
 .select-label select { margin-top: 5px; min-width: 118px; padding: 8px 10px; font-size: 13px; }
+#last-updated { margin: 0 0 9px; max-width: 230px; color: var(--muted); font-size: 12px; text-align: right; }
+#last-updated.stale { color: var(--warn); }
 
 .service-strip {
   display: flex;
