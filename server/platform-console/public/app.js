@@ -13,6 +13,10 @@
   // Every platform endpoint lives under the API's `/api/platform` mount.
   var API = String(config.apiOrigin || '').replace(/\/+$/, '') + '/api/platform';
   var CSRF_COOKIE = 'platform_csrf';
+  // Automatic refresh: the choice is remembered per browser and only the listed
+  // intervals are accepted, so a doctored storage value cannot change the rate.
+  var AUTO_REFRESH_KEY = 'inventoryai.console.autoRefreshMs';
+  var AUTO_REFRESH_CHOICES = [0, 15000, 30000, 60000, 300000];
   var state = {
     csrf: '',
     admin: null,
@@ -29,6 +33,12 @@
     assignees: [],
     selectedTicket: null,
     loadToken: 0,
+    loadId: 0,
+    refreshing: false,
+    lastUpdatedAt: 0,
+    lastRefreshFailedAt: 0,
+    autoRefreshMs: 0,
+    autoRefreshTimer: 0,
     sessionEpoch: 0,
     stepUpToken: '',
     stepUpExpiresAt: 0,
@@ -74,6 +84,56 @@
       button.disabled = false;
       if (button.dataset.label) button.textContent = button.dataset.label;
     }
+  }
+
+  function refreshIntervalLabel(ms) {
+    if (!ms) return 'off';
+    return ms < 60000 ? Math.round(ms / 1000) + ' s' : Math.round(ms / 60000) + ' min';
+  }
+
+  function formatClock(value) {
+    var date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return '—';
+    return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+
+  function storedAutoRefreshMs() {
+    try {
+      var raw = window.localStorage.getItem(AUTO_REFRESH_KEY);
+      // A missing key must keep the default interval; Number(null) is 0 (off).
+      if (raw === null) return 30000;
+      var stored = Number(raw);
+      if (AUTO_REFRESH_CHOICES.indexOf(stored) >= 0) return stored;
+    } catch {
+      /* Storage can be blocked; the default interval still applies. */
+    }
+    return 30000;
+  }
+
+  function renderLastUpdated() {
+    var node = byId('last-updated');
+    if (!node) return;
+    var parts = [state.lastUpdatedAt ? 'Updated ' + formatClock(state.lastUpdatedAt) : 'Not loaded yet'];
+    if (state.autoRefreshMs) parts.push('every ' + refreshIntervalLabel(state.autoRefreshMs));
+    if (state.lastRefreshFailedAt) {
+      parts.push('refresh failed at ' + formatClock(state.lastRefreshFailedAt) + ', retrying');
+      node.className = 'stale';
+    } else {
+      node.className = '';
+    }
+    text(node, parts.join(' · '));
+  }
+
+  function changeAutoRefresh() {
+    var selected = Number(byId('auto-refresh').value);
+    state.autoRefreshMs = AUTO_REFRESH_CHOICES.indexOf(selected) >= 0 ? selected : 0;
+    try {
+      window.localStorage.setItem(AUTO_REFRESH_KEY, String(state.autoRefreshMs));
+    } catch {
+      /* A blocked storage keeps the choice for this page only. */
+    }
+    renderLastUpdated();
+    scheduleAutoRefresh();
   }
 
   function formatNumber(value) {
@@ -416,7 +476,10 @@
     text(byId('view-subtitle'), chrome.subtitle);
     var operational = ['overview', 'live', 'infrastructure', 'ai', 'database', 'businesses', 'inventory', 'errors', 'checks'];
     byId('days').closest('.select-label').hidden = operational.indexOf(view) < 0;
-    byId('refresh-button').hidden = operational.indexOf(view) < 0 && ['support', 'team', 'deployments', 'audit', 'backups', 'jobs', 'integrity', 'readiness'].indexOf(view) < 0;
+    var loadsOnRefresh = operational.indexOf(view) >= 0 || ['support', 'team', 'deployments', 'audit', 'backups', 'jobs', 'integrity', 'readiness'].indexOf(view) >= 0;
+    byId('refresh-button').hidden = !loadsOnRefresh;
+    byId('auto-refresh-label').hidden = !loadsOnRefresh;
+    byId('last-updated').hidden = !loadsOnRefresh;
   }
 
   function switchView(view) {
@@ -431,17 +494,9 @@
     });
     setViewChrome(view);
     showError('dashboard-error', '');
-    if (view === 'live' || view === 'checks') loadStatus();
-    else if (['overview', 'infrastructure', 'ai', 'database', 'businesses', 'inventory', 'errors'].indexOf(view) >= 0) loadOperations();
-    if (view === 'support') loadSupport();
-    if (view === 'team') loadTeam();
-    if (view === 'deployments') loadDeployments();
-    if (view === 'backups') loadBackups();
-    if (view === 'jobs') loadJobs();
-    if (view === 'integrity') loadIntegrity();
-    if (view === 'readiness') { loadReadiness(); loadOutbox(); }
-    if (view === 'audit') loadAudit();
     if (view === 'security') renderSecurity();
+    else refreshCurrent('view');
+    scheduleAutoRefresh();
   }
 
   function card(label, value, detail, tone) {
@@ -872,7 +927,7 @@
     var filter = byId('ticket-status-filter').value;
     var ticketRequest = request('/tickets?limit=50' + (filter ? '&status=' + encodeURIComponent(filter) : ''));
     var assigneeRequest = state.assignees.length ? Promise.resolve(null) : request('/tickets/assignees');
-    Promise.all([ticketRequest, assigneeRequest]).then(function (results) {
+    return Promise.all([ticketRequest, assigneeRequest]).then(function (results) {
       var data = results[0];
       if (results[1]) state.assignees = results[1].assignees || [];
       var summary = data.summary || {};
@@ -1776,17 +1831,65 @@
     noteLines(byId('outbox-note'), lines.filter(Boolean));
   }
 
-  function refreshCurrent() {
-    if (state.view === 'live' || state.view === 'checks') loadStatus();
-    else if (['overview', 'infrastructure', 'ai', 'database', 'businesses', 'inventory', 'errors'].indexOf(state.view) >= 0) loadOperations();
-    else if (state.view === 'support') loadSupport();
-    else if (state.view === 'team') loadTeam();
-    else if (state.view === 'deployments') loadDeployments();
-    else if (state.view === 'backups') loadBackups();
-    else if (state.view === 'jobs') loadJobs();
-    else if (state.view === 'integrity') loadIntegrity();
-    else if (state.view === 'readiness') { loadReadiness(); loadOutbox(); }
-    else if (state.view === 'audit') loadAudit();
+  async function refreshCurrent(trigger) {
+    if (!state.admin) return;
+    // An automatic tick never stacks on a load that is already running.
+    if (state.refreshing && trigger === 'auto') return;
+    var loadId = state.loadId + 1;
+    state.loadId = loadId;
+    var pending = loadCurrentView();
+    if (!pending) { renderLastUpdated(); return; }
+    state.refreshing = true;
+    try {
+      await pending;
+      if (state.loadId !== loadId) return;
+      var failure = String(byId('dashboard-error').textContent || '').trim();
+      if (failure) {
+        state.lastRefreshFailedAt = Date.now();
+      } else {
+        state.lastUpdatedAt = Date.now();
+        state.lastRefreshFailedAt = 0;
+      }
+    } catch {
+      if (state.loadId === loadId) state.lastRefreshFailedAt = Date.now();
+    } finally {
+      if (state.loadId === loadId) {
+        state.refreshing = false;
+        renderLastUpdated();
+      }
+    }
+  }
+
+  async function autoRefreshTick() {
+    state.autoRefreshTimer = 0;
+    try {
+      await refreshCurrent('auto');
+    } finally {
+      scheduleAutoRefresh();
+    }
+  }
+
+  function scheduleAutoRefresh() {
+    if (state.autoRefreshTimer) {
+      window.clearTimeout(state.autoRefreshTimer);
+      state.autoRefreshTimer = 0;
+    }
+    if (!state.autoRefreshMs || !state.admin) return;
+    state.autoRefreshTimer = window.setTimeout(autoRefreshTick, state.autoRefreshMs);
+  }
+
+  function loadCurrentView() {
+    if (state.view === 'live' || state.view === 'checks') return loadStatus();
+    if (['overview', 'infrastructure', 'ai', 'database', 'businesses', 'inventory', 'errors'].indexOf(state.view) >= 0) return loadOperations();
+    if (state.view === 'support') return loadSupport();
+    if (state.view === 'team') return loadTeam();
+    if (state.view === 'deployments') return loadDeployments();
+    if (state.view === 'backups') return loadBackups();
+    if (state.view === 'jobs') return loadJobs();
+    if (state.view === 'integrity') return loadIntegrity();
+    if (state.view === 'readiness') return Promise.all([loadReadiness(), loadOutbox()]);
+    if (state.view === 'audit') return loadAudit();
+    return null;
   }
 
   function renderTable(host, columns, rows, emptyMessage) {
@@ -2581,7 +2684,8 @@
       cancelStepUp();
     });
     byId('logout-button').addEventListener('click', logout);
-    byId('refresh-button').addEventListener('click', refreshCurrent);
+    byId('refresh-button').addEventListener('click', function () { refreshCurrent('manual'); });
+    byId('auto-refresh').addEventListener('change', changeAutoRefresh);
     byId('audit-refresh').addEventListener('click', loadAudit);
     byId('backup-schedule-form').addEventListener('submit', saveBackupSchedule);
     byId('backup-run-now').addEventListener('click', runBackupNow);
@@ -2605,6 +2709,9 @@
       button.addEventListener('click', function () { switchView(button.dataset.view); });
     });
     setInterval(renewSession, 10 * 60 * 1000);
+    state.autoRefreshMs = storedAutoRefreshMs();
+    byId('auto-refresh').value = String(state.autoRefreshMs);
+    renderLastUpdated();
     bootstrap();
   }
 
