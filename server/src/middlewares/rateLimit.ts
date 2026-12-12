@@ -58,6 +58,8 @@ export type AuthRateConfig = {
   loginIpMax: number;
   registerWindowMs: number;
   registerMax: number;
+  authRequestWindowMs: number;
+  authRequestMax: number;
   passwordResetWindowMs: number;
   passwordResetMax: number;
   passwordResetIpWindowMs: number;
@@ -118,6 +120,18 @@ export function authRateConfig(overrides: Partial<AuthRateConfig> = {}): AuthRat
     loginIpMax: positiveInt(process.env.AUTH_LOGIN_IP_RATE_LIMIT_MAX, 60),
     registerWindowMs: positiveInt(process.env.AUTH_REGISTER_RATE_LIMIT_WINDOW_MS, 60 * 60 * 1000),
     registerMax: positiveInt(process.env.AUTH_REGISTER_RATE_LIMIT_MAX, 30),
+    // AUTH-07 — the per-IP bound on EVERY route that requires a tenant session.
+    // It is mounted BEFORE `requireAuth`, because token verification, the user load
+    // and the session/account checks are the work an anonymous caller can otherwise
+    // demand without limit. The per-account limiters on the individual routes bound
+    // the OPERATION (a password guess, a link, a deletion), not this work. 300 per
+    // 15 minutes is far above one person's use of /me, /sessions, /renew, logout and
+    // the credential routes, and it is the only budget an anonymous caller spends.
+    authRequestWindowMs: positiveInt(
+      process.env.AUTH_REQUEST_RATE_LIMIT_WINDOW_MS,
+      15 * 60 * 1000
+    ),
+    authRequestMax: positiveInt(process.env.AUTH_REQUEST_RATE_LIMIT_MAX, 300),
     // Password recovery (Phase 26B-3). Longer windows than login: a recovery
     // link is valid for 30 minutes and a user who needs one needs it once, so
     // there is no legitimate burst to protect.
@@ -273,7 +287,66 @@ export function authRateConfig(overrides: Partial<AuthRateConfig> = {}): AuthRat
   };
 }
 
-/** Shared response conventions for every auth rate-limit block. */
+/**
+ * AUTH-07 — per-IP bound for the routes that require a session.
+ *
+ * It runs before `requireAuth`, so one source cannot make the server verify tokens,
+ * load users and check sessions without limit. Every attempt counts, including 401s.
+ * The per-account limiters still bound the individual operations.
+ */
+const AUTHENTICATION_RATE_LIMITED = 'AUTHENTICATION_RATE_LIMITED';
+
+/** One per-IP bucket, shared by the two router-level limits below. */
+function createIpRequestLimiter(windowMs: number, limit: number, code: string, message: string) {
+  return rateLimit({
+    windowMs,
+    limit,
+    keyGenerator(request) {
+      return ipKeyGenerator(clientIp(request));
+    },
+    ...limitResponse(code, message),
+  });
+}
+
+export function createAuthRequestLimiter(overrides: Partial<AuthRateConfig> = {}) {
+  const { authRequestWindowMs, authRequestMax } = authRateConfig(overrides);
+  return createIpRequestLimiter(
+    authRequestWindowMs,
+    authRequestMax,
+    AUTHENTICATION_RATE_LIMITED,
+    'Too many authentication requests. Please wait a moment and try again.'
+  );
+}
+
+export type TenantRateConfig = {
+  tenantRequestWindowMs: number;
+  tenantRequestMax: number;
+};
+
+/**
+ * TENANT — the per-IP bound mounted ahead of requireAuth on the stock and order
+ * routers. It covers the token verification, user load and session checks an
+ * anonymous caller can demand, before any route handler runs. The per-route and
+ * per-account limiters inside those routers still bound the operations themselves.
+ * A 429 is `TENANT_REQUEST_RATE_LIMITED` and is transient, like every other answer.
+ */
+export function createTenantRequestLimiter(overrides: Partial<TenantRateConfig> = {}) {
+  const windowMs =
+    overrides.tenantRequestWindowMs ??
+    positiveInt(process.env.TENANT_REQUEST_RATE_LIMIT_WINDOW_MS, 15 * 60 * 1000);
+  // Deliberately generous: tenant reads are ordinary app traffic, and several
+  // members behind one office address share the bucket. It still bounds a loop.
+  const limit =
+    overrides.tenantRequestMax ?? positiveInt(process.env.TENANT_REQUEST_RATE_LIMIT_MAX, 3000);
+  return createIpRequestLimiter(
+    windowMs,
+    limit,
+    'TENANT_REQUEST_RATE_LIMITED',
+    'Too many requests. Please wait a moment and try again.'
+  );
+}
+
+/** Shared response conventions for every rate-limit block. */
 function limitResponse(code: string, message: string) {
   return {
     // IETF draft-7 RateLimit / RateLimit-Policy + Retry-After headers.
@@ -947,6 +1020,8 @@ export function createAccountDeletionLimiter(overrides: Partial<AuthRateConfig> 
 export default {
   authRateConfig,
   createChangePasswordLimiter,
+  createAuthRequestLimiter,
+  createTenantRequestLimiter,
   createAccountDeletionLimiter,
   createInvitationSendLimiter,
   createInvitationPreviewLimiter,

@@ -89,7 +89,7 @@ Values live in the Render dashboard and the EAS dashboard; the repository holds 
 | `AI_REASONING_FREE_MODELS` (**enable** / **disable**) | independent reasoning switch for every model id ending in `:free`; defaults to `disable` and never inherits `AI_REASONING_PAID_MODELS` — see Guide 16 |
 | `AI_WEB_SEARCH`, `AI_WEB_FETCH` (**enable** / **disable**) | independent OpenRouter web tools; both default to disabled and can add provider charges — see Guide 17 |
 | `MAIL_PROVIDER`, `MAIL_FROM`, `BREVO_API_KEY`, `PASSWORD_RESET_URL` | optional; missing mail config disables recovery (503); `PASSWORD_RESET_URL` is only for the emailed-link path |
-| `AUTH_*_RATE_LIMIT_*` (36 variables, 18 pairs) | optional; the documented defaults are the production values |
+| `AUTH_*_RATE_LIMIT_*` (38 variables, 19 pairs) | optional; the documented defaults are the production values |
 | `TRUST_PROXY` | **effectively required** — set `1` |
 | `CORS_ORIGINS`, `JSON_BODY_LIMIT`, `SHUTDOWN_TIMEOUT_MS`, `LOG_REQUESTS` | optional; defaults are the production values |
 
