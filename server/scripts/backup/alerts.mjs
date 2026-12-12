@@ -1,9 +1,10 @@
 // Runner-side failure alerts.
 //
-// The runner is the only process that knows a backup failed, and the only one
-// that notices a previous execution never finished. It calls these two functions
-// *after* the archive work is done and after the run row is written, so an alert
-// can never change the outcome of a backup.
+// The runner is the only process that knows a backup failed, that notices a
+// previous execution never finished, and that can notice a schedule delivering
+// too few runs. It calls these functions *after* the archive work is done and
+// after the run row is written, so an alert can never change the outcome of a
+// backup.
 //
 // EVERY CALL HERE IS OPTIONAL. No recipient, no mail provider, no database and no
 // network all mean "log it and carry on". Each delivery is also bounded in time:
@@ -123,6 +124,27 @@ export async function notifyRunFailure(runId) {
     }
   } catch (error) {
     warn(`failed run ${runId}: alert path errored: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/**
+ * Report a run that completed while the scheduled cadence is short.
+ *
+ * The failure path cannot see this: every run can succeed and the schedule can
+ * still deliver fewer runs than it intends. The service reads the cadence from
+ * the run history and stays silent (`cadence-ok`) when it is healthy, so calling
+ * this after every successful run cannot produce routine mail.
+ */
+export async function notifyCadenceShortfall(runId) {
+  if (!runId) return;
+  try {
+    if (!(await ensureRunStore())) return;
+    const result = await bounded(requestAlert(runId, 'CADENCE'));
+    if (result && result.sent === false && !['duplicate', 'cadence-ok'].includes(result.reason)) {
+      warn(`short cadence for run ${runId}: no alert delivered (${result.reason})`);
+    }
+  } catch (error) {
+    warn(`short cadence for run ${runId}: alert path errored: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
