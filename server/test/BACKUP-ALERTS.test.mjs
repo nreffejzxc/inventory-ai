@@ -96,14 +96,15 @@ it('carries the scheduled cadence, and marks a short one', () => {
   const { subject, text } = backupAlertMessage(RUN, 'FAILED', 120, cadence);
   assert.ok(text.includes('Scheduled cadence: 1 of 4'));
   assert.ok(text.includes('MISSED-RUN ALERT'));
+  assert.ok(text.includes('the alarm requires 4 scheduled runs in 36 hours'));
   assert.ok(text.includes('/api/health/backup answers 503'));
   assert.match(subject, /scheduled cadence short/);
 });
 
 it('says the cadence is healthy without an alarm', () => {
-  const cadence = { windowHours: 36, required: 1, scheduledRuns: 2, missed: false };
+  const cadence = { windowHours: 36, required: 2, scheduledRuns: 2, missed: false };
   const { subject, text } = backupAlertMessage(RUN, 'FAILED', 120, cadence);
-  assert.ok(text.includes('Scheduled cadence: 2 of 1'));
+  assert.ok(text.includes('Scheduled cadence: 2 of 2'));
   assert.doesNotMatch(text, /MISSED-RUN ALERT/);
   assert.doesNotMatch(subject, /scheduled cadence short/);
 });

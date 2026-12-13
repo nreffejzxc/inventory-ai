@@ -40,9 +40,17 @@ at the end of every development session, newest entry first.
 
 ## Current position
 
-**Updated:** 2026-11-30
+**Updated:** 2026-12-12
 **Goal:** finish and harden Inventory AI **V1** through production testing. No Play Store or App
 Store release is being prepared.
+
+**Backup cadence alarm (2026-12-12).** The four-a-day cadence alarm was the wrong floor:
+the workflow asks for four attempts, but GitHub delivered one scheduled run in the last 24 hours
+(11 runs in 9 days, about 1.2/day; gaps 10–28.3 h), so `/api/health/backup` answered 503 with a
+fresh 12.7-hour archive. The alarm now requires **one SCHEDULED run in 36 hours**; the workflow
+still asks for four attempts. The code, the console detail, the tests and the backup docs use the
+one-in-36-hours number. The archive freshness alarm stays at 30 hours; a manual run does not count.
+This work is on the `fix/backup-failure-email-cadence` branch; it is not merged or deployed.
 
 **Backup cadence (2026-11-30).** The GitHub schedule now runs the encrypted backup every six hours
 (`5 */6 * * *`): four recovery points a day instead of one. Because the day is no longer the unit,

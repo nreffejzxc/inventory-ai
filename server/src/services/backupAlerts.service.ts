@@ -109,7 +109,7 @@ export function backupAlertMessage(
     );
     if (cadence.missed) {
       lines.push(
-        'MISSED-RUN ALERT: the schedule intends four a day, and /api/health/backup answers 503 while this shortfall lasts.',
+        `MISSED-RUN ALERT: the alarm requires ${cadence.required} scheduled run${cadence.required === 1 ? '' : 's'} in ${cadence.windowHours} hours, and /api/health/backup answers 503 while this shortfall lasts.`,
       );
     }
   }
