@@ -127,7 +127,7 @@ configuration injection, and O-9 the credential-change revocation bridge.
 | E3 — in-memory limiter stores | `[⏸]` | per-process; a restart or a second instance resets a bucket. Production runs one instance and sets `TRUST_PROXY` |
 | MFA, security notifications | `[⏸]` | future scope, unscheduled |
 | V4 SaaS / billing | `[⏸]` | out of V1 scope |
-| Two mobile dependency advisories | `[⏸]` | no safe upgrade exists; see [`SECURITY_DEPENDENCY_DECISIONS.md`](SECURITY_DEPENDENCY_DECISIONS.md) |
+| Mobile dependency advisories | `[✓]` | 2026-12-13 `npm audit` reports 0 on both trees; the five open alerts are fixed by the lockfile refresh and close when it reaches `main`. See [`SECURITY_DEPENDENCY_DECISIONS.md`](SECURITY_DEPENDENCY_DECISIONS.md) |
 
 ---
 
