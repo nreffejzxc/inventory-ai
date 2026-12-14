@@ -204,4 +204,20 @@ pre-merge 2026-11-07 measurement; rows 23–24 are merge evidence; rows 25–27 
 | 37 | `gh pr checks 339`; `gh pr merge 339 --squash`; `curl /api/health`, `/api/health/ready`, `/platform/`, `/api/platform/status`; `gh api .../dependabot/alerts?state=open` (2026-11-18, post-merge) | all five checks pass on run `44281607437`; merged as `ecbdb87`; health `status: ok`, `db: connected`, 0 server errors; readiness 200; platform routes 401; preflight 204; #14/#16 closed, #25 remains |
 | 38 | `node scripts/check-upgrade-watches.mjs --self-test`; `node scripts/check-upgrade-watches.mjs --json` (2026-11-18) | **35/35 controls pass**; `picomatch (advisory)` reports `DEFERRED` — newest 4.0.7 is still inside `<= 4.0.7`; the gate turns `READY` only for a release above 4.0.7 admitted by `@expo/cli` `^4.0.4` |
 
+## 2026-12-14 re-measurement
+
+**Measured, dispositions unchanged, two items need the owner's decision.** `cd server && npm audit
+--omit=dev --json` on `main` returned `{low:0, moderate:3, high:0, critical:0, total:3}` — the
+production tree, not the dev tree the 2026-11-18 rows describe:
+
+| Package | Severity | Advisory | Reaches runtime through |
+| --- | --- | --- | --- |
+| `fast-xml-parser` | moderate | quadratic-time (ReDoS-class) denial of service in the `XMLValidator` attribute scanner, default options | `@google-cloud/storage` |
+| `mongodb` | moderate | OIDC `ENVIRONMENT` confusion bypasses `ALLOWED_HOSTS` and leaks human-callback bearer tokens | `mongoose` |
+| `mongoose` | moderate | the `mongodb` advisory above | the application's own data layer |
+
+No high or critical advisory is open in the production tree, and the `picomatch` dev-only advisory
+from the earlier rows is unchanged. This row records a measurement only: **no disposition was changed
+by it**, and whether the two new moderates are accepted, overridden or fixed is an owner decision.
+
 No credential, token or secret value appears in this record.
