@@ -4,7 +4,7 @@
 
 services:
   mongo:
-    image: mongo:7.0.48
+    image: mongo:7.0.50
     ports:
       # Loopback only: this database has no authentication and must not be
       # reachable from the local network.
