@@ -712,11 +712,8 @@ export async function getBackupReport(): Promise<BackupReport> {
     // readTaskState() already reported the invalid name; the report still loads.
   }
 
-  const observed = observedCadence(durableRuns, new Date(), 7);
-  if (workflow.expectedPerDay !== null) {
-    observed.belowExpectation = (observed.perDay ?? 0) < workflow.expectedPerDay;
-    observed.detail += ` The cron asks for ${workflow.expectedPerDay}/day.`;
-  }
+  // The expectation travels in, so the verdict and the sentence that explains it are produced once.
+  const observed = observedCadence(durableRuns, new Date(), 7, workflow.expectedPerDay);
 
   // THE SAME VERDICT THE UPTIME MONITOR POLLS, so the page and the alarm cannot disagree.
   let health: BackupReport['health'];
