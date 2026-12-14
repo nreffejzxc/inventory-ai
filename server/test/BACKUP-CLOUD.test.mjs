@@ -989,9 +989,11 @@ describe('workflow and runner guards', () => {
   it('schedules itself and needs no PAT or Worker', () => {
     // A comment sits between the key and the entry in this file, so the cron is
     // matched across the intervening lines rather than on the next one.
-    // Six-hourly: four deliveries a day. The cron is matched through the comment
-    // block that explains the cadence, so the value and the reason stay together.
-    assert.match(workflow, /\n\s{2}schedule:[\s\S]{0,600}?- cron: '\d+ \*\/6 \* \* \*'/);
+    // HOURLY TICK, FOUR DELIVERIES A DAY. The tick is matched through the comment
+    // block that explains the cadence, so the value and the reason stay together;
+    // the delivery rate comes from `--skip-if-recent=5`, asserted below.
+    assert.match(workflow, /\n\s{2}schedule:[\s\S]{0,900}?- cron: '\d+ \* \* \* \*'/);
+    assert.match(workflow, /--skip-if-recent=5/);
     assert.match(workflow, /workflow_dispatch:/);
     // The Worker design existed only to mint an Actions-write token; nothing here
     // may reintroduce one.

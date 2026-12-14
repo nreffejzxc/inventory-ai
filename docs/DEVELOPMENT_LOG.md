@@ -40,9 +40,22 @@ at the end of every development session, newest entry first.
 
 ## Current position
 
-**Updated:** 2026-11-30
+**Updated:** 2026-12-14
 **Goal:** finish and harden Inventory AI **V1** through production testing. No Play Store or App
 Store release is being prepared.
+
+**Backup cadence fixed to actually deliver four a day (2026-12-14).** The six-hourly cron did not
+deliver four backups a day: 14 scheduled runs in the ten days to 2026-12-14 (1.4/day, gaps of 10+
+hours), and `/api/health/backup` answered **503** with `scheduledRunsLast24h: 1` against a floor of 4.
+GitHub's scheduler is best-effort and a skipped six-hourly tick is lost for six hours. The cron is now
+an hourly tick (`5 * * * *`) and `--skip-if-recent=5` decides: about every six hours, so four
+deliveries a day, and a late or dropped tick is recovered within the hour. The retention policy is
+unchanged — a strict 7-day age ceiling in Cloudflare R2, eight newest protected, each object's
+deletion recorded per run. The console's `Schedule (GitHub)` card now reads the cron and the skip
+window together (4/day, not 24), and a new `Next expected` card derives the next delivery from the
+newest archive's age. Checks: `npx tsc --noEmit` exit 0; `BACKUP-SCHEDULE`, `BACKUP-ALERTS` and
+`BACKUP-CLOUD` ran **86 tests, 86 pass, 0 fail**. Not deployed: the workflow only changes behaviour
+from `main`, so the push is the owner's approval.
 
 **Backup cadence (2026-11-30).** The GitHub schedule now runs the encrypted backup every six hours
 (`5 */6 * * *`): four recovery points a day instead of one. Because the day is no longer the unit,

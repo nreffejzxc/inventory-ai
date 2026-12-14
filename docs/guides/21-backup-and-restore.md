@@ -15,7 +15,7 @@ The dated record of the work is in [`SECURITY_CHANGE_2026-11-27.md`](../SECURITY
 | --- | --- |
 | Backup program | **Implemented and working** — `server/scripts/backup-db.mjs` plus the encrypting wrapper `backup-db-encrypted.mjs` |
 | Encryption | **Working** — GPG, one key pair, archive encrypted to the public key |
-| Automatic schedule (cloud) | **Running, and needs no laptop** — GitHub Actions `backup-daily.yml`, four times a day since 2026-11-30 (`5 */6 * * *`: 00:05, 06:05, 12:05, 18:05 UTC), driven by its own schedule. Only the daily cadence has run history (a scheduled run succeeded on 2026-11-28 at 10:49Z); the six-hourly one has not executed yet |
+| Automatic schedule (cloud) | **Running, and needs no laptop** — GitHub Actions `backup-daily.yml`, four times a day since 2026-11-30; hourly tick with a five-hour skip since 2026-12-14 (`5 * * * *`: 00:05, 06:05, 12:05, 18:05 UTC), driven by its own schedule. Only the daily cadence has run history (a scheduled run succeeded on 2026-11-28 at 10:49Z); the six-hourly one has not executed yet |
 | Automatic schedule (laptop) | **Disabled 2026-11-30** — Windows task `InventoryAI Daily Encrypted Database Backup` is registered but not running (§9). It wrote a local archive only and never copied to OneDrive |
 | Off-machine copy | **Automatic, cloud-only** — the GitHub job uploads to Cloudflare R2 and re-checks the SHA-256 there. The laptop makes no off-machine copy |
 | Offsite destination (GitHub job) | **Cloudflare R2 — live and proven** (§9). It is the only destination; Google Drive was retired 2026-11-30 |
@@ -24,7 +24,8 @@ The dated record of the work is in [`SECURITY_CHANGE_2026-11-27.md`](../SECURITY
 | Restore of a disposable database | **Working and drilled** — verified on 2026-11-23 with a 16-document synthetic database |
 
 **The one sentence to remember:** an archive is only a backup once it is off this laptop and something
-has restored it — the GitHub job provides the off-laptop copy four times a day, and the weekly drill provides
+has restored it — the GitHub job provides the off-laptop copy four times a day (an hourly tick that
+skips when an archive younger than five hours exists), and the weekly drill provides
 the proof that it still restores.
 
 ---
@@ -612,7 +613,7 @@ keeps its claim, its sent time and the last delivery error.
 
 The Windows task above only runs while this account is signed in. The **offsite** schedule is the
 copy that does not depend on this machine: `.github/workflows/backup-daily.yml` runs the same
-`server/scripts/backup-daily.mjs` four times a day on GitHub's own runners and uploads the encrypted archive to
+`server/scripts/backup-daily.mjs` about every six hours on GitHub's own runners and uploads the encrypted archive to
 Cloudflare R2, the only offsite destination since 2026-11-30.
 
 | What | How |
