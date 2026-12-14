@@ -185,6 +185,29 @@
     return (value / 86400).toFixed(1) + ' d';
   }
 
+  /**
+   * When the next scheduled delivery is due, from the newest archive's age and the
+   * workflow's `--skip-if-recent` window. A tick that finds an archive younger than
+   * the window does nothing, so the next delivery is due when the window expires.
+   */
+  function nextExpectedLabel(workflow, health) {
+    var skip = Number(workflow && workflow.skipHours);
+    var age = Number(health && health.ageHours);
+    if (!Number.isFinite(skip) || skip <= 0) return '—';
+    if (!Number.isFinite(age) || age < 0) return '—';
+    if (age >= skip) return 'Next hourly tick';
+    return 'In ~' + (skip - age).toFixed(1) + ' h';
+  }
+
+  function nextExpectedTone(workflow, health) {
+    var skip = Number(workflow && workflow.skipHours);
+    var age = Number(health && health.ageHours);
+    if (!Number.isFinite(skip) || skip <= 0 || !Number.isFinite(age)) return '';
+    if (age >= skip * 2) return 'bad';
+    if (age >= skip) return 'warn';
+    return 'good';
+  }
+
   function renderCards(host, items) {
     clear(host);
     items.forEach(function (item) {
@@ -1248,7 +1271,8 @@
     renderCards(byId('backup-cards'), [
       { label: 'Archives on disk', value: formatNumber(archives.length), detail: host.available ? 'Encrypted, checksum re-read' : 'Not on this host', tone: host.available ? 'good' : 'warn' },
       { label: 'Newest archive', value: newest ? formatBytes(newest.sizeBytes) : '—', detail: newest ? formatTime(newest.createdAt) : 'None' },
-      { label: 'Schedule (GitHub)', value: workflow.cron || '—', detail: workflow.expectedPerDay ? workflow.expectedPerDay + '/day requested' : (workflow.reason || 'Not readable on this host') },
+      { label: 'Schedule (GitHub)', value: workflow.cron || '—', detail: workflow.expectedPerDay ? workflow.expectedPerDay + '/day requested' + (workflow.skipHours ? ' · hourly tick, skipped while the newest archive is under ' + workflow.skipHours + ' h old' : '') : (workflow.reason || 'Not readable on this host') },
+      { label: 'Next expected', value: nextExpectedLabel(workflow, health), detail: 'Five to six hours apart, from the skip window', tone: nextExpectedTone(workflow, health) },
       { label: 'Delivered (7d)', value: observed.perDay != null ? observed.perDay + '/day' : '—', detail: observed.detail || 'No scheduled run recorded', tone: observed.belowExpectation ? 'warn' : 'good' },
       { label: 'Destination', value: destination.kind ? destination.kind.toUpperCase() : '—', detail: destination.remote || 'Recorded by the runner' },
       { label: 'Freshness', value: health.state || '—', detail: health.ageHours != null ? health.ageHours + ' h old · limit ' + health.maxAgeHours + ' h' : (health.reason || 'No verdict'), tone: health.fresh ? 'good' : 'bad' },

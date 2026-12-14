@@ -18,6 +18,20 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
+/**
+ * The run step's `--skip-if-recent=<hours>` guard, read from the same workflow file.
+ *
+ * The cron is a TICK, not a delivery: an hourly line plus `--skip-if-recent=5` takes
+ * a backup every five to six hours and does nothing in between. Without this the
+ * console would promise 24 deliveries a day and mark a healthy four as a shortfall.
+ */
+export function readSkipWindowHours(workflowText: string): number | null {
+  const match = /--skip-if-recent=(\d{1,3})/.exec(String(workflowText ?? ''));
+  if (!match) return null;
+  const hours = Number(match[1]);
+  return Number.isInteger(hours) && hours > 0 && hours <= 24 ? hours : null;
+}
+
 export type WorkflowSchedule = {
   available: boolean;
   /** The cron expression as written in the workflow, or null when none was found. */
@@ -27,6 +41,8 @@ export type WorkflowSchedule = {
   /** The minutes past the hour the cron fires at, for a readable summary. */
   minutes: number[];
   hours: number[];
+    /** The `--skip-if-recent` window in hours, or null when the workflow has none. */
+  skipHours: number | null;
   note: string | null;
   reason: string | null;
 };
@@ -85,6 +101,7 @@ export function readWorkflowSchedule(repoRoot: string): WorkflowSchedule {
       expectedPerDay: null,
       minutes: [],
       hours: [],
+      skipHours: null,
       note: null,
       reason: `No workflow file at ${file}; the schedule cannot be read on this host.`,
     };
@@ -99,6 +116,7 @@ export function readWorkflowSchedule(repoRoot: string): WorkflowSchedule {
       expectedPerDay: null,
       minutes: [],
       hours: [],
+      skipHours: null,
       note: null,
       reason: `The workflow file could not be read (${(error as Error).message}).`,
     };
@@ -111,6 +129,7 @@ export function readWorkflowSchedule(repoRoot: string): WorkflowSchedule {
       expectedPerDay: null,
       minutes: [],
       hours: [],
+      skipHours: null,
       note: null,
       reason: 'The workflow file declares no cron schedule.',
     };
@@ -124,17 +143,28 @@ export function readWorkflowSchedule(repoRoot: string): WorkflowSchedule {
       expectedPerDay: null,
       minutes: [],
       hours: [],
+      skipHours: null,
       note: null,
       reason: `The cron "${cron}" is not a form this reader understands.`,
     };
   }
+  const ticksPerDay = parsed.hours.length * parsed.minutes.length;
+  const skipHours = readSkipWindowHours(text);
+  // A skip window caps the deliveries even when the tick is more frequent.
+  const expectedPerDay = skipHours
+    ? Math.min(ticksPerDay, Math.max(1, Math.floor(24 / skipHours)))
+    : ticksPerDay;
   return {
     available: true,
     cron,
-    expectedPerDay: parsed.hours.length * parsed.minutes.length,
+    expectedPerDay,
+    skipHours,
     minutes: parsed.minutes,
     hours: parsed.hours,
     note:
+      (skipHours
+        ? `The cron is a ${ticksPerDay}/day tick and --skip-if-recent=${skipHours} turns it into about ${expectedPerDay} deliveries a day. `
+        : '') +
       'GitHub runs this cron on a best-effort basis: deliveries arrive late and some are skipped. ' +
       'The observed rate below is what actually happened, not what the cron asks for.',
     reason: null,

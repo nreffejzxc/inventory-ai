@@ -12,8 +12,10 @@ page to open next.
 
 ## The five-minute version
 
-1. **A GitHub Actions job** runs every six hours (**00:05, 06:05, 12:05, 18:05 UTC**
-   — four times a day) on GitHub's own
+1. **A GitHub Actions job** asks to run every hour and actually takes a backup about every
+   five to six hours — **four a day** — because `--skip-if-recent=5` skips a tick when the
+   newest archive is younger than five hours. The cron is `5 * * * *` since 2026-12-14:
+   a sparse `5 */6 * * *` delivered only 1.4/day, and a dropped tick cost six hours. On GitHub's own
    Linux runner. It does **not** need your laptop to be on.
 2. It reads the production database **read-only** with the project's own Node.js
    exporter. It does **not** use `mongodump`; it writes one gzipped
