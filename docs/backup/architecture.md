@@ -110,7 +110,7 @@ There are three independent entry points.
 
 | Trigger | What starts it | Notes |
 | --- | --- | --- |
-| **GitHub schedule** | `on.schedule.cron: '5 */6 * * *'` in `backup-daily.yml` | Four runs a day (00:05, 06:05, 12:05, 18:05 UTC). Only runs when `github.ref == 'refs/heads/main'`. GitHub fires schedules late (the workflow comments record 9.5–12 h on this account), which the 30-hour freshness window tolerates. |
+| **GitHub schedule** | `on.schedule.cron: '5 * * * *'` with `--skip-if-recent=5` in `backup-daily.yml` | An hourly tick that delivers four backups a day (every five to six hours). Since 2026-12-14; a six-hourly cron delivered only 1.4/day (00:05, 06:05, 12:05, 18:05 UTC). Only runs when `github.ref == 'refs/heads/main'`. GitHub fires schedules late (the workflow comments record 9.5–12 h on this account), which the 30-hour freshness window tolerates. |
 | **Manual GitHub dispatch** | Actions → `backup-daily` → Run workflow | Input `force` defaults to `false`. With `force: false` the interval guard still applies; `force: true` skips it for a recovery re-run or a heartbeat check. A dispatch is recorded as `MANUAL`, not `SCHEDULED`. |
 | **Windows Scheduled Task** | Daily 03:00 Asia/Manila while the user is signed in | Calls `scripts/run-db-backup.ps1`, which runs `backup-daily.mjs` and records the run as `MANUAL`. |
 | **By hand** | `npm run backup:daily -- ...` or the two lower-level commands | Same code path; no special status. |

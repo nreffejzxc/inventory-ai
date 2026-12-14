@@ -27,7 +27,7 @@ const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '.
 const repoRoot = path.resolve(serverRoot, '..');
 
 describe('cron parsing', () => {
-  it('reads the six-hourly schedule as four deliveries a day', () => {
+  it('reads a six-hourly cron as four fires a day', () => {
     const parsed = parseCron('5 */6 * * *');
     assert.deepEqual(parsed, { minutes: [5], hours: [0, 6, 12, 18] });
   });
@@ -47,8 +47,10 @@ describe('the workflow schedule', () => {
   it('is read from the workflow file, not from the laptop task', () => {
     const schedule = readWorkflowSchedule(repoRoot);
     assert.equal(schedule.available, true);
-    assert.equal(schedule.cron, '5 */6 * * *');
+    assert.equal(schedule.cron, '5 * * * *');
+    // 24 hourly ticks, capped by --skip-if-recent=5 into four deliveries a day.
     assert.equal(schedule.expectedPerDay, 4);
+    assert.match(schedule.note ?? '', /skip-if-recent=5/);
     assert.match(schedule.note ?? '', /best-effort/);
   });
 
@@ -128,7 +130,10 @@ describe('the next scheduled run', () => {
   it('reports the next run beside the cron it came from', () => {
     const schedule = readWorkflowSchedule(repoRoot, new Date('2026-12-13T12:10:00Z'));
     assert.equal(schedule.available, true);
-    assert.equal(schedule.nextScheduledAt, '2026-12-13T18:05:00.000Z');
+    // The workflow's cron is the hourly tick, so the next firing is the next hour, not the next
+    // six-hourly slot. The card labels this "cron intent" beside the skip-window expectation for
+    // exactly this reason: a tick is not a promised delivery.
+    assert.equal(schedule.nextScheduledAt, '2026-12-13T13:05:00.000Z');
   });
 
   it('reads the cron expectation the delivery verdict is measured against', () => {
