@@ -12,6 +12,9 @@ const router = Router();
 // the handlers so a flood cannot reach token verification and the scoped queries.
 router.use(createTenantRequestLimiter());
 
+/** One limiter per tenant router; each factory call owns its own store. */
+const tenantLimiter = createTenantRequestLimiter();
+
 /**
  * A 500-row CSV import can legitimately run for several minutes. The transport's
  * default 60 s stale-claim takeover would let a timeout retry start a second
@@ -27,7 +30,7 @@ const IMPORT_CLAIM_STALE_MS = 10 * 60_000;
 // MANAGER per spec §7). Phase 22 pinned both bindings in
 // test/phase22-authorization-contract.test.mjs.
 router.get('/', requireAuth, requirePermission(PERMISSIONS.PRODUCTS_VIEW), productsController.list);
-router.post('/', requireAuth, requirePermission(PERMISSIONS.PRODUCTS_MANAGE), idempotent(), productsController.create);
+router.post('/', requireAuth, tenantLimiter, requirePermission(PERMISSIONS.PRODUCTS_MANAGE), idempotent(), productsController.create);
 // Static paths must be registered before the parameterized /:id routes below.
 router.get('/reorder', requireAuth, requirePermission(PERMISSIONS.PRODUCTS_VIEW), productsController.reorder);
 router.get('/barcode', requireAuth, requirePermission(PERMISSIONS.PRODUCTS_VIEW), productsController.byBarcode);
