@@ -292,21 +292,25 @@ Do not try to continue a half-finished restore by hand.
 
 ### A safer full proof: the drill
 
-`drill:restore` restores the newest archive into a scratch database it names
-itself (`inventoryai_drill_<UTC stamp>`), compares collections, counts and index
-names with the manifest, removes its plaintext, drops the scratch database and
-sends a heartbeat.
+`backup:drill` restores the newest provable archive into the disposable scratch
+database it names itself, compares collections, counts and index names with the
+manifest, removes its plaintext, drops its scratch data and sends a heartbeat.
+It reads its connection string only from `DRILL_MONGODB_URI` and never falls
+back to `MONGODB_URI`; it refuses a production host and any target that is not
+the disposable database.
 
 ```powershell
 cd C:\Users\jeffe\inventory-ai\server
 $env:GNUPGHOME = "$HOME\.gnupg"
+$env:DRILL_MONGODB_URI = "<isolated inventoryai_test_db connection string>"
 $env:CONFIRM = "restore-drill"
 
-node scripts/drill-restore.mjs --cloud=r2:inventoryai-backups/backups
+npm run backup:drill -- --dry-run-only   # download and verify, restore --dry-run only
+npm run backup:drill                      # restore into the disposable database
 ```
 
-It never reads or writes an application database. Use `--keep` only for
-debugging; otherwise it drops the scratch database when it finishes.
+It never reads or writes an application database. Use `--keep-scratch` only for
+debugging; otherwise it clears the scratch data when it finishes.
 
 ---
 
