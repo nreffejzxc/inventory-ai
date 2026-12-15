@@ -16,7 +16,8 @@
 //   2. Removal overwrites the bytes before unlinking. That is best-effort (SSD wear
 //      levelling and copy-on-write filesystems can keep an old copy) and is stated as such,
 //      not sold as a guarantee.
-import { lstat, mkdir, open, readFile, readdir, rename, unlink, writeFile, rm } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rename, unlink, writeFile, rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -734,12 +735,16 @@ export async function clearScratchDatabase({
 export async function secureRemoveFile(filePath, { chunkSize = 1024 * 1024 } = {}) {
   let handle;
   try {
-    // lstat: a symlink is never opened or overwritten through. The directory walk removes links
-    // with the tree, so following one here would be the only way to touch a file outside it.
-    const info = await lstat(filePath);
+    // OPEN FIRST, THEN ASK THE HANDLE WHAT IT IS. Checking the path and opening it afterwards
+    // leaves a window in which the path is replaced — the overwrite would then land on the
+    // replacement, not on the file that was checked. `O_NOFOLLOW` keeps a symlink from being
+    // followed at open time and `fstat` describes the object actually opened, so the check and
+    // the write are about one object. A directory or a link answers false rather than throwing:
+    // the directory walk removes links with the tree, and a non-file is nothing to shred.
+    handle = await open(filePath, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0));
+    const info = await handle.stat();
     if (!info.isFile()) return false;
     const zeros = Buffer.alloc(Math.min(chunkSize, Math.max(info.size, 1)));
-    handle = await open(filePath, 'r+');
     let position = 0;
     while (position < info.size) {
       const length = Math.min(zeros.length, info.size - position);
@@ -748,7 +753,9 @@ export async function secureRemoveFile(filePath, { chunkSize = 1024 * 1024 } = {
     }
     await handle.sync();
   } catch (error) {
-    if (error?.code === 'ENOENT') return false;
+    // ENOENT: an interrupted run already removed it. ELOOP: the path is a link. EISDIR/EPERM:
+    // the path is a directory, which this function never shreds. Anything else is a real fault.
+    if (['ENOENT', 'ELOOP', 'EISDIR', 'EPERM'].includes(error?.code)) return false;
     throw error;
   } finally {
     if (handle) await handle.close().catch(() => {});

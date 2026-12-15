@@ -342,7 +342,7 @@ async function reportDurableState(file) {
 
 async function cleanupRemnants(remnants) {
   for (const entry of remnants.owned) {
-    await secureRemoveOwnedTree(entry.dir, entry.state);
+    await secureRemoveOwnedTree(entry.dir);
     info(`cleaned  : ${entry.dir}`);
   }
   for (const entry of remnants.unrecognised) {

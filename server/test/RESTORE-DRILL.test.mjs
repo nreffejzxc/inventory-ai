@@ -393,7 +393,9 @@ unitSuite('restore drill — crash remnants (no database)', () => {
     created.push(unmarked);
     await writeFile(path.join(unmarked, 'manifest.json'), '{}');
     await assert.rejects(
-      () => secureRemoveOwnedTree(unmarked, { tool: DRILL_TOOL_ID, runId: 'different-run', phase: 'done' }),
+      // No caller-supplied object is accepted: ownership comes from the marker file alone, so a
+      // foreign claim cannot make an unmarked directory removable.
+      () => secureRemoveOwnedTree(unmarked),
       /does not carry this drill's ownership marker/,
     );
 
@@ -403,7 +405,7 @@ unitSuite('restore drill — crash remnants (no database)', () => {
     const state = { tool: DRILL_TOOL_ID, runId: name, phase: 'restoring' };
     await writeFile(path.join(marked, DRILL_STATE_FILE), JSON.stringify(state));
     await writeFile(path.join(marked, 'manifest.json'), '{"secret":"plaintext"}');
-    await secureRemoveOwnedTree(marked, state);
+    await secureRemoveOwnedTree(marked);
     await assert.rejects(() => readFile(path.join(marked, 'manifest.json'), 'utf8'), /ENOENT/);
   });
 });
