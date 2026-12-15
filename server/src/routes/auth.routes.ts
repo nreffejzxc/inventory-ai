@@ -27,6 +27,7 @@ import {
   createEmailVerificationConfirmLimiter,
   createChangePasswordLimiter,
   createChangePasswordIpLimiter,
+  createAuthRequestLimiter,
   createFirebaseLinkLimiter,
   createCredentialsChangedLimiter,
   createAccountDeletionLimiter,
@@ -183,6 +184,15 @@ export function createAuthRouter({ limits }: AuthRouterOptions = {}) {
   // because it must be reachable with NO session, while everything in
   // `routes/invitations.routes.ts` requires `users.manage`.
   router.get('/invitation', createInvitationPreviewLimiter(limits), invitationPreview);
+
+  // AUTH-07 — EVERY ROUTE BELOW THIS LINE REQUIRES A SESSION, so this limiter is
+  // mounted BEFORE `requireAuth`: token verification, the user load and the
+  // session/account checks are the work an anonymous caller can otherwise demand
+  // without bound (CodeQL js/missing-rate-limiting). The per-account limiters on the
+  // individual routes stay where they are, because they bound the OPERATION (a
+  // password guess, an identity link, a deletion), not the authentication before it.
+  // Public routes above are unaffected: each already has its own limiter first.
+  router.use(createAuthRequestLimiter(limits));
 
   // Protected
   router.get('/me', requireAuth, me);

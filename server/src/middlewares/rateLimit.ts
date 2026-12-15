@@ -58,6 +58,8 @@ export type AuthRateConfig = {
   loginIpMax: number;
   registerWindowMs: number;
   registerMax: number;
+  authRequestWindowMs: number;
+  authRequestMax: number;
   passwordResetWindowMs: number;
   passwordResetMax: number;
   passwordResetIpWindowMs: number;
@@ -118,6 +120,18 @@ export function authRateConfig(overrides: Partial<AuthRateConfig> = {}): AuthRat
     loginIpMax: positiveInt(process.env.AUTH_LOGIN_IP_RATE_LIMIT_MAX, 60),
     registerWindowMs: positiveInt(process.env.AUTH_REGISTER_RATE_LIMIT_WINDOW_MS, 60 * 60 * 1000),
     registerMax: positiveInt(process.env.AUTH_REGISTER_RATE_LIMIT_MAX, 30),
+    // AUTH-07 — the per-IP bound on EVERY route that requires a tenant session.
+    // It is mounted BEFORE `requireAuth`, because token verification, the user load
+    // and the session/account checks are the work an anonymous caller can otherwise
+    // demand without limit. The per-account limiters on the individual routes bound
+    // the OPERATION (a password guess, a link, a deletion), not this work. 300 per
+    // 15 minutes is far above one person's use of /me, /sessions, /renew, logout and
+    // the credential routes, and it is the only budget an anonymous caller spends.
+    authRequestWindowMs: positiveInt(
+      process.env.AUTH_REQUEST_RATE_LIMIT_WINDOW_MS,
+      15 * 60 * 1000
+    ),
+    authRequestMax: positiveInt(process.env.AUTH_REQUEST_RATE_LIMIT_MAX, 300),
     // Password recovery (Phase 26B-3). Longer windows than login: a recovery
     // link is valid for 30 minutes and a user who needs one needs it once, so
     // there is no legitimate burst to protect.
@@ -273,6 +287,38 @@ export function authRateConfig(overrides: Partial<AuthRateConfig> = {}): AuthRat
   };
 }
 
+/**
+ * AUTH-07 — the per-IP bound for the routes that require a session.
+ *
+ * WHY IT RUNS BEFORE AUTHENTICATION. `requireAuth` verifies the JWT, loads the user
+ * and checks the session and account status on every call, before a handler runs.
+ * The account-scoped limiters on the routes below it cannot bound that work: they
+ * run after it, and they key on an account an anonymous caller does not have. This
+ * bucket is mounted once on the router, ahead of every protected route, so one
+ * source cannot make the server do authentication work without limit. It counts
+ * every attempt, including 401s, because a refused attempt is the work being bounded.
+ *
+ * It does not replace the per-account limiters: those stay on change-password, the
+ * Firebase routes and account deletion, where the budget is about a credential or an
+ * irreversible write rather than about authentication. A 429 here is
+ * `AUTHENTICATION_RATE_LIMITED` and is transient, like every other rate-limit answer.
+ */
+const AUTHENTICATION_RATE_LIMITED = 'AUTHENTICATION_RATE_LIMITED';
+
+export function createAuthRequestLimiter(overrides: Partial<AuthRateConfig> = {}) {
+  const { authRequestWindowMs, authRequestMax } = authRateConfig(overrides);
+  return rateLimit({
+    windowMs: authRequestWindowMs,
+    limit: authRequestMax,
+    keyGenerator(request) {
+      return ipKeyGenerator(clientIp(request));
+    },
+    ...limitResponse(
+      AUTHENTICATION_RATE_LIMITED,
+      'Too many authentication requests. Please wait a moment and try again.'
+    ),
+  });
+}
 /** Shared response conventions for every auth rate-limit block. */
 function limitResponse(code: string, message: string) {
   return {
@@ -947,6 +993,7 @@ export function createAccountDeletionLimiter(overrides: Partial<AuthRateConfig> 
 export default {
   authRateConfig,
   createChangePasswordLimiter,
+  createAuthRequestLimiter,
   createAccountDeletionLimiter,
   createInvitationSendLimiter,
   createInvitationPreviewLimiter,
