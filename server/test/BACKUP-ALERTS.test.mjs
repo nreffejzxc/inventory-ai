@@ -62,6 +62,7 @@ function deps(overrides = {}) {
       calls.undelivered.push({ runId, detail });
       return true;
     },
+    loadCadenceRuns: async () => [{ trigger: 'SCHEDULED', startedAt: new Date().toISOString() }],
     log: (line) => calls.log.push(line),
   };
   return { value: { ...base, ...overrides }, calls };
@@ -88,6 +89,56 @@ it('says an interrupted run has no result rather than calling it a failure', () 
   assert.ok(text.includes('no completion was recorded'));
   assert.ok(text.includes('more than 120 minutes'));
   assert.ok(text.includes('the runner recorded no failure text'));
+});
+
+it('carries the scheduled cadence, and marks a short one', () => {
+  const cadence = { windowHours: 36, required: 4, scheduledRuns: 1, missed: true };
+  const { subject, text } = backupAlertMessage(RUN, 'FAILED', 120, cadence);
+  assert.ok(text.includes('Scheduled cadence: 1 of 4'));
+  assert.ok(text.includes('MISSED-RUN ALERT'));
+  assert.ok(text.includes('the alarm requires 4 scheduled runs in 36 hours'));
+  assert.ok(text.includes('/api/health/backup answers 503'));
+  assert.match(subject, /scheduled cadence short/);
+});
+
+it('says the cadence is healthy without an alarm', () => {
+  const cadence = { windowHours: 36, required: 2, scheduledRuns: 2, missed: false };
+  const { subject, text } = backupAlertMessage(RUN, 'FAILED', 120, cadence);
+  assert.ok(text.includes('Scheduled cadence: 2 of 2'));
+  assert.doesNotMatch(text, /MISSED-RUN ALERT/);
+  assert.doesNotMatch(subject, /scheduled cadence short/);
+});
+
+it('delivers the cadence read from the run history', async () => {
+  let sent = null;
+  const { value } = deps({
+    loadCadenceRuns: async () => [],
+    send: async (input) => {
+      sent = input;
+      return { id: 'msg' };
+    },
+  });
+  const result = await deliverBackupAlert(RUN.runId, 'FAILED', value);
+  assert.equal(result.sent, true);
+  assert.match(sent.text, /Scheduled cadence: 0 of \d+/);
+  assert.match(sent.text, /MISSED-RUN ALERT/);
+});
+
+it('still sends when the cadence cannot be read', async () => {
+  let sent = 0;
+  const { value, calls } = deps({
+    loadCadenceRuns: async () => {
+      throw new Error('database unavailable');
+    },
+    send: async () => {
+      sent += 1;
+      return { id: 'msg' };
+    },
+  });
+  const result = await deliverBackupAlert(RUN.runId, 'FAILED', value);
+  assert.equal(result.sent, true);
+  assert.equal(sent, 1);
+  assert.match(calls.log.join('\n'), /cadence could not be read/);
 });
 
 it('sends one alert and marks the run as reported', async () => {

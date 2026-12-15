@@ -25,7 +25,7 @@ export const BACKUP_RUN_INTERRUPTED_AFTER_MS = 2 * 60 * 60 * 1000;
  */
 export const BACKUP_ALERT_CLAIM_TTL_MS = 10 * 60 * 1000;
 
-export type BackupAlertKind = 'FAILED' | 'INTERRUPTED';
+export type BackupAlertKind = 'FAILED' | 'INTERRUPTED' | 'CADENCE';
 
 export type BackupRunAlert = {
   kind: BackupAlertKind | null;
@@ -304,7 +304,10 @@ function toRecord(row: BackupRunRow, now: number): BackupRunRecord {
     outcome = 'INTERRUPTED';
   }
   const rawAlert = row.alert && typeof row.alert === 'object' ? row.alert : {};
-  const alertKind = rawAlert.kind === 'FAILED' || rawAlert.kind === 'INTERRUPTED' ? rawAlert.kind : null;
+  const alertKind =
+    rawAlert.kind === 'FAILED' || rawAlert.kind === 'INTERRUPTED' || rawAlert.kind === 'CADENCE'
+      ? rawAlert.kind
+      : null;
   return {
     runId: String(row.runId ?? ''),
     trigger: (row.trigger as BackupRunTrigger) ?? 'UNKNOWN',

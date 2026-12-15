@@ -157,7 +157,7 @@ const backupRunSchema = new Schema(
     // "this run has been reported" mark and `error` keeps the last delivery
     // failure for an investigation without creating a second collection.
     alert: {
-      kind: { type: String, enum: ['FAILED', 'INTERRUPTED'], default: null },
+      kind: { type: String, enum: ['FAILED', 'INTERRUPTED', 'CADENCE'], default: null },
       claimedAt: { type: Date, default: null },
       sentAt: { type: Date, default: null },
       error: { type: String, default: null },

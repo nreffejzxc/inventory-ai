@@ -158,7 +158,7 @@ hostile tar archives.
   name appears in it.
 - Retention is a strict **7-day maximum age** (`--max-age-days=7`): every archive
   older than seven days is deleted from R2 with its `.sha256` sidecar, and every
-  archive younger than seven days is kept, including the four runs a day. The
+  archive younger than seven days is kept, including the four daily attempts (about one to two land). The
   newest archive and anything the current run protects are never deleted, and a
   cleanup runs only after the new upload's read-back SHA-256 has matched.
 - Both skip guards check **every configured destination**: `--skip-if-today` (the
@@ -191,9 +191,9 @@ hostile tar archives.
 - That a second machine can import the key and restore (not tested).
 - That the workflow's schedule will keep firing on time (GitHub schedules are
   best-effort and have been measured 9.5–12 hours late). The schedule is
-  `5 */6 * * *` since 2026-11-30 (four deliveries a day); no run on that cadence
-  had executed when this line was written, so four-archives-a-day is configuration
-  and unit-test evidence, not history.
+  `5 */6 * * *` since 2026-11-30 (four attempts a day; GitHub delivers about one
+  to two). The cadence alarm requires one scheduled run in 36 hours. The four-attempt
+  schedule is configuration; the alarm is the measured floor.
 - That this laptop can reach R2 at all: `rclone listremotes` answered
   `gdrive:` and `gdrive2:` only on 2026-11-30, so a manual download from R2
   needs an `r2` remote configured first.

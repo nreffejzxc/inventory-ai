@@ -110,7 +110,7 @@ There are three independent entry points.
 
 | Trigger | What starts it | Notes |
 | --- | --- | --- |
-| **GitHub schedule** | `on.schedule.cron: '5 */6 * * *'` in `backup-daily.yml` | Four runs a day (00:05, 06:05, 12:05, 18:05 UTC). Only runs when `github.ref == 'refs/heads/main'`. GitHub fires schedules late (the workflow comments record 9.5–12 h on this account), which the 30-hour freshness window tolerates. |
+| **GitHub schedule** | `on.schedule.cron: '5 */6 * * *'` in `backup-daily.yml` | Four attempts a day (00:05, 06:05, 12:05, 18:05 UTC). Only runs when `github.ref == 'refs/heads/main'`. GitHub fires schedules late (the workflow comments record 9.5–12 h on this account), and this repository receives about one to two runs a day; the cadence alarm requires one scheduled run in 36 hours. The 30-hour freshness window tolerates the delay. |
 | **Manual GitHub dispatch** | Actions → `backup-daily` → Run workflow | Input `force` defaults to `false`. With `force: false` the interval guard still applies; `force: true` skips it for a recovery re-run or a heartbeat check. A dispatch is recorded as `MANUAL`, not `SCHEDULED`. |
 | **Windows Scheduled Task** | Daily 03:00 Asia/Manila while the user is signed in | Calls `scripts/run-db-backup.ps1`, which runs `backup-daily.mjs` and records the run as `MANUAL`. |
 | **By hand** | `npm run backup:daily -- ...` or the two lower-level commands | Same code path; no special status. |
@@ -364,15 +364,15 @@ writes `FAILED`, and alerts.
 | `precheckRecent()` | `--skip-if-recent=<hours>` | every destination's **newest** archive is younger than the window | the six-hourly GitHub schedule (`5`) |
 
 **Why two.** "Has today been backed up?" is the right question for one run a day and
-the wrong one for four: the day-based answer would suppress three of the four runs.
+the wrong one for a six-hourly cadence: the day-based answer would suppress three of the four attempts.
 The workflow therefore passes `--skip-if-recent=5` unless its `force` input is true.
 A duplicate delivery inside the window is still a clean no-op — no second archive, no
 second run row, no second email.
 
 **Retention is an age ceiling, not a count.** `--max-age-days=7`
 (`BACKUP_RETENTION_MAX_AGE_DAYS`) keeps every archive younger than seven days and
-deletes only what is past it, so four runs a day means four recovery points a day
-instead of one per UTC day. The count buckets (`--recent`, daily/weekly/monthly) remain
+deletes only what is past it, so the four attempts can keep up to four recovery points a day
+instead of one per UTC day; the cadence alarm requires one scheduled run in 36 hours. The count buckets (`--recent`, daily/weekly/monthly) remain
 available to a caller that omits the window, but the workflow always passes it. Cleanup
 runs inside the verified remote pass, after the read-back digest matches.
 

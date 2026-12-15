@@ -12,9 +12,9 @@ page to open next.
 
 ## The five-minute version
 
-1. **A GitHub Actions job** runs every six hours (**00:05, 06:05, 12:05, 18:05 UTC**
-   — four times a day) on GitHub's own
-   Linux runner. It does **not** need your laptop to be on.
+1. **A GitHub Actions job** asks for four attempts a day (**00:05, 06:05, 12:05, 18:05 UTC**)
+   on GitHub's own Linux runner. GitHub delivers about one to two, and the cadence alarm requires
+   one scheduled run in 36 hours. It does **not** need your laptop to be on.
 2. It reads the production database **read-only** with the project's own Node.js
    exporter. It does **not** use `mongodump`; it writes one gzipped
    line-per-document file per collection plus a `manifest.json` of SHA-256
@@ -144,7 +144,7 @@ archives encrypted to them can never be read again.
 | Sidecar name | `<archive>.sha256` |
 | Archive contents | one gzipped Extended-JSON file per collection + `manifest.json` |
 | Retention | **7-day maximum age** (`--max-age-days=7`): archives older than 7 days are deleted from R2 with their sidecar after a verified upload; everything younger, the newest archive and the newest eight are kept. The number lives in `server/scripts/backup/retentionPolicy.mjs`, which the runner and the console both import, so the page cannot state a policy the schedule does not enforce |
-| GitHub schedule | `5 */6 * * *` (00:05, 06:05, 12:05, 18:05 UTC — four runs a day) |
+| GitHub schedule | `5 */6 * * *` (00:05, 06:05, 12:05, 18:05 UTC — four attempts a day; the cadence alarm requires one scheduled run in 36 hours) |
 | Laptop schedule | daily 03:00 Asia/Manila (UTC+8) |
 | Offsite destination | `r2:inventoryai-backups/backups` — the only one |
 | Manual download | `rclone lsf r2:inventoryai-backups/backups` works from this laptop once the `RCLONE_CONFIG_R2_*` values in `server/.env` are exported; the Cloudflare dashboard lists the same objects |

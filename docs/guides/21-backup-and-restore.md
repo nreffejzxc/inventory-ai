@@ -15,7 +15,7 @@ The dated record of the work is in [`SECURITY_CHANGE_2026-11-27.md`](../SECURITY
 | --- | --- |
 | Backup program | **Implemented and working** — `server/scripts/backup-db.mjs` plus the encrypting wrapper `backup-db-encrypted.mjs` |
 | Encryption | **Working** — GPG, one key pair, archive encrypted to the public key |
-| Automatic schedule (cloud) | **Running, and needs no laptop** — GitHub Actions `backup-daily.yml`, four times a day since 2026-11-30 (`5 */6 * * *`: 00:05, 06:05, 12:05, 18:05 UTC), driven by its own schedule. Only the daily cadence has run history (a scheduled run succeeded on 2026-11-28 at 10:49Z); the six-hourly one has not executed yet |
+| Automatic schedule (cloud) | **Running, and needs no laptop** — GitHub Actions `backup-daily.yml` asks for four attempts a day since 2026-11-30 (`5 */6 * * *`: 00:05, 06:05, 12:05, 18:05 UTC), driven by its own schedule. GitHub delivers about one to two; the cadence alarm requires one scheduled run in 36 hours |
 | Automatic schedule (laptop) | **Disabled 2026-11-30** — Windows task `InventoryAI Daily Encrypted Database Backup` is registered but not running (§9). It wrote a local archive only and never copied to OneDrive |
 | Off-machine copy | **Automatic, cloud-only** — the GitHub job uploads to Cloudflare R2 and re-checks the SHA-256 there. The laptop makes no off-machine copy |
 | Offsite destination (GitHub job) | **Cloudflare R2 — live and proven** (§9). It is the only destination; Google Drive was retired 2026-11-30 |
@@ -24,7 +24,7 @@ The dated record of the work is in [`SECURITY_CHANGE_2026-11-27.md`](../SECURITY
 | Restore of a disposable database | **Working and drilled** — verified on 2026-11-23 with a 16-document synthetic database |
 
 **The one sentence to remember:** an archive is only a backup once it is off this laptop and something
-has restored it — the GitHub job provides the off-laptop copy four times a day, and the weekly drill provides
+has restored it — the GitHub job asks for four attempts a day (about one to two land), the cadence alarm requires one scheduled run in 36 hours, and the weekly drill provides
 the proof that it still restores.
 
 ---
@@ -558,8 +558,9 @@ Each run, in order:
    unchanged by the label.
 
 **Retention — 7-day maximum age** deletes every encrypted archive older than seven days, together
-with its `.sha256` sidecar, and keeps everything younger. It is an age policy, not a count: four runs
-a day means four recovery points a day inside the window. The newest archive and the archive the run
+with its `.sha256` sidecar, and keeps everything younger. It is an age policy, not a count: the four
+attempts a day can keep up to four recovery points a day inside the window; the cadence alarm
+requires one scheduled run in 36 hours. The newest archive and the archive the run
 just created are always protected, unrecognised files are never touched, and cleanup runs only after
 the new upload has been read back and its SHA-256 matched — so a failed upload never deletes the
 older copy that is still the newest good one. Each pass records what it expired, what it deleted and
@@ -612,12 +613,12 @@ keeps its claim, its sent time and the last delivery error.
 
 The Windows task above only runs while this account is signed in. The **offsite** schedule is the
 copy that does not depend on this machine: `.github/workflows/backup-daily.yml` runs the same
-`server/scripts/backup-daily.mjs` four times a day on GitHub's own runners and uploads the encrypted archive to
+`server/scripts/backup-daily.mjs` four attempts a day on GitHub's own runners and uploads the encrypted archive to
 Cloudflare R2, the only offsite destination since 2026-11-30.
 
 | What | How |
 | --- | --- |
-| When | `schedule: '5 */6 * * *'` — 00:05, 06:05, 12:05, 18:05 UTC, four runs a day — plus `workflow_dispatch` for a manual run |
+| When | `schedule: '5 */6 * * *'` — 00:05, 06:05, 12:05, 18:05 UTC, four attempts a day (best effort; the cadence alarm requires one scheduled run in 36 hours) — plus `workflow_dispatch` for a manual run |
 | Trigger delay | GitHub fires scheduled workflows late — measured **9.5–12 h** on this repository's own `typescript-7-watch`. A 30-hour freshness alarm tolerates that; a strict 03:00 promise would not. The lateness does not collapse the cadence, because the guard is an interval (below), not a day |
 | Dump | the existing `backup:db` (driver-based, no `mongodump`), verified against its manifest before encryption |
 | Encryption | `backup:db:encrypted`, public key only, to whatever fingerprint `BACKUP_GPG_RECIPIENT` holds |
@@ -625,7 +626,7 @@ Cloudflare R2, the only offsite destination since 2026-11-30.
 | Proof | the archive is **re-downloaded from R2** and its SHA-256 compared with the `.sha256` sidecar before the run may report `offsite: 'verified'`; with more than one destination configured, every one must match |
 | Retention | a strict 7-day age ceiling on the remote (`--max-age-days=7`): archives older than seven days are deleted with their `.sha256` sidecar, everything younger is kept, and the newest archive is always protected. Cleanup runs only after the read-back digest matches |
 | Idempotency | `--skip-if-recent=5`: a delivery is skipped only when every destination already holds an archive younger than five hours, read from the timestamp in the archive's own name. A second run inside the window exits 0 without a second archive, run row or email, and the next six-hourly delivery is past the window so it always runs. A manual dispatch can opt out with `force: true`, which is what a recovery re-run or a heartbeat check needs; the schedule never sets it |
-| Alarm | `GET /api/health/backup` answers **200** only when the newest `SUCCESS` run carries a verified offsite archive no older than `BACKUP_MAX_AGE_HOURS` (default 30); otherwise **503** |
+| Alarm | `GET /api/health/backup` answers **200** only when the newest `SUCCESS` run carries a verified offsite archive no older than `BACKUP_MAX_AGE_HOURS` (default 30); otherwise **503**. It also answers **503** when no `SCHEDULED` run landed in the last 36 hours (floor 1) |
 
 > **Where the archives are now.** `rclone lsf r2:inventoryai-backups/backups` lists the R2 copies.
 > A hand download from this laptop needs an `r2` remote configured first — on 2026-11-30
@@ -712,11 +713,13 @@ true is that the interval is a time window, not a scheduled-slot ledger: if GitH
 runs more than five hours apart on one day, both make an archive, which is the intended behaviour.
 
 **Cost.** R2's free allowance (10 GB-month, 1 M Class A and 10 M Class B operations, free egress) is
-roughly 200× this project's usage — about 0.06 GB-month for the **28** archives a four-runs-a-day
-schedule retains inside a 7-day window (four a day × seven days; roughly 2.1 MiB each), and roughly
+roughly 200× this project's usage — about 0.06 GB-month for the **up to 28** archives four attempts
+a day could retain inside a 7-day window (four attempts × seven days; roughly 2.1 MiB each); at the
+observed one to two a day, expect about 8–14 archives and lower usage. At the upper bound, roughly
 600 Class A / 125 Class B operations a
-month. Operations, not bytes, are what the cadence multiplies: four deliveries and four delete pairs
-a day instead of one, about 4× the earlier ~124 / ~31 estimate, still under 0.1% of the Class A
+month. The cadence alarm requires one scheduled run in 36 hours. Operations, not bytes, are what
+the cadence multiplies: up to four deliveries and four delete pairs a day if every attempt lands,
+about 4× the earlier ~124 / ~31 estimate, still under 0.1% of the Class A
 allowance. That is an estimate, not a ceiling: **R2 has no hard spend cap**, so usage above the
 allowance is billed to the card on file automatically. The bucket
 `inventoryai-backups` is Standard class, public access disabled, with one lifecycle rule that only

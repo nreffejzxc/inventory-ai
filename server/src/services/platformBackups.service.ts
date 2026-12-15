@@ -655,15 +655,15 @@ export async function getBackupReport(): Promise<BackupReport> {
   // the cadence so the page compares delivery with the promise the same file makes.
   const workflow = readWorkflowSchedule(repoRoot);
 
-  // The cadence alarm reads the same durable rows as the freshness endpoint, against the cron's
-  // own promise (four a day) rather than a lower floor that could read green while delivery
-  // stalled. When the history itself is unreadable, no shortfall is claimed — there is no
-  // evidence either way, and the detail says so rather than inventing a count.
-  const cadence = scheduledCadence(durableRuns, new Date(), workflow.expectedPerDay ?? undefined);
+  // The cadence alarm reads the same durable rows as the freshness endpoint, against the reliable
+  // one-run floor rather than the cron's four attempts. When the history itself is unreadable,
+  // no shortfall is claimed — there is no evidence either way, and the detail says so rather than
+  // inventing a count.
+  const cadence = scheduledCadence(durableRuns, new Date());
   const cadenceDetail = durableError
     ? `The durable run history could not be read (${durableError}), so scheduled runs cannot be counted.`
     : cadence.missed
-      ? `${cadence.scheduledRuns} of ${cadence.required} scheduled runs landed in the last ${cadence.windowHours} hours; the workflow asks for ${workflow.expectedPerDay ?? cadence.required}/day.`
+      ? `${cadence.scheduledRuns} of ${cadence.required} scheduled runs landed in the last ${cadence.windowHours} hours; the alarm requires ${cadence.required} scheduled run${cadence.required === 1 ? '' : 's'} in that window.`
       : `${cadence.scheduledRuns} scheduled runs landed in the last ${cadence.windowHours} hours (floor ${cadence.required}).`;
 
   const useDurable = durableRuns.length > 0;
