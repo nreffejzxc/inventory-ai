@@ -161,6 +161,16 @@
     });
   }
 
+  /** Same as formatTime, plus the year — for a date whose year is the point (a key's expiry). */
+  function formatDate(value) {
+    if (!value) return '—';
+    var date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return '—';
+    return date.toLocaleString(undefined, {
+      year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
+    });
+  }
+
   function hasCapability(capability) {
     return !!(state.admin && Array.isArray(state.admin.capabilities) && state.admin.capabilities.indexOf(capability) >= 0);
   }
@@ -1318,7 +1328,7 @@
             ? key.status
             : key.daysRemaining + ' days';
     var keyDetail = key.available
-      ? (key.expiresAt ? 'expires ' + formatTime(key.expiresAt) : 'no expiration date') + ' · ' + (key.status || 'unknown')
+      ? (key.expiresAt ? 'expires ' + formatDate(key.expiresAt) : 'no expiration date') + ' · ' + (key.status || 'unknown')
       : (key.reason || 'Key status is not available on this host');
     var keyTone = !key.available
       ? ''
@@ -1342,7 +1352,7 @@
       { label: 'Next scheduled (UTC)', value: workflow.nextScheduledAt ? formatTime(workflow.nextScheduledAt) : '—', detail: workflow.nextScheduledAt ? 'Cron intent · GitHub delivers late or skips a delivery' : (workflow.reason || 'Schedule not readable on this host'), tone: workflow.available ? '' : 'warn' },
       { label: 'Destination', value: destination.kind ? destination.kind.toUpperCase() : '—', detail: destination.remote || 'Recorded by the runner' },
       { label: 'Freshness', value: health.state || '—', detail: health.ageHours != null ? health.ageHours + ' h old · limit ' + health.maxAgeHours + ' h' : (health.reason || 'No verdict'), tone: health.fresh ? 'good' : 'bad' },
-      { label: 'Alerts', value: health.alertingHealthy === false ? 'Failing' : 'Delivering', detail: health.lastAlertError || 'No undelivered alert', tone: health.alertingHealthy === false ? 'bad' : 'good' },
+      { label: 'Alerts', value: health.alertingHealthy === false ? 'Relay failing' : 'Relay healthy', detail: health.lastAlertError || 'No undelivered alert · app relay only, not the uptime monitor', tone: health.alertingHealthy === false ? 'bad' : 'good' },
       { label: 'Restore drill', value: restore.available ? (restore.result === 'pass' ? 'PASS' : String(restore.result || '—').toUpperCase()) : '—', detail: restore.available ? restore.date + ' · ' + formatNumber(restore.collections) + ' collections · ' + formatNumber(restore.documents) + ' documents · ' + formatNumber(restore.indexes) + ' indexes · ' + (restore.durationMs != null ? (Math.round(restore.durationMs / 10) / 100) + ' s' : 'duration unknown') : restore.note, tone: restore.available ? (restore.result === 'pass' ? 'good' : 'bad') : 'warn' },
       { label: 'Restore target', value: restore.available ? 'Scratch database' : '—', detail: restore.available ? (restore.archive ? 'Archive ' + restore.archive : 'Archive not named') + ' · never the production database' : 'A drill restores into a scratch database; production is never the target' },
       { label: 'Last run', value: lastLabel, detail: lastRun ? formatTime(lastRun.startedAt) : (task.lastRunTime ? formatTime(task.lastRunTime) : 'No recorded run'), tone: lastOk ? 'good' : (lastRun || task.lastResult != null ? 'bad' : '') },
@@ -1361,7 +1371,9 @@
       ? 'Archives are readable on this host: ' + host.archiveDir
       : 'This API host cannot see the archive directory, so no backup history can be reported here.');
     lines.push('Archive directory: ' + (host.archiveDir || '—'));
-    lines.push('Off-machine copy: ' + (host.copyDir || '—') + (host.copyDirExists ? '' : ' (not present on this host)'));
+    lines.push('Off-machine copy: ' + (host.copyDirExists
+      ? (host.copyDir || '—')
+      : 'none on this host — Cloudflare R2 holds the only off-machine copy'));
     lines.push('Laptop scheduled task (not the scheduler): ' + (host.taskName || '—') + ' — ' + (task.state || 'unknown'));
     lines.push('Archive directory on this host (local only, not the backup store): ' + (host.archiveDir || '—'));
     lines.push('Scheduler log: ' + (host.schedulerLog || '—'));
@@ -1372,7 +1384,7 @@
     // never the key itself: the private key and passphrase must not reach an API host at all.
     lines.push('Encryption key: ' + (key.available
       ? (key.uid || 'unknown identity') + ' · ' + (key.fingerprint || key.keyId || 'unknown fingerprint') +
-        ' · ' + (key.expiresAt ? 'expires ' + formatTime(key.expiresAt) : 'no expiration date') +
+        ' · ' + (key.expiresAt ? 'expires ' + formatDate(key.expiresAt) : 'no expiration date') +
         ' (' + (key.status || 'unknown') + ')'
       : (key.reason || 'key status is not available on this host')));
     if (key.available && key.note) lines.push(key.note);

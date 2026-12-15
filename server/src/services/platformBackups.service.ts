@@ -249,7 +249,7 @@ async function readTaskState(): Promise<TaskState> {
     error: null,
   };
   if (process.platform !== 'win32') {
-    return { ...empty, error: 'The backup scheduler is a Windows Scheduled Task; this host is not Windows.' };
+    return { ...empty, error: 'Backups are scheduled by the GitHub Actions workflow backup-daily.yml; this host cannot read a local task.' };
   }
   let name: string;
   try {
@@ -862,7 +862,7 @@ export async function updateSchedule(input: ScheduleUpdate, actorEmail: string):
 export async function startBackupRun(): Promise<{ started: boolean; alreadyRunning: boolean }> {
   if (process.platform !== 'win32') {
     throw new PlatformBackupError(
-      'The backup scheduler is a Windows Scheduled Task; this host cannot run it.',
+      'Backups are scheduled by the GitHub Actions workflow backup-daily.yml; start one with a workflow dispatch.',
       'PLATFORM_BACKUP_HOST_UNSUPPORTED',
       501,
     );
