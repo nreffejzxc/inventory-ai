@@ -73,6 +73,7 @@ Legend:
 | Failure email | **Operational when mail and recipient are set** | `server/src/services/backupAlerts.service.ts` |
 | Windows local archive (restore-drill source) | **Disabled 2026-11-30** — the task is kept but not running; last run 2026-11-30 14:17, result 0 | `scripts/run-db-backup.ps1`, `scripts/register-db-backup-scheduler.ps1` |
 | Encrypted archive verify | **Operational** | `backup-db-encrypted.mjs --verify` |
+| Archive recipient check | **Operational** — read-only; reads each archive's recipient key id and compares it with the secret keys on this machine. The 2026-12-09 run found seven unreadable archives (`docs/evidence/archive-recipients-2026-12-09/README.md`) | `npm run backup:recipients`, `server/scripts/check-archive-recipients.mjs` |
 | Restore to test/dev | **Operational** | `server/scripts/restore-db.mjs` |
 | Full restore drill to a scratch database | **Operational**; a 47,158-document drill is recorded in `docs/DEVELOPMENT_LOG.md` (2026-11-28) | `server/scripts/drill-restore.mjs` |
 | Restore **from the R2 copy** | **Implemented, not verified** | `--cloud=r2:...` path exists; no recorded R2-source restore |
