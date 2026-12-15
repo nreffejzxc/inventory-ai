@@ -70,7 +70,7 @@ const MAX_TRACKED_ERROR_STATUSES = 8;
  * while the database is unreachable — the health endpoint is the signal for that
  * case.
  */
-const MONITORING_ONLY_5XX_PATHS = new Set(['/api/health/integrity']);
+const MONITORING_ONLY_5XX_PATHS = new Set(['/api/health/integrity', '/api/health/backup']);
 
 type State = {
   startedAt: number;
