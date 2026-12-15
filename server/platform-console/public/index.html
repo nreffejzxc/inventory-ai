@@ -208,7 +208,17 @@
                 <option value="30">30 days</option>
               </select>
             </label>
+            <label class="select-label" id="auto-refresh-label" for="auto-refresh" hidden>Auto refresh
+              <select id="auto-refresh">
+                <option value="0">Off</option>
+                <option value="15000">15 seconds</option>
+                <option value="30000" selected>30 seconds</option>
+                <option value="60000">1 minute</option>
+                <option value="300000">5 minutes</option>
+              </select>
+            </label>
             <button id="refresh-button" class="button secondary" type="button">Refresh</button>
+            <span id="last-updated" aria-live="polite" hidden>Not loaded yet</span>
           </div>
         </div>
         <p id="dashboard-error" class="error" role="alert" hidden></p>

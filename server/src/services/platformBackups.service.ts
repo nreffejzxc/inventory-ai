@@ -499,6 +499,7 @@ export type BackupReport = {
     collections: number | null;
     documents: number | null;
     indexes: number | null;
+    durationMs: number | null;
     note: string;
   };
   archives: BackupArchive[];
@@ -559,6 +560,7 @@ function readRestoreEvidence(root: string): BackupReport['restore'] {
     collections: null,
     documents: null,
     indexes: null,
+    durationMs: null,
     note: 'No restore drill report was found on this host.',
   };
   if (!existsSync(base)) return empty;
@@ -585,6 +587,7 @@ function readRestoreEvidence(root: string): BackupReport['restore'] {
         collections: number(report.collections),
         documents: number(report.documents),
         indexes: number(report.indexes),
+        durationMs: number(report.durationMs),
         note:
           'A drill restores one archive into a scratch database and compares it with the manifest. ' +
           'It is evidence about that archive, not about every archive in the bucket.',

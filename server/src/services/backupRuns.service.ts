@@ -440,6 +440,34 @@ export async function finishBackupAlert(
   ).exec();
 }
 
+/**
+ * Record that an alert could not even be ATTEMPTED, because the host is not configured.
+ *
+ * WHY. `not-configured` used to return before the row was read or touched, so a host with no
+ * recipient, no mail provider or no relay key answered 200 from `/api/health/backup` while
+ * nothing could ever be mailed. A provider rejection was visible; a missing configuration was
+ * not, which is the worse of the two — it never clears by itself and nobody is told.
+ *
+ * The reason goes into the same `alert.error` a rejected delivery uses, so the monitor sees
+ * both the same way. A run whose alert already went out is never marked: the `sentAt` filter
+ * keeps a later misconfiguration from un-delivering an alert that did reach the operator.
+ */
+export async function recordUndeliveredBackupAlert(runId: string, detail: string): Promise<boolean> {
+  const id = String(runId ?? '').trim();
+  if (!id) return false;
+  const row = await BackupRun.findOneAndUpdate(
+    {
+      runId: id,
+      $or: [{ 'alert.sentAt': { $exists: false } }, { 'alert.sentAt': null }],
+    },
+    { $set: { 'alert.error': clip(String(detail), 300) } },
+    { returnDocument: 'after' },
+  )
+    .lean()
+    .exec();
+  return Boolean(row);
+}
+
 export default {
   BACKUP_ALERT_CLAIM_TTL_MS,
   BACKUP_RUN_INTERRUPTED_AFTER_MS,

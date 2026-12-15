@@ -13,13 +13,19 @@
 //   * a successful run must never reach the failure path.
 //
 // No database and no network: every dependency is injected.
-import { it } from 'node:test';
+import { after, before, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { backupAlertMessage, deliverBackupAlert } from '../src/services/backupAlerts.service.ts';
+import { requestAlert } from '../scripts/backup/alerts.mjs';
+import express from 'express';
+import { createServer } from 'node:http';
+
+import { createBackupAlertRouter } from '../src/routes/backupAlert.routes.ts';
+import { createHealthRouter } from '../src/routes/health.routes.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverRoot = path.resolve(here, '..');
@@ -36,7 +42,7 @@ const RUN = {
 };
 
 function deps(overrides = {}) {
-  const calls = { send: 0, claim: 0, finish: [], log: [] };
+  const calls = { send: 0, claim: 0, finish: [], log: [], undelivered: [] };
   const base = {
     recipient: () => 'ops@example.test',
     mailConfigured: () => true,
@@ -52,6 +58,10 @@ function deps(overrides = {}) {
       calls.finish.push(error);
     },
     loadRun: async () => RUN,
+    markUndelivered: async (runId, detail) => {
+      calls.undelivered.push({ runId, detail });
+      return true;
+    },
     log: (line) => calls.log.push(line),
   };
   return { value: { ...base, ...overrides }, calls };
@@ -110,20 +120,149 @@ it('swallows a mail outage and records it on the run', async () => {
   assert.match(calls.log.join('\n'), /delivery failed/);
 });
 
-it('does nothing when no recipient is configured, and says so', async () => {
+it('records a missing recipient on the run instead of staying silent', async () => {
   const { value, calls } = deps({ recipient: () => '' });
   const result = await deliverBackupAlert(RUN.runId, 'FAILED', value);
+
   assert.equal(result.reason, 'not-configured');
   assert.equal(calls.claim, 0);
   assert.equal(calls.send, 0);
-  assert.match(calls.log.join('\n'), /BACKUP_ALERT_EMAIL is not set/);
+  assert.deepEqual(calls.undelivered, [
+    { runId: RUN.runId, detail: 'BACKUP_ALERT_EMAIL is not set; no alert could be sent.' },
+  ]);
 });
 
-it('does nothing when the mail provider is not configured', async () => {
+it('records a missing mail provider on the run instead of staying silent', async () => {
   const { value, calls } = deps({ mailConfigured: () => false });
   const result = await deliverBackupAlert(RUN.runId, 'FAILED', value);
+
   assert.equal(result.reason, 'not-configured');
   assert.equal(calls.send, 0);
+  assert.match(calls.undelivered[0].detail, /mail provider is not configured/);
+});
+
+it('records a missing relay key on the run, before any request is made', async () => {
+  const saved = {
+    url: process.env.BACKUP_ALERT_API_URL,
+    key: process.env.BACKUP_ALERT_KEY,
+  };
+  process.env.BACKUP_ALERT_API_URL = 'https://host.example';
+  delete process.env.BACKUP_ALERT_KEY;
+  const marked = [];
+  let fetched = 0;
+  try {
+    const result = await requestAlert(RUN.runId, 'FAILED', {
+      fetchImpl: async () => {
+        fetched += 1;
+        throw new Error('the relay must not be called without a key');
+      },
+      markUndelivered: async (runId, detail) => {
+        marked.push({ runId, detail });
+        return true;
+      },
+    });
+
+    assert.equal(result.reason, 'not-configured');
+    assert.equal(fetched, 0);
+    assert.equal(marked.length, 1);
+    assert.match(marked[0].detail, /BACKUP_ALERT_KEY is not;/);
+  } finally {
+    if (saved.url === undefined) delete process.env.BACKUP_ALERT_API_URL;
+    else process.env.BACKUP_ALERT_API_URL = saved.url;
+    if (saved.key === undefined) delete process.env.BACKUP_ALERT_KEY;
+    else process.env.BACKUP_ALERT_KEY = saved.key;
+  }
+});
+
+it('records the host answering 503 — its key is unset, so nothing was attempted', async () => {
+  const saved = {
+    url: process.env.BACKUP_ALERT_API_URL,
+    key: process.env.BACKUP_ALERT_KEY,
+  };
+  process.env.BACKUP_ALERT_API_URL = 'https://host.example';
+  process.env.BACKUP_ALERT_KEY = 'relay-key';
+  const marked = [];
+  try {
+    const result = await requestAlert(RUN.runId, 'FAILED', {
+      fetchImpl: async () => ({
+        ok: false,
+        status: 503,
+        json: async () => ({ error: 'BACKUP_ALERT_KEY is not configured; no alert can be delivered' }),
+      }),
+      markUndelivered: async (runId, detail) => {
+        marked.push({ runId, detail });
+        return true;
+      },
+    });
+
+    assert.equal(result.reason, 'delivery-failed');
+    assert.equal(marked.length, 1);
+    assert.match(marked[0].detail, /BACKUP_ALERT_KEY is not configured/);
+  } finally {
+    if (saved.url === undefined) delete process.env.BACKUP_ALERT_API_URL;
+    else process.env.BACKUP_ALERT_API_URL = saved.url;
+    if (saved.key === undefined) delete process.env.BACKUP_ALERT_KEY;
+    else process.env.BACKUP_ALERT_KEY = saved.key;
+  }
+});
+
+it('records a relay that refuses the key — a mismatch is a misconfigured key too', async () => {
+  const saved = {
+    url: process.env.BACKUP_ALERT_API_URL,
+    key: process.env.BACKUP_ALERT_KEY,
+  };
+  process.env.BACKUP_ALERT_API_URL = 'https://host.example';
+  process.env.BACKUP_ALERT_KEY = 'wrong-key';
+  const marked = [];
+  try {
+    const result = await requestAlert(RUN.runId, 'FAILED', {
+      fetchImpl: async () => ({
+        ok: false,
+        status: 401,
+        json: async () => ({ error: 'unauthorized' }),
+      }),
+      markUndelivered: async (runId, detail) => {
+        marked.push({ runId, detail });
+        return true;
+      },
+    });
+
+    assert.equal(result.reason, 'delivery-failed');
+    assert.equal(marked.length, 1);
+    assert.equal(marked[0].detail, 'unauthorized');
+  } finally {
+    if (saved.url === undefined) delete process.env.BACKUP_ALERT_API_URL;
+    else process.env.BACKUP_ALERT_API_URL = saved.url;
+    if (saved.key === undefined) delete process.env.BACKUP_ALERT_KEY;
+    else process.env.BACKUP_ALERT_KEY = saved.key;
+  }
+});
+
+it('records nothing when the relay delivered the alert', async () => {
+  const saved = {
+    url: process.env.BACKUP_ALERT_API_URL,
+    key: process.env.BACKUP_ALERT_KEY,
+  };
+  process.env.BACKUP_ALERT_API_URL = 'https://host.example';
+  process.env.BACKUP_ALERT_KEY = 'relay-key';
+  const marked = [];
+  try {
+    const result = await requestAlert(RUN.runId, 'FAILED', {
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ sent: true, reason: 'sent' }) }),
+      markUndelivered: async (runId, detail) => {
+        marked.push({ runId, detail });
+        return true;
+      },
+    });
+
+    assert.equal(result.sent, true);
+    assert.deepEqual(marked, []);
+  } finally {
+    if (saved.url === undefined) delete process.env.BACKUP_ALERT_API_URL;
+    else process.env.BACKUP_ALERT_API_URL = saved.url;
+    if (saved.key === undefined) delete process.env.BACKUP_ALERT_KEY;
+    else process.env.BACKUP_ALERT_KEY = saved.key;
+  }
 });
 
 it('refuses to describe a run that does not exist', async () => {
@@ -157,4 +296,179 @@ it('the runner alerts only after a FAILED record is written', async () => {
   // it, so a good run can never be reported as a failed one.
   assert.equal((source.match(/await notifyRunFailure\(/g) || []).length, 1);
   assert.equal(source.slice(0, failureCatch).includes('await notifyRunFailure('), false);
+});
+
+
+// ---------------------------------------------------------------------------
+// The relay's HTTP contract, over a real Express app and a real socket.
+//
+// Everything above pins the service: the claim, the message, the swallowing. What
+// the runner actually meets is the route, and four of its five answers are decided
+// there — 503 when the key is unconfigured, 401 on a wrong key, 400 on a body that
+// cannot describe a run, and the 200 that carries `sent`/`reason`. A wrong one of
+// those is how a broken relay looks healthy, or how an unguarded one looks open.
+//
+// The deliverer is injected, so nothing here touches the database, the mail
+// provider or any network beyond loopback.
+
+async function listen(app) {
+  const server = createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    base: `http://127.0.0.1:${server.address().port}`,
+    stop: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+describe('the relay route over HTTP', () => {
+  const KEY = 'relay-test-key';
+  const saved = process.env.BACKUP_ALERT_KEY;
+
+  let app;
+  let calls;
+  let result;
+
+  before(async () => {
+    const expressApp = express();
+    expressApp.use(express.json());
+    expressApp.use(
+      '/api/backup-alerts',
+      createBackupAlertRouter({
+        deliver: async (runId, kind) => {
+          calls.push({ runId, kind });
+          return result;
+        },
+      }),
+    );
+    app = await listen(expressApp);
+  });
+
+  after(async () => {
+    await app.stop();
+    if (saved === undefined) delete process.env.BACKUP_ALERT_KEY;
+    else process.env.BACKUP_ALERT_KEY = saved;
+  });
+
+  beforeEach(() => {
+    calls = [];
+    result = { sent: true, reason: 'sent' };
+    process.env.BACKUP_ALERT_KEY = KEY;
+  });
+
+  const post = (body, headers = {}) =>
+    fetch(`${app.base}/api/backup-alerts`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    });
+
+  it('answers 503 when the key is unconfigured, and delivers nothing', async () => {
+    delete process.env.BACKUP_ALERT_KEY;
+    const res = await post({ runId: RUN.runId, kind: 'FAILED' }, { 'x-backup-alert-key': KEY });
+
+    assert.equal(res.status, 503);
+    assert.match((await res.json()).error, /BACKUP_ALERT_KEY is not configured/);
+    assert.deepEqual(calls, [], 'an unconfigured host never reaches the deliverer');
+  });
+
+  it('answers 401 for a wrong key and for no key, before the body is used', async () => {
+    for (const headers of [{ 'x-backup-alert-key': 'not-the-key' }, {}]) {
+      const res = await post({ runId: RUN.runId, kind: 'FAILED' }, headers);
+      assert.equal(res.status, 401);
+      assert.deepEqual(await res.json(), { error: 'unauthorized' });
+    }
+    assert.deepEqual(calls, []);
+  });
+
+  it('answers 400 when the body cannot describe a run', async () => {
+    const bodies = [
+      {},
+      { runId: '', kind: 'FAILED' },
+      { runId: RUN.runId },
+      { runId: RUN.runId, kind: 'SUCCESS' },
+    ];
+    for (const body of bodies) {
+      const res = await post(body, { 'x-backup-alert-key': KEY });
+      assert.equal(res.status, 400, JSON.stringify(body));
+      assert.match((await res.json()).error, /runId and kind/);
+    }
+    assert.deepEqual(calls, []);
+  });
+
+  it('answers 200 with sent:true when the delivery went out', async () => {
+    const res = await post({ runId: RUN.runId, kind: 'FAILED' }, { 'x-backup-alert-key': KEY });
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { sent: true, reason: 'sent', detail: null });
+    assert.deepEqual(calls, [{ runId: RUN.runId, kind: 'FAILED' }]);
+  });
+
+  it('answers 200 with reason duplicate — a repeat is not an HTTP error', async () => {
+    result = { sent: false, reason: 'duplicate' };
+    const res = await post({ runId: RUN.runId, kind: 'FAILED' }, { 'x-backup-alert-key': KEY });
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { sent: false, reason: 'duplicate', detail: null });
+  });
+});
+
+describe('/api/health/backup status', () => {
+  const view = (over) => ({
+    state: 'fresh',
+    fresh: true,
+    lastVerifiedAt: '2026-11-30T13:32:19.345Z',
+    ageHours: 2,
+    maxAgeHours: 30,
+    verifiedLast24h: 4,
+    archive: 'inventoryai_prod_db-20261130T133145Z.tar.gz.gpg',
+    sha256: 'a'.repeat(64),
+    lastOutcome: 'SUCCESS',
+    lastOutcomeAt: '2026-11-30T13:32:19.345Z',
+    detail: null,
+    lastAlertError: null,
+    alertingHealthy: true,
+    scheduledAttested: true,
+    attestationReason: null,
+    attestedAt: '2026-11-30T12:13:26.877Z',
+    scheduledRunId: 'd357b916-240b-41dc-bba1-17857594d887',
+    ...over,
+  });
+
+  let app;
+  let current;
+
+  before(async () => {
+    const expressApp = express();
+    expressApp.use('/api/health', createHealthRouter({ readBackup: async () => current }));
+    app = await listen(expressApp);
+  });
+
+  after(async () => {
+    await app.stop();
+  });
+
+  it('answers 503 when the newest failure alert was never delivered', async () => {
+    current = view({
+      alertingHealthy: false,
+      lastAlertError: 'The email service rejected the message (HTTP 401, unauthorized).',
+    });
+    const res = await fetch(`${app.base}/api/health/backup`);
+
+    assert.equal(res.status, 503, 'a fresh archive nobody would be told about is not healthy');
+    const body = await res.json();
+    assert.equal(body.fresh, true, 'the body still says which half failed');
+    assert.equal(body.alertingHealthy, false);
+    assert.match(body.lastAlertError, /HTTP 401/);
+  });
+
+  it('answers 200 when the alerting path is healthy', async () => {
+    current = view({ alertingHealthy: true, lastAlertError: null });
+    const res = await fetch(`${app.base}/api/health/backup`);
+
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.fresh, true);
+    assert.equal(body.alertingHealthy, true);
+    assert.equal(body.lastAlertError, null);
+  });
 });

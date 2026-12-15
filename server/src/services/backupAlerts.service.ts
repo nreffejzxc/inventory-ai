@@ -22,6 +22,7 @@
 import {
   BACKUP_RUN_INTERRUPTED_AFTER_MS,
   claimBackupAlert,
+  recordUndeliveredBackupAlert,
   finishBackupAlert,
   getBackupRunRecord,
   type BackupAlertKind,
@@ -49,6 +50,8 @@ export type DeliverBackupAlertDeps = {
   send: (input: { to: string; subject: string; text: string }) => Promise<unknown>;
   claim: (runId: string, kind: BackupAlertKind) => Promise<boolean>;
   finish: (runId: string, error: string | null) => Promise<void>;
+  /** Records a configuration gap in the same `alert.error` a rejection uses. */
+  markUndelivered: (runId: string, detail: string) => Promise<boolean>;
   loadRun: (runId: string) => Promise<BackupRunRecord | null>;
   log: (line: string) => void;
 };
@@ -111,6 +114,7 @@ const REAL_DEPS: DeliverBackupAlertDeps = {
   send: (input) => sendOperationalAlertEmail(input),
   claim: (runId, kind) => claimBackupAlert(runId, kind),
   finish: (runId, error) => finishBackupAlert(runId, error),
+  markUndelivered: (runId, detail) => recordUndeliveredBackupAlert(runId, detail),
   loadRun: (runId) => getBackupRunRecord(runId),
   log: (line) => console.error(line),
 };
@@ -121,6 +125,26 @@ const REAL_DEPS: DeliverBackupAlertDeps = {
  * `kind` is passed in because INTERRUPTED is derived, not stored: only the
  * caller knows it is looking at a stale `RUNNING` row.
  */
+/**
+ * Best effort, never fatal: a missing configuration must not also lose the reason it was
+ * missing, but a store that cannot be written must not turn into an exception either.
+ */
+async function recordUndelivered(
+  deps: DeliverBackupAlertDeps,
+  runId: string,
+  detail: string,
+): Promise<void> {
+  try {
+    await deps.markUndelivered(runId, detail);
+  } catch (error) {
+    deps.log(
+      `[backup:alert] ${runId}: could not record the missing configuration: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+}
+
 export async function deliverBackupAlert(
   runId: string,
   kind: BackupAlertKind,
@@ -130,16 +154,16 @@ export async function deliverBackupAlert(
   try {
     const to = deps.recipient();
     if (!to) {
-      deps.log(
-        `[backup:alert] ${kind} run ${runId}: BACKUP_ALERT_EMAIL is not set; no alert was sent and the run record is the only notification.`,
-      );
-      return { sent: false, reason: 'not-configured' };
+      const detail = 'BACKUP_ALERT_EMAIL is not set; no alert could be sent.';
+      deps.log(`[backup:alert] ${kind} run ${runId}: ${detail}`);
+      await recordUndelivered(deps, runId, detail);
+      return { sent: false, reason: 'not-configured', detail };
     }
     if (!deps.mailConfigured()) {
-      deps.log(
-        `[backup:alert] ${kind} run ${runId}: the mail provider is not configured; no alert was sent.`,
-      );
-      return { sent: false, reason: 'not-configured' };
+      const detail = 'the mail provider is not configured; no alert could be sent.';
+      deps.log(`[backup:alert] ${kind} run ${runId}: ${detail}`);
+      await recordUndelivered(deps, runId, detail);
+      return { sent: false, reason: 'not-configured', detail };
     }
 
     const run = await deps.loadRun(runId);

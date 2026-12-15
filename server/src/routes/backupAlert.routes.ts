@@ -31,8 +31,6 @@ import { deliverBackupAlert } from '../services/backupAlerts.service.ts';
  * claim it takes is the same one the in-process path took, so this route cannot send a
  * second alert for the same run.
  */
-const router = Router();
-
 const KEY_HEADER = 'x-backup-alert-key';
 const KEY_ENV = 'BACKUP_ALERT_KEY';
 
@@ -48,32 +46,54 @@ function authorised(req: Request, expected: string): boolean {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-// Per address, before the key: a caller without the key never reaches the body, and a
-// caller with it cannot turn a repair loop into a mail loop.
-router.post('/', createBackupAlertLimiter(), async (req: Request, res: Response) => {
-  const expected = configuredKey();
-  if (!expected) {
-    res.status(503).json({ error: `${KEY_ENV} is not configured; no alert can be delivered` });
-    return;
-  }
-  if (!authorised(req, expected)) {
-    res.status(401).json({ error: 'unauthorized' });
-    return;
-  }
+type DeliverBackupAlert = (
+  runId: string,
+  kind: 'FAILED' | 'INTERRUPTED',
+) => Promise<{ sent: boolean; reason: string; detail?: string | null }>;
 
-  const runId = typeof req.body?.runId === 'string' ? req.body.runId.trim() : '';
-  const kind = req.body?.kind;
-  if (!runId || (kind !== 'FAILED' && kind !== 'INTERRUPTED')) {
-    res.status(400).json({ error: 'runId and kind (FAILED or INTERRUPTED) are required' });
-    return;
-  }
+/**
+ * The router, with its one outbound dependency injectable.
+ *
+ * The route owns the HTTP contract: 503 when the key is unconfigured (an unset key must never
+ * mean "open"), 401 on a wrong key, 400 on a body that cannot describe a run, and a 200 that
+ * carries the delivery outcome. `deliverBackupAlert` owns the claim and the mail; injecting it
+ * lets that contract be pinned without a database, a provider or a network, while the app keeps
+ * the real default.
+ */
+export function createBackupAlertRouter({
+  deliver = deliverBackupAlert,
+}: { deliver?: DeliverBackupAlert } = {}) {
+  const router = Router();
 
-  const result = await deliverBackupAlert(runId, kind);
-  res.status(200).json({
-    sent: result.sent,
-    reason: result.reason,
-    detail: result.detail ?? null,
+  // Per address, before the key: a caller without the key never reaches the body, and a
+  // caller with it cannot turn a repair loop into a mail loop.
+  router.post('/', createBackupAlertLimiter(), async (req: Request, res: Response) => {
+    const expected = configuredKey();
+    if (!expected) {
+      res.status(503).json({ error: `${KEY_ENV} is not configured; no alert can be delivered` });
+      return;
+    }
+    if (!authorised(req, expected)) {
+      res.status(401).json({ error: 'unauthorized' });
+      return;
+    }
+
+    const runId = typeof req.body?.runId === 'string' ? req.body.runId.trim() : '';
+    const kind = req.body?.kind;
+    if (!runId || (kind !== 'FAILED' && kind !== 'INTERRUPTED')) {
+      res.status(400).json({ error: 'runId and kind (FAILED or INTERRUPTED) are required' });
+      return;
+    }
+
+    const result = await deliver(runId, kind);
+    res.status(200).json({
+      sent: result.sent,
+      reason: result.reason,
+      detail: result.detail ?? null,
+    });
   });
-});
 
-export default router;
+  return router;
+}
+
+export default createBackupAlertRouter();
