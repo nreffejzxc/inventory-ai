@@ -2,11 +2,16 @@ import { Router } from 'express';
 
 import requireAuth from '../middlewares/authenticate.ts';
 import { requirePermission } from '../middlewares/authorize.ts';
+import { createTenantRequestLimiter } from '../middlewares/rateLimit.ts';
 import { idempotent } from '../middlewares/idempotency.ts';
 import productsController from '../controllers/products.controller.ts';
 import { PERMISSIONS } from '../constants/roles.ts';
 
 const router = Router();
+// AUTH-07 follow-up — one bound spanning every route in this router, mounted before
+// the handlers so a flood cannot reach token verification and the scoped queries.
+router.use(createTenantRequestLimiter());
+
 
 /**
  * A 500-row CSV import can legitimately run for several minutes. The transport's

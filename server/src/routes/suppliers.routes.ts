@@ -2,6 +2,7 @@ import { Router } from 'express';
 
 import requireAuth from '../middlewares/authenticate.ts';
 import { requirePermission } from '../middlewares/authorize.ts';
+import { createTenantRequestLimiter } from '../middlewares/rateLimit.ts';
 import { idempotent } from '../middlewares/idempotency.ts';
 import { supplierService } from '../services/reference.service.ts';
 import { createReferenceController } from '../controllers/reference.controller.ts';
@@ -9,6 +10,9 @@ import { validateSupplier } from '../utils/validate.ts';
 import { PERMISSIONS } from '../constants/roles.ts';
 
 const router = Router();
+// AUTH-07 follow-up — one bound spanning every route in this router, mounted before
+// the handlers so a flood cannot reach token verification and the scoped queries.
+router.use(createTenantRequestLimiter());
 const c = createReferenceController(supplierService, validateSupplier);
 
 // Reads: suppliers.view, which every role holds (Phase 22 — the binding is now

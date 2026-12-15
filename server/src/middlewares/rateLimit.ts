@@ -474,6 +474,47 @@ export function createPlatformConsoleLimiter(overrides: { windowMs?: number; lim
  * (one per failed run, a few during a repair) and far below anything that could hurt. The
  * key check stays the authorization; this only bounds the noise.
  */
+/**
+ * The bound for the authenticated tenant routes.
+ *
+ * WHY THIS EXISTS. Every route in these routers spends a JWT verification, a user
+ * load, a session check and at least one scoped query before it answers, and a single
+ * client could demand that work without limit. The auth routes were bounded in
+ * AUTH-07; the tenant routes (inventory, catalogue, supplier, location, category and
+ * the assistant's writes) were not. These are the registrations the open CodeQL
+ * `js/missing-rate-limiting` findings name.
+ *
+ * WHERE IT SITS. Mounted with `router.use(...)` before the handlers, exactly like the
+ * auth routes' limiter, so a flood is refused before any verification work. That
+ * placement is also the form the CodeQL rule recognises.
+ *
+ * HOW IT KEYS. `req.user.id` when a handler has already authenticated the request —
+ * that value is set by `requireAuth` from the verified token and the MongoDB user,
+ * never from anything the caller supplies — and the client address otherwise, which
+ * is what it sees at the router level. Either way one caller cannot spend another's
+ * budget by changing address or account.
+ *
+ * WHY 240 A MINUTE. The busiest legitimate screen sends a handful of requests; a
+ * member tapping through the catalogue in a cold spot might burst a dozen. 240/min
+ * (four a second sustained) is far above that and still stops a flood. The AI
+ * assistant has its own per-turn quota above this, so this is a floor against abuse
+ * rather than the assistant's spending control.
+ */
+export function createTenantRequestLimiter(overrides: { windowMs?: number; limit?: number } = {}) {
+  return rateLimit({
+    windowMs: overrides.windowMs ?? 60_000,
+    limit: overrides.limit ?? 240,
+    keyGenerator(request) {
+      const userId = (request as Request & { user?: { id?: string } }).user?.id;
+      return userId ? `tenant:${userId}` : ipKeyGenerator(clientIp(request));
+    },
+    ...limitResponse(
+      'TENANT_RATE_LIMITED',
+      'Too many requests. Please wait a moment and try again.'
+    ),
+  });
+}
+
 export function createBackupAlertLimiter(overrides: { windowMs?: number; limit?: number } = {}) {
   return rateLimit({
     windowMs: overrides.windowMs ?? 60_000,
