@@ -168,8 +168,8 @@ unitSuite('restore drill — archive selection (no database)', () => {
 
 unitSuite('restore drill — production isolation (no database)', () => {
   it('extracts only the host from every connection-string form', () => {
-    assert.equal(hostFromUri('mongodb://user:pa%40ss@db.example.net:27017/inventoryai_test_db'), 'db.example.net');
-    assert.equal(hostFromUri('mongodb+srv://user:pass@cluster0.abc.mongodb.net/?retryWrites=true'), 'cluster0.abc.mongodb.net');
+    assert.equal(hostFromUri('mongodb://user:pa%40ss@db.example.net:27017/inventoryai_test_db'), 'db.example.net'); // secret-guard:allow (fabricated host-and-user fixture for the parser; no credential)
+    assert.equal(hostFromUri('mongodb+srv://user:pass@cluster0.abc.mongodb.net/?retryWrites=true'), 'cluster0.abc.mongodb.net'); // secret-guard:allow (fabricated fixture for the parser; no credential)
     assert.equal(hostFromUri('mongodb://h1:27017,h2:27017/inventoryai_test_db'), 'h1');
     assert.equal(hostFromUri('mongodb://[::1]:27017/inventoryai_test_db'), '::1');
     assert.equal(hostFromUri('mongodb://'), '');
@@ -180,7 +180,7 @@ unitSuite('restore drill — production isolation (no database)', () => {
     assert.throws(
       () =>
         assertDrillHost({
-          drillUri: 'mongodb://u:p@prod.example.net:27017/inventoryai_test_db',
+          drillUri: 'mongodb://u:p@prod.example.net:27017/inventoryai_test_db', // secret-guard:allow (fabricated refusal fixture; no credential)
           forbiddenHosts: ['prod.example.net'],
         }),
       /is the production host/,
@@ -188,14 +188,14 @@ unitSuite('restore drill — production isolation (no database)', () => {
     assert.throws(
       () =>
         assertDrillHost({
-          drillUri: 'mongodb://u:p@scratch.example.net:27017/inventoryai_test_db',
+          drillUri: 'mongodb://u:p@scratch.example.net:27017/inventoryai_test_db', // secret-guard:allow (fabricated allowlist-refusal fixture; no credential)
           allowedHosts: ['127.0.0.1'],
         }),
       /not in DRILL_ALLOWED_HOSTS/,
     );
     assert.equal(
       assertDrillHost({
-        drillUri: 'mongodb://u:p@127.0.0.1:27017/inventoryai_test_db',
+        drillUri: 'mongodb://u:p@127.0.0.1:27017/inventoryai_test_db', // secret-guard:allow (fabricated loopback fixture; no credential)
         forbiddenHosts: ['prod.example.net'],
         allowedHosts: ['127.0.0.1'],
       }),
@@ -206,13 +206,13 @@ unitSuite('restore drill — production isolation (no database)', () => {
 
   it('accepts exactly the disposable database only, and demands the URI agree with it', () => {
     assert.equal(
-      assertDrillTarget({ drillUri: 'mongodb://u:p@127.0.0.1:27017/inventoryai_test_db' }),
+      assertDrillTarget({ drillUri: 'mongodb://u:p@127.0.0.1:27017/inventoryai_test_db' }), // secret-guard:allow (fabricated accepted-target fixture; no credential)
       DRILL_TARGET_DATABASE,
     );
     assert.throws(
       () =>
         assertDrillTarget({
-          drillUri: 'mongodb://u:p@127.0.0.1:27017/inventoryai_dev_db',
+          drillUri: 'mongodb://u:p@127.0.0.1:27017/inventoryai_dev_db', // secret-guard:allow (fabricated wrong-database fixture; no credential)
           databaseName: 'inventoryai_dev_db',
         }),
       /must be exactly "inventoryai_test_db"/,
@@ -220,13 +220,13 @@ unitSuite('restore drill — production isolation (no database)', () => {
     assert.throws(
       () =>
         assertDrillTarget({
-          drillUri: 'mongodb://u:p@127.0.0.1:27017/inventoryai_prod_db',
+          drillUri: 'mongodb://u:p@127.0.0.1:27017/inventoryai_prod_db', // secret-guard:allow (fabricated production-name refusal fixture; no credential)
           databaseName: 'inventoryai_prod_db',
         }),
       /must be exactly "inventoryai_test_db"/,
     );
     assert.throws(
-      () => assertDrillTarget({ drillUri: 'mongodb://u:p@127.0.0.1:27017/inventoryai_prod_db', databaseName: 'inventoryai_test_db' }),
+      () => assertDrillTarget({ drillUri: 'mongodb://u:p@127.0.0.1:27017/inventoryai_prod_db', databaseName: 'inventoryai_test_db' }), // secret-guard:allow (fabricated disagreeing-URI fixture; no credential)
       /names "inventoryai_prod_db"/,
     );
     assert.throws(() => assertDrillTarget({ drillUri: '   ' }), /connection string is empty/);
