@@ -1,6 +1,6 @@
 # Security Dependency Decisions
 
-**Status:** living decision record · **Advisories re-measured 2026-11-18** at `main` after PR #339; both manifests override `glob` to **14.0.2** (D-15), and #14/#16 closed on 2026-11-18. The one residual is **#25 `picomatch` high** (D-16); no patched release exists. The low `deepmerge` advisory is no longer in the 2026-11-18 audit or open-alert set; D-4 remains historical. Production serves **`ecbdb87`**; verify the current serving commit at `/api/health` rather than treating a dated anchor as live.
+**Status:** living decision record · **Advisories re-measured 2026-12-13** at `origin/main` `5c3a565` after the lockfile refresh (D-17). Both trees audit **0**; the 2026-11-18 `picomatch` residual and the earlier `glob`/`minimatch` counts are historical. Production served **`5c3a565`** when measured; verify the current serving commit at `/api/health` rather than treating a dated anchor as live.
 
 An advisory that is not being fixed is **named, evidenced and dispositioned**, never left implied.
 This file covers dependency advisories only; application security decisions are in
@@ -13,7 +13,18 @@ from application runtime code · is the vulnerable API actually called.
 
 ---
 
-## 1. Current result
+## 1A. Current result — 2026-12-13 (supersedes §1 and §2)
+
+| Tree | `npm audit --package-lock-only` | Distinct advisories |
+| --- | --- | --- |
+| `server/` | **0 entries — 0 critical, 0 high, 0 moderate, 0 low** | none |
+| `mobile/` | **0 entries — 0 critical, 0 high, 0 moderate, 0 low** | none |
+
+Measured at `origin/main` `5c3a565` before the refresh: server had **3 moderate** (`fast-xml-parser`, `mongodb`, `mongoose`); mobile had **1 high** (`ws`) and **1 moderate** (`terser`). The lockfile refresh (D-17) raised server `fast-xml-parser` to 5.12.1, `mongoose` to 9.13.4 and `mongodb` to 7.9.1; mobile `ws` to 8.23.2 (nested 7.5.15) and `terser` to 5.51.4. Both trees then reported **0**. No dependency range or override changed in this refresh: the patched `glob ^14.0.6`, `minimatch ^11.0.8`, `websocket-driver ^0.8.3`, `cross-spawn ^7.1.0` and mobile `node-forge ^1.4.4` were already present at `5c3a565`. The 2026-11-18 sections below are retained as history, not as the current count.
+
+---
+
+## 1. Historical result — 2026-11-18 (superseded by §1A)
 
 | Tree | `npm audit` | Distinct advisories |
 | --- | --- | --- |
@@ -53,7 +64,7 @@ The counts above describe `main` after the merge. Both lockfiles resolve one `gl
 
 ---
 
-## 2. The remaining advisories — and the cleared ones
+## 2. Historical advisories — 2026-11-18 (superseded by §1A where fixed)
 
 | Advisory | Severity | Installed | Pulled in by | Patched / state |
 | --- | --- | --- | --- | --- |
@@ -111,6 +122,7 @@ The counts above describe `main` after the merge. Both lockfiles resolve one `gl
 | **D-14** | **`fast-xml-parser` is FIXED IN THE LOCKFILE** by a bump to `5.12.0` (Dependabot #24). The consumer already declares `^5.3.4`; `server/package.json` was not changed. The package is a transitive dependency of `@google-cloud/storage`, not an application import. The server’s full checks pass on the new tree. Alert #24 closed after the lockfile reached the default branch. | **FIXED IN LOCKFILE 2026-11-11** |
 | **D-15** | **The `glob` override is ACCEPTED AND APPLIED as a narrow exception superseding D-10.** Both `server/package.json` and `mobile/package.json` declare `overrides.glob: "14.0.2"`; both lockfiles resolve exactly one `14.0.2`, and the old 10.5.0/13.0.6 copies are gone. This is the patched floor for GHSA-3g3m-2fjr-6pw4. The server path is library-internal `rimraf` cleanup; mobile is Expo/Jest build tooling; no application import exists. The CommonJS `glob`/`globSync`/`sync` exports, a direct glob, `rimraf` with `{ glob: true }`, and `expo config` all pass. Exact pinning prevents an unreviewed 14.x from being adopted. PR #339 squash-merged as `ecbdb87` after CI run `44281607437` passed all five required checks; Render deployed it with health `ok`, readiness 200 and 0 server errors. | **MERGED AND DEPLOYED 2026-11-18** |
 | **D-16** | **The mobile `picomatch` #25 is ACCEPTED AS RESIDUAL RISK; no override is applied.** GHSA-fc5q-39xc-vjpf / CVE-2026-112366 affects `<= 4.0.7`; 4.0.7 is the newest npm release and upstream PR #237 is merged but has no published release. The package is confined to Expo CLI asset export, Metro/Jest matching and ESLint's `tinyglobby → fdir` path; no application module imports it, and the vulnerable API requires an attacker-supplied glob pattern, which this project does not accept. Forcing an unreleased commit or an untrusted fork was rejected. Revisit when a release above 4.0.7 is published and admitted by an installed consumer, or if `picomatch` becomes runtime-reachable. A read-only `picomatch (advisory)` row in `scripts/check-upgrade-watches.mjs` now reports `DEFERRED` at 4.0.7; it turns `READY` only when a release above 4.0.7 exists **and** the installed `@expo/cli` range (`^4.0.4`) admits it. It is not a required CI gate. | **ACCEPTED 2026-11-18** |
+| **D-17** | **The 2026-12-13 lockfile refresh is ACCEPTED.** `npm audit fix --package-lock-only` moved server `fast-xml-parser` 5.12.0 → 5.12.1, `mongoose` 9.12.2 → 9.13.4 and `mongodb` 7.8.0 → 7.9.1 (with `@mongodb-js/saslprep` 1.6.5 and `whatwg-url` 15.1.0); mobile `ws` 8.22.0 → 8.23.2, nested `ws` 7.5.13 → 7.5.15 and `terser` 5.51.2 → 5.51.4. Every move is inside a range or override already declared at `5c3a565`; no dependency range or override was changed. This supersedes D-5 for this tree: the fix was lockfile-only and stayed inside declared ranges; it did not propose the 2026 Expo downgrade. The deployment runtime is Node 24 (`.nvmrc` and `engines.node`), satisfying the updated transitives' Node >= 20. The manifests at `5c3a565` already declare `glob ^14.0.6`; D-15's 14.0.2 pin is historical. `npm audit --package-lock-only` then reports **0** on both trees. No `picomatch` Dependabot alert is open and the audit reports none; D-16 remains historical. Five open Dependabot alerts matched these packages before the refresh (`fast-xml-parser`, `mongodb`, two `ws`, `terser`). | **FIXED IN LOCKFILE 2026-12-13** |
 
 The reasoning for the remaining advisories is the same: the vulnerable API is never invoked by
 application code, the package is confined to build or library-internal tooling, and every available
@@ -150,8 +162,10 @@ two:
    `picomatch` becomes runtime-reachable, or a shipped bundle starts importing it. Until then D-16
    remains the accepted residual.
 
+**2026-12-13:** the current result is §1A (0/0). The counts in this paragraph are the 2026-11-18 measurement.
+
 Watch the gate rather than the number: `npm audit` counts **dependents** as well, so the server's 9
-entries are not 9 distinct defects, and mobile's 74 are not 74; both are the one `picomatch` advisory.
+entries are not 9 distinct defects, and mobile's 74 are not 74; both were the one `picomatch` advisory.
 
 ---
 
@@ -203,5 +217,8 @@ pre-merge 2026-11-07 measurement; rows 23–24 are merge evidence; rows 25–27 
 | 36 | `npm view picomatch dist-tags`; `npm view picomatch@next version`; `git ls-remote --tags https://github.com/micromatch/picomatch.git`; `gh api repos/nreffejzxc/inventory-ai/dependabot/alerts?state=open` (2026-11-18, pre-merge) | latest `4.0.7`; no `next`; newest tag `4.0.7`; open alerts were #14/#16 `glob` and #25 mobile `picomatch` — no server `picomatch` alert |
 | 37 | `gh pr checks 339`; `gh pr merge 339 --squash`; `curl /api/health`, `/api/health/ready`, `/platform/`, `/api/platform/status`; `gh api .../dependabot/alerts?state=open` (2026-11-18, post-merge) | all five checks pass on run `44281607437`; merged as `ecbdb87`; health `status: ok`, `db: connected`, 0 server errors; readiness 200; platform routes 401; preflight 204; #14/#16 closed, #25 remains |
 | 38 | `node scripts/check-upgrade-watches.mjs --self-test`; `node scripts/check-upgrade-watches.mjs --json` (2026-11-18) | **35/35 controls pass**; `picomatch (advisory)` reports `DEFERRED` — newest 4.0.7 is still inside `<= 4.0.7`; the gate turns `READY` only for a release above 4.0.7 admitted by `@expo/cli` `^4.0.4` |
+
+| 39 | `npm ci`; `npm run typecheck`; `npm run lint`; `npm run test:unit` in `server/`; `npm run typecheck`; `npm test -- --runInBand`; `npm audit --json` in `mobile/` (2026-12-13) | server typecheck/lint **0**, **2,500 tests / 511 suites: 2,414 pass, 86 skipped, 0 fail**; mobile typecheck **0**, **126 suites / 1,434 tests, all pass**, audit **0**; mobile `npm run lint` reports one pre-existing `react-hooks/set-state-in-effect` error in `components/AiChat.tsx:379`, not gated by mobile CI and not introduced by this change. Five open Dependabot alerts (`fast-xml-parser`, `mongodb`, two `ws`, `terser`) were measured before the refresh; the updated lockfiles cover their patched versions. |
+| 40 | `node scripts/check-docs.mjs` (2026-12-13) | **50** active documents; **30** living reference documents within cadence; exit **0** |
 
 No credential, token or secret value appears in this record.
