@@ -72,6 +72,7 @@ what is implemented and verified from what is assumed.
 | [`SECURITY_DEPENDENCY_DECISIONS.md`](SECURITY_DEPENDENCY_DECISIONS.md) | Advisories accepted rather than patched, and when that ends |
 | [`SECURITY_CHANGE_2026-11-27.md`](SECURITY_CHANGE_2026-11-27.md) | The dated note for the Atlas database-role reduction, the verified AI paid-spend guard (not yet active in production), the CodeQL triage of 22 alerts, and the first verified encrypted production backup |
 | [`SECURITY_CHANGE_2026-12-04.md`](SECURITY_CHANGE_2026-12-04.md) | The dated note for the backup-key rotation: the new fingerprint, the secrets update, the verified decrypt, and the keys that were deleted |
+| [`SECURITY_CHANGE_2026-12-07.md`](SECURITY_CHANGE_2026-12-07.md) | The dated note for the retired Google Drive credential: the two rclone grants that were still live, their revocation and verification, the local remotes and client file removed, and the OAuth client still owned by Backup 1 |
 | [`BACKUP_AND_RECOVERY_OPTIONS.md`](BACKUP_AND_RECOVERY_OPTIONS.md) | Free backup options evaluated, the paid tiers priced, and why M10 is the first tier that actually recovers |
 | [`SOURCE_PROTECTION.md`](SOURCE_PROTECTION.md) | What protects the source, what does not, and the public-window caveat |
 | [`ACCOUNT_MIGRATION_RUNBOOK.md`](ACCOUNT_MIGRATION_RUNBOOK.md) | The current owner and repository, the paused migration decision, provider anchors, read-only checks and approval gates |
@@ -82,6 +83,7 @@ what is implemented and verified from what is assumed.
 | [`INVENTORY_INTEGRITY.md`](INVENTORY_INTEGRITY.md) | The read-only orphan STOCK_IN / unreceipted-PO audit, its scheduled monitor, exit codes and what to do with a finding |
 | [`INTEGRITY_RECOVERY.md`](INTEGRITY_RECOVERY.md) | Durable transfer journals and recovery, the unique ledger guard, the recovery lease, PO receive keys, audit-gap monitoring, replay deduplication, the operational runner and remaining risks |
 | [`BACKUP_ENCRYPTED_RUNBOOK.md`](BACKUP_ENCRYPTED_RUNBOOK.md) | The encrypted backup: the wrapper around `backup:db`, the GPG host prerequisite, archive/manifest verification, the read-only dry-run and what a checksum does not prove |
+| [`RESTORE_DRILL_PLAN.md`](RESTORE_DRILL_PLAN.md) | The automated restore drill (`npm run backup:drill`): archive selection and sidecar check, decryption, restoration into a disposable database, count/index/option verification, production-isolation guards, crash cleanup and the owner approvals it still needs |
 | [`AUDIT_DEDUPLICATION_DESIGN_2026-11-23.md`](AUDIT_DEDUPLICATION_DESIGN_2026-11-23.md) | The replayable-audit inventory, the shared `recordAuditOnce` design, key rules and the outbox retention policy |
 | [`PRODUCT_CURRENCY.md`](PRODUCT_CURRENCY.md) | The ISO 4217 contract, read-only legacy audit, human-approved evidence file, bulk resolution, dated ECB rate cache and conversion monitoring |
 | [`MONITORING.md`](MONITORING.md) | Health endpoints, the response pulse, AI turn records, alert rules and the incident procedure |
@@ -117,6 +119,7 @@ Reference documents are consulted rather than read once, so they are reviewed on
 | [`SECURITY_DEPENDENCY_DECISIONS.md`](SECURITY_DEPENDENCY_DECISIONS.md) | 30 days | 2026-12-13 |
 | [`SECURITY_CHANGE_2026-11-27.md`](SECURITY_CHANGE_2026-11-27.md) | 90 days | 2026-11-27 |
 | [`SECURITY_CHANGE_2026-12-04.md`](SECURITY_CHANGE_2026-12-04.md) | 90 days | 2026-12-04 |
+| [`SECURITY_CHANGE_2026-12-07.md`](SECURITY_CHANGE_2026-12-07.md) | 90 days | 2026-12-07 |
 | [`BACKUP_AND_RECOVERY_OPTIONS.md`](BACKUP_AND_RECOVERY_OPTIONS.md) | 90 days | 2026-11-27 |
 | [`SOURCE_PROTECTION.md`](SOURCE_PROTECTION.md) | 90 days | 2026-11-07 |
 | [`ACCOUNT_MIGRATION_RUNBOOK.md`](ACCOUNT_MIGRATION_RUNBOOK.md) | 90 days | 2026-11-11 |
@@ -127,6 +130,7 @@ Reference documents are consulted rather than read once, so they are reviewed on
 | [`INVENTORY_INTEGRITY.md`](INVENTORY_INTEGRITY.md) | 90 days | 2026-11-15 |
 | [`INTEGRITY_RECOVERY.md`](INTEGRITY_RECOVERY.md) | 90 days | 2026-11-23 |
 | [`BACKUP_ENCRYPTED_RUNBOOK.md`](BACKUP_ENCRYPTED_RUNBOOK.md) | 90 days | 2026-11-26 |
+| [`RESTORE_DRILL_PLAN.md`](RESTORE_DRILL_PLAN.md) | 90 days | 2026-12-06 |
 | [`AUDIT_DEDUPLICATION_DESIGN_2026-11-23.md`](AUDIT_DEDUPLICATION_DESIGN_2026-11-23.md) | 90 days | 2026-11-23 |
 | [`PRODUCT_CURRENCY.md`](PRODUCT_CURRENCY.md) | 90 days | 2026-11-20 |
 | [`MONITORING.md`](MONITORING.md) | 90 days | 2026-11-19 |
