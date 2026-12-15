@@ -10,6 +10,7 @@ import {
   startBackupRun,
   updateSchedule,
 } from '../services/platformBackups.service.ts';
+import { readBackupActionsStatus } from '../services/backupActionsStatus.service.ts';
 
 /**
  * The backup surface of the internal console.
@@ -57,6 +58,19 @@ const platformBackupsController = {
     });
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json(report);
+  },
+
+  /**
+   * The live workflow run list.
+   *
+   * NOT AUDITED, on purpose. It reads public data about this repository's own workflow, changes
+   * nothing, and is refreshed on every console view — an audit row per page view would bury the
+   * backup actions that do matter (a run started, a schedule changed, an archive deleted).
+   */
+  async actions(_req: PlatformRequest, res: Response) {
+    const status = await readBackupActionsStatus();
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).json(status);
   },
 
   async run(req: PlatformRequest, res: Response) {

@@ -16,6 +16,9 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   ALL_MONGODB_CLEANUP_TARGETS,
@@ -753,5 +756,55 @@ describe('the Firebase link check is by address, not only by uid', () => {
     assert.equal(classifyFirebaseAddress({ uid: 'u', linkedByUid: 0, linkedByEmail: 0 }), 'will-delete');
     assert.equal(classifyFirebaseAddress({ uid: null, linkedByUid: 0, linkedByEmail: 0 }), 'no-identity');
     assert.equal(classifyFirebaseAddress({}), 'no-identity');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Shared-database teardown must be scoped.
+//
+// Several DB suites run at the same time against one database, so a teardown that
+// clears a whole collection can delete a fixture another suite is using RIGHT NOW.
+// That is not hypothetical: `INVENTORY-IDEMPOTENCY`'s `after` used
+// `deleteMany({})` on `idempotency_records`, and on 2026-12-15 that wiped FW-01's
+// 90-second-old import claim between its insert and its request — so the middleware
+// found no claim to protect and answered 201 where the test demanded 409. The suite
+// was fixed; this keeps the unscoped form out.
+//
+// The detector is proved able to fail before it is trusted on real files.
+// ---------------------------------------------------------------------------
+
+const UNSCOPED_IDEMPOTENCY_WIPE =
+  /collection\(\s*'idempotency_records'\s*\)[\s\S]{0,120}?\.deleteMany\(\s*\{\s*\}\s*\)/;
+
+describe('test teardown — a shared collection is never cleared wholesale', () => {
+  const testDir = dirname(fileURLToPath(import.meta.url));
+
+  it('the detector recognises the form it forbids, and not the scoped one', () => {
+    assert.equal(
+      UNSCOPED_IDEMPOTENCY_WIPE.test("await db.collection('idempotency_records').deleteMany({});"),
+      true
+    );
+    assert.equal(
+      UNSCOPED_IDEMPOTENCY_WIPE.test(
+        "await db.collection('idempotency_records').deleteMany({ businessId: new ObjectId(id) });"
+      ),
+      false
+    );
+  });
+
+  it('no test file clears every tenant\'s idempotency claims', () => {
+    // This file is skipped because it carries the forbidden form as the detector's
+    // own must-fail sample above. It opens no database connection at all, so it has
+    // nothing to clear.
+    const ownFile = 'phase-cleanup-test-utilities.test.mjs';
+    const offenders = readdirSync(testDir)
+      .filter((name) => name.endsWith('.test.mjs') && name !== ownFile)
+      .filter((name) => UNSCOPED_IDEMPOTENCY_WIPE.test(readFileSync(join(testDir, name), 'utf8')));
+
+    assert.deepEqual(
+      offenders,
+      [],
+      `these suites clear the shared idempotency collection: ${offenders.join(', ')}`
+    );
   });
 });
