@@ -100,7 +100,7 @@ Two facts the diagram is meant to make obvious:
 | **Brevo mail** | Sends one failure/interrupted email per run when configured. | `backupAlerts.service.ts`, `backup/alerts.mjs` |
 | **Windows Task Scheduler** | The laptop's **local archive** at 03:00 Asia/Manila — the restore drill's source, not an offsite copy. Depends on the user being signed in. | `scripts/register-db-backup-scheduler.ps1`, `scripts/run-db-backup.ps1` |
 | **`restore:db`** | The only shipped restore command. Refuses production; verifies every file before dropping anything. | `server/scripts/restore-db.mjs` |
-| **`drill:restore`** | Restores the newest archive into a generated scratch database, compares it with the manifest, drops it and sends a heartbeat. | `server/scripts/drill-restore.mjs`, `backup/drill.mjs` |
+| **`backup:drill`** | Restores the newest archive into a generated scratch database, compares it with the manifest, drops it and sends a heartbeat. | `server/scripts/restore-drill.mjs`, `backup/drill.mjs` |
 
 ---
 
@@ -431,7 +431,7 @@ Two shipped restore paths:
 
 - **`restore:db`** — restores into a disposable database. Use `--dry-run` to
   verify without writing.
-- **`drill:restore`** — restores into `inventoryai_drill_<stamp>`, compares
+- **`backup:drill`** — restores into `inventoryai_drill_<stamp>`, compares
   collections, document counts and index names with the manifest, cleans up its
   plaintext, drops the scratch database and sends a heartbeat. TTL collections
   are compared structurally, not by count, because MongoDB expires them on its
@@ -455,7 +455,7 @@ connection is opened.
 - Same-day guard across all configured destinations.
 - 7-day age retention in every destination, applied only after a verified upload.
 - `backup_runs` history, freshness endpoint, failure alerts, heartbeat.
-- `--verify`, `restore:db`, `drill:restore`.
+- `--verify`, `restore:db`, `backup:drill`.
 - Windows local archive task scripts (no offsite copy since 2026-11-30).
 
 ### Implemented but not fully verified in this documentation pass

@@ -76,7 +76,7 @@ Legend:
 | Windows local archive (restore-drill source) | **Disabled 2026-11-30** — the task is kept but not running; last run 2026-11-30 14:17, result 0 | `scripts/run-db-backup.ps1`, `scripts/register-db-backup-scheduler.ps1` |
 | Encrypted archive verify | **Operational** | `backup-db-encrypted.mjs --verify` |
 | Restore to test/dev | **Operational** | `server/scripts/restore-db.mjs` |
-| Full restore drill to a scratch database | **Operational**; a 47,158-document drill is recorded in `docs/DEVELOPMENT_LOG.md` (2026-11-28) | `server/scripts/drill-restore.mjs` |
+| Full restore drill to a scratch database | **Operational**; a 47,230-document drill is recorded in the console (2026-12-07) and a 47,158-document drill in `docs/DEVELOPMENT_LOG.md` (2026-11-28) | `npm run backup:drill` (`server/scripts/restore-drill.mjs`) |
 | Restore **from the R2 copy** | **Implemented, not verified** | `--cloud=r2:...` path exists; no recorded R2-source restore |
 | Restore of production | **Not implemented** | `restore:db` refuses production by design |
 | Atlas automatic snapshots / PITR | **Not available on the current M0 tier** | Atlas plan limitation |
