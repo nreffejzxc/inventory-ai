@@ -19,6 +19,7 @@
     "typecheck": "tsc --noEmit",
     "check:extensions": "node scripts/check-module-graph.mjs extensions",
     "check:specifiers": "node scripts/check-module-graph.mjs specifiers",
+    "check:brevo": "node scripts/check-brevo.mjs",
     "cleanup": "node scripts/cleanup.mjs",
     "cleanup:test-firebase": "node scripts/cleanup-test-firebase.mjs",
     "audit:indexes": "node scripts/audit-indexes.mjs",

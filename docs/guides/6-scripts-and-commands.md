@@ -112,6 +112,20 @@ failure reason, inventory snapshots, ledger rows, the keyed movement receipt and
 reason/`keptId` for a human; it has no repair flag. Full behaviour, limits and the journal states are in
 [`INTEGRITY_RECOVERY.md`](../INTEGRITY_RECOVERY.md).
 
+### Mail and audit alerts
+
+```bash
+cd C:/Users/jeffe/inventory-ai/server
+npm run check:brevo                                # GET-only: key, IP-or-permission, active sender, credits
+node scripts/test-audit-alert.mjs                  # dry run; prints roles/counts and sends nothing
+```
+
+`check:brevo` never prints the key, sender address or upstream body. A `200` proves the request
+reached Brevo now; it does **not** prove the source IP is on the authorized list. A `403` is reported
+as an IP-or-key-permission refusal. `test-audit-alert` refuses to send unless `--send` and
+`--confirm=send-audit-alert-test` are both present and all three roles are configured. See
+[`BREVO_MAIL_OPERATIONS.md`](../BREVO_MAIL_OPERATIONS.md) and [`AUDIT_ALERTS.md`](../AUDIT_ALERTS.md).
+
 `recover:movement-receipts` is dry-run by default. Review its `recovered` / `flagged` / `blocked` /
 `pruned` / `failed` counts, then re-run with `--apply` to write only a ledger-proven or exact-
 snapshot recovery and to prune only `COMPLETED` receipts older than the retention window

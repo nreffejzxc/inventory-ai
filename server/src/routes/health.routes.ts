@@ -10,6 +10,7 @@ import {
 } from '../services/backupFreshness.service.ts';
 import { readIntegrityHeartbeat } from '../services/integrityHeartbeat.service.ts';
 import { readRequiredIndexes } from '../config/indexReadiness.ts';
+import { auditEmailHealth } from '../services/auditEmailHealth.service.ts';
 import { exchangeRateAvailability } from '../services/ai/exchangeRates.ts';
 
 /**
@@ -127,6 +128,7 @@ export function createHealthHandlers({
   checkIndexes = readRequiredIndexes,
   exchangeRates = exchangeRateAvailability,
   readBackup = readBackupFreshness,
+  auditEmail = auditEmailHealth,
 } = {}) {
   return {
     // Legacy liveness + db state (kept for compatibility).
@@ -143,6 +145,7 @@ export function createHealthHandlers({
         // state, no tenant, request, URL or credential. An ECB failure must not
         // make /ready fail, so this is observation only.
         exchangeRates: exchangeRates(),
+        auditEmail: auditEmail(),
         timestamp: timestamp(),
       });
     },
