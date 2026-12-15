@@ -27,6 +27,7 @@ import {
   createEmailVerificationConfirmLimiter,
   createChangePasswordLimiter,
   createChangePasswordIpLimiter,
+  createAuthRequestLimiter,
   createFirebaseLinkLimiter,
   createCredentialsChangedLimiter,
   createAccountDeletionLimiter,
@@ -183,6 +184,11 @@ export function createAuthRouter({ limits }: AuthRouterOptions = {}) {
   // because it must be reachable with NO session, while everything in
   // `routes/invitations.routes.ts` requires `users.manage`.
   router.get('/invitation', createInvitationPreviewLimiter(limits), invitationPreview);
+
+  // AUTH-07 — every route below requires a session. Limit per IP before
+  // requireAuth, so anonymous token checks are bounded. Public routes above
+  // are unaffected.
+  router.use(createAuthRequestLimiter(limits));
 
   // Protected
   router.get('/me', requireAuth, me);

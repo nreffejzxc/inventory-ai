@@ -1,9 +1,10 @@
 /**
- * Failure notifications for the durable backup-run history.
+ * Operational notifications for the durable backup-run history.
  *
  * WHY THIS EXISTS. The run records answer "did the backup work", but nobody is
- * looking at the console at 03:00. A `FAILED` row and a `RUNNING` row that never
- * finished are the two states that need a human, and both were silent.
+ * looking at the console at 03:00. A `FAILED` row, a `RUNNING` row that never
+ * finished and a schedule that delivers too few runs all need a human, and all
+ * three were silent.
  *
  * THE RECORD IS THE SOURCE OF TRUTH. A notification is derived from one
  * `backup_runs` row — never from the scheduler log — so the alert, the console
@@ -15,7 +16,7 @@
  * archive exists and after the run row is written.
  *
  * ONE ALERT PER RUN. The claim in `claimBackupAlert` is atomic, so a retried
- * delivery, a second runner and a repeated call cannot send the same failure
+ * delivery, a second runner and a repeated call cannot send the same alert
  * twice. A claim that never completed expires, so a genuine retry can still get
  * through.
  */
@@ -25,9 +26,15 @@ import {
   recordUndeliveredBackupAlert,
   finishBackupAlert,
   getBackupRunRecord,
+  listBackupRunRecords,
   type BackupAlertKind,
   type BackupRunRecord,
 } from './backupRuns.service.ts';
+import {
+  scheduledCadence,
+  type CadenceRun,
+  type ScheduledCadence,
+} from './backupFreshness.service.ts';
 import { isMailConfigured, sendOperationalAlertEmail } from './mail/index.ts';
 
 export type BackupAlertMessage = { subject: string; text: string };
@@ -40,7 +47,8 @@ export type DeliverBackupAlertResult = {
     | 'duplicate'
     | 'missing-run'
     | 'claim-failed'
-    | 'delivery-failed';
+    | 'delivery-failed'
+    | 'cadence-ok';
   detail?: string;
 };
 
@@ -53,6 +61,7 @@ export type DeliverBackupAlertDeps = {
   /** Records a configuration gap in the same `alert.error` a rejection uses. */
   markUndelivered: (runId: string, detail: string) => Promise<boolean>;
   loadRun: (runId: string) => Promise<BackupRunRecord | null>;
+  loadCadenceRuns: (limit: number) => Promise<CadenceRun[]>;
   log: (line: string) => void;
 };
 
@@ -67,16 +76,17 @@ function label(kind: BackupAlertKind): string {
 export function backupAlertMessage(
   run: Pick<
     BackupRunRecord,
-    'runId' | 'trigger' | 'startedAt' | 'finishedAt' | 'archive' | 'sizeBytes' | 'offsite' | 'detail'
+    'runId' | 'trigger' | 'startedAt' | 'finishedAt' | 'outcome' | 'archive' | 'sizeBytes' | 'offsite' | 'detail'
   >,
   kind: BackupAlertKind,
   interruptedAfterMinutes: number,
+  cadence: ScheduledCadence | null = null,
 ): BackupAlertMessage {
   const lines = [
-    `A backup run ${label(kind)}.`,
+    kind === 'CADENCE' ? 'The backup schedule is short.' : `A backup run ${label(kind)}.`,
     '',
     `Run id     : ${run.runId}`,
-    `Outcome    : ${kind}`,
+    `Outcome    : ${kind === 'CADENCE' ? run.outcome : kind}`,
     `Trigger    : ${run.trigger}`,
     `Started    : ${run.startedAt}`,
     `Finished   : ${run.finishedAt ?? 'no completion was recorded'}`,
@@ -90,16 +100,26 @@ export function backupAlertMessage(
       `The run was still marked RUNNING more than ${interruptedAfterMinutes} minutes after it started, so the process that writes the archive is gone. No success can be assumed for this execution.`,
     );
   }
-  lines.push('', 'Reason', run.detail ? run.detail : 'the runner recorded no failure text');
+  if (kind === 'CADENCE' && cadence) {
+    lines.push(
+      '',
+      `Scheduled cadence: ${cadence.scheduledRuns} of ${cadence.required} scheduled runs in the last ${cadence.windowHours} hours.`,
+      'MISSED-RUN ALERT: the schedule intends four a day, and /api/health/backup answers 503 while this shortfall lasts.',
+    );
+  }
+  if (kind !== 'CADENCE') {
+    lines.push('', 'Reason', run.detail ? run.detail : 'the runner recorded no failure text');
+  }
   lines.push(
     '',
     'The run history is the durable record: open the Backups & Restore console and look up this run id.',
     'This alert contains no passphrase and no key material; the archive is encrypted and the private key is offline.',
   );
-  return {
-    subject: `Backup run ${kind} — ${run.runId}`,
-    text: lines.join('\n'),
-  };
+  const subject =
+    kind === 'CADENCE'
+      ? `Backup schedule short — ${run.runId}`
+      : `Backup run ${kind} — ${run.runId}`;
+  return { subject, text: lines.join('\n') };
 }
 
 const REAL_DEPS: DeliverBackupAlertDeps = {
@@ -116,6 +136,7 @@ const REAL_DEPS: DeliverBackupAlertDeps = {
   finish: (runId, error) => finishBackupAlert(runId, error),
   markUndelivered: (runId, detail) => recordUndeliveredBackupAlert(runId, detail),
   loadRun: (runId) => getBackupRunRecord(runId),
+  loadCadenceRuns: (limit) => listBackupRunRecords(limit),
   log: (line) => console.error(line),
 };
 
@@ -166,6 +187,16 @@ export async function deliverBackupAlert(
       return { sent: false, reason: 'not-configured', detail };
     }
 
+    // CADENCE IS DECIDED BEFORE THE CLAIM. The runner asks after every successful
+    // run; a healthy cadence must not consume the run's one alert claim or send mail.
+    let cadence: ScheduledCadence | null = null;
+    if (kind === 'CADENCE') {
+      cadence = scheduledCadence(await deps.loadCadenceRuns(20));
+      if (!cadence.missed) {
+        return { sent: false, reason: 'cadence-ok' };
+      }
+    }
+
     const run = await deps.loadRun(runId);
     if (!run) {
       deps.log(`[backup:alert] ${kind} run ${runId}: no run record to describe; no alert was sent.`);
@@ -183,6 +214,7 @@ export async function deliverBackupAlert(
       run,
       kind,
       Math.round(BACKUP_RUN_INTERRUPTED_AFTER_MS / 60_000),
+      cadence,
     );
     try {
       await deps.send({ to, subject, text });

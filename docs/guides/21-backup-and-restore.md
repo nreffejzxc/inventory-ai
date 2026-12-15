@@ -588,7 +588,7 @@ tail -30 "$LOCALAPPDATA/InventoryAI/db-backup-scheduler.log"
 At ~2.2 MB per archive, the retained set is a few tens of megabytes — storage is not the constraint,
 recovery options are.
 
-### When a run fails, you get an email
+### When a run fails or the schedule is short, you get an email
 
 A `FAILED` run — and a run still marked `RUNNING` after two hours, which the console shows as
 `INTERRUPTED` — sends one alert to `BACKUP_ALERT_EMAIL` through the existing mail provider. The
@@ -596,14 +596,22 @@ message names the run id, what triggered it, when it started and finished, which
 produced, and the runner's own failure text, so the console row and the email describe the same
 execution.
 
+The cadence alert carries how many scheduled runs landed in the cadence window and how many the
+schedule requires. It says that `GET /api/health/backup` answers 503 for that shortfall. A run that
+**succeeds** sends this alert when the cadence is short, so a schedule delivering fewer runs than it
+promises is not silent just because each individual run worked. When the cadence is healthy, a
+successful run sends nothing.
+
 It contains no passphrase, no key and no archive content. It is sent *after* the durable row is
 written, and one alert per run is enforced in the database, so a retried or repeated check cannot
 mail the same failure twice. With `BACKUP_ALERT_EMAIL` empty nothing is sent: the run record and the
 scheduler log are the only record, and the alarm line is written at error level instead.
 
-An `INTERRUPTED` alert is raised by the **next** run — the process that would have reported the
-result is gone — so if this machine stops running backups entirely, the email cannot say so. The
-offsite schedule below and `GET /api/health/backup` are the watcher for that case.
+The missed-run case that still needs an outside watcher is a schedule that stops producing completed
+runs: if no run finishes, no cadence email is built, and if a run started but never finished and no
+next run follows, no `INTERRUPTED` alert is raised either. A monitor on `GET /api/health/backup`
+(alert on 503) or the healthchecks.io dead-man switch (alert on the absent ping) covers that case;
+one of the two is still required.
 
 To see the state of the alert for a run, open Backups & Restore in the platform console; the run row
 keeps its claim, its sent time and the last delivery error.

@@ -62,6 +62,7 @@ function deps(overrides = {}) {
       calls.undelivered.push({ runId, detail });
       return true;
     },
+    loadCadenceRuns: async () => [{ trigger: 'SCHEDULED', startedAt: new Date().toISOString() }],
     log: (line) => calls.log.push(line),
   };
   return { value: { ...base, ...overrides }, calls };
@@ -88,6 +89,46 @@ it('says an interrupted run has no result rather than calling it a failure', () 
   assert.ok(text.includes('no completion was recorded'));
   assert.ok(text.includes('more than 120 minutes'));
   assert.ok(text.includes('the runner recorded no failure text'));
+});
+
+it('describes a short schedule without calling the run a failure', () => {
+  const cadence = { windowHours: 36, required: 4, scheduledRuns: 1, missed: true };
+  const { subject, text } = backupAlertMessage({ ...RUN, outcome: 'SUCCESS' }, 'CADENCE', 120, cadence);
+  assert.match(subject, /Backup schedule short/);
+  assert.ok(text.includes('Outcome    : SUCCESS'));
+  assert.ok(text.includes('Scheduled cadence: 1 of 4'));
+  assert.ok(text.includes('MISSED-RUN ALERT'));
+  assert.ok(text.includes('/api/health/backup answers 503'));
+  assert.ok(!text.includes('Reason'));
+});
+
+it('sends a cadence alert for a successful run when the schedule is short', async () => {
+  let sent = null;
+  const { value } = deps({
+    loadRun: async () => ({ ...RUN, outcome: 'SUCCESS' }),
+    loadCadenceRuns: async () => [],
+    send: async (input) => {
+      sent = input;
+      return { id: 'msg' };
+    },
+  });
+  const result = await deliverBackupAlert(RUN.runId, 'CADENCE', value);
+  assert.equal(result.sent, true);
+  assert.match(sent.subject, /Backup schedule short/);
+  assert.match(sent.text, /Scheduled cadence: 0 of \d+/);
+  assert.match(sent.text, /MISSED-RUN ALERT/);
+});
+
+it('sends no cadence alert when the cadence cannot be read', async () => {
+  const { value, calls } = deps({
+    loadCadenceRuns: async () => {
+      throw new Error('database unavailable');
+    },
+  });
+  const result = await deliverBackupAlert(RUN.runId, 'CADENCE', value);
+  assert.equal(result.sent, false);
+  assert.equal(calls.send, 0);
+  assert.match(calls.log.join('\n'), /alert path failed/);
 });
 
 it('sends one alert and marks the run as reported', async () => {
