@@ -633,6 +633,24 @@ Cloudflare R2, the only offsite destination since 2026-11-30.
 > The old `gdrive2:InventoryAI-Backups` folder still holds every archive written before 2026-11-30
 > and remains readable for those; nothing new is written to it.
 
+#### What Backups & Restore shows
+
+Every figure on that page is read, not typed in. The cards come from the record the runner writes,
+and the workflow panel comes from GitHub itself.
+
+| Card or panel | What it reads |
+| --- | --- |
+| Schedule (GitHub) and Next scheduled (UTC) | the cron in `.github/workflows/backup-daily.yml`, and the next minute it fires. This is the **intent**: GitHub delivers late or skips a delivery, so read it next to **Delivered (7d)** |
+| Delivered (7d) | the `SCHEDULED` rows in `backup_runs` for the last seven days, as a rate per day, beside the four a day the cron asks for |
+| Destination, Freshness, Alerts | the recorded R2 remote, the same verdict `/api/health/backup` answers, and whether the last alert was delivered |
+| Key expiry | the public key's own expiration date, read through a throwaway GnuPG home — never key material |
+| Restore drill | the newest `drill-report.json` in `docs/evidence`, with its archive, counts and duration |
+| GitHub Actions workflow | the public run list of this workflow: queued or running, the last conclusion, and a link to each run. `NOT VERIFIED` means GitHub could not be read (the public allowance is 60 reads an hour), and says nothing about the archives |
+| Archives, Retention cleanup, Cleanup history | what the runner listed and deleted in R2, never a made-up inventory. A host that cannot see the object store says so instead of showing zero |
+
+Automatic refresh pauses while the tab is in the background and refreshes once when you return, so
+an open console does not keep reading the API.
+
 #### R2 is the only destination since 2026-11-30
 
 The GitHub job uploads to **Cloudflare R2 only**. Google Drive was retired by owner decision on
