@@ -375,11 +375,19 @@ export function MessageBubble({ item, token }: { item: ChatRow; token?: string |
   const trace = user ? null : toolTrace(item.toolsUsed);
   const showFooter = !user && Boolean(item.messageId || screens.length || legacyRestockPath || trace || item.turnId || item.createdAt);
 
-  useEffect(() => {
+  // ADJUSTING STATE WHEN THE ANSWER CHANGES, NOT AN EFFECT. The server can refresh an answer's
+  // feedback (a reload after a submit), and the draft fields must follow it. Syncing them from an
+  // effect rendered once with the old value and then again with the new one, which is the cascading
+  // render `react-hooks/set-state-in-effect` refuses. Comparing against the value this component
+  // last saw keeps the update in the render that receives the new prop, and leaves the fields alone
+  // while the user is editing them.
+  const [seenFeedback, setSeenFeedback] = useState<AnswerFeedback | undefined>(item.feedback);
+  if (seenFeedback !== item.feedback) {
+    setSeenFeedback(item.feedback);
     setFeedback(item.feedback);
     setFeedbackReason(isFeedbackReason(item.feedback?.reason) ? item.feedback.reason : undefined);
     setFeedbackComment(item.feedback?.comment ?? '');
-  }, [item.feedback]);
+  }
 
   async function sendFeedback(rating: FeedbackRating, reason?: FeedbackReason): Promise<void> {
     if (!token || !item.messageId || feedbackSaving) return;
