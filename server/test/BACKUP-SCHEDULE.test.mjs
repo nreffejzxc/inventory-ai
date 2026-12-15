@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 
 import {
+  nextScheduledRun,
   observedCadence,
   parseCron,
   readWorkflowSchedule,
@@ -77,6 +78,75 @@ describe('the workflow schedule', () => {
     assert.equal(observed.scheduledRuns, 0);
     assert.equal(observed.perDay, null);
     assert.match(observed.detail, /No scheduled run/);
+  });
+
+  it('warns when the observed rate is below what the cron asks for', () => {
+    // The measured shape: two scheduled deliveries in seven days, against a four-a-day cron.
+    const runs = [
+      { startedAt: '2026-12-13T12:42:00Z', trigger: 'SCHEDULED' },
+      { startedAt: '2026-12-12T21:52:00Z', trigger: 'SCHEDULED' },
+    ];
+    const observed = observedCadence(runs, new Date('2026-12-14T00:00:00Z'), 7, 4);
+    assert.equal(observed.perDay, 0.29);
+    assert.equal(observed.belowExpectation, true);
+    assert.match(observed.detail, /The cron asks for 4\/day\./);
+  });
+
+  it('does not warn when the observed rate meets the cron', () => {
+    const now = new Date('2026-12-14T00:00:00Z');
+    const runs = Array.from({ length: 28 }, (_, index) => ({
+      startedAt: new Date(now.getTime() - (index + 1) * 6 * 3_600_000).toISOString(),
+      trigger: 'SCHEDULED',
+    }));
+    const observed = observedCadence(runs, now, 7, 4);
+    assert.equal(observed.perDay, 4);
+    assert.equal(observed.belowExpectation, false);
+    assert.match(observed.detail, /The cron asks for 4\/day\./);
+  });
+
+  it('gives no verdict when the cron cannot be read', () => {
+    const runs = [{ startedAt: '2026-12-13T12:42:00Z', trigger: 'SCHEDULED' }];
+    const observed = observedCadence(runs, new Date('2026-12-14T00:00:00Z'), 7, null);
+    assert.equal(observed.belowExpectation, false);
+    assert.doesNotMatch(observed.detail, /cron asks/);
+  });
+});
+
+describe('the next scheduled run', () => {
+  it('is the next firing of the cron in UTC, not a guess at the next delivery', () => {
+    const parsed = parseCron('5 */6 * * *');
+    const at = nextScheduledRun(parsed.minutes, parsed.hours, new Date('2026-12-13T12:10:00Z'));
+    assert.equal(at?.toISOString(), '2026-12-13T18:05:00.000Z');
+  });
+
+  it('rolls to the next day when the last firing has just passed', () => {
+    const parsed = parseCron('5 */6 * * *');
+    const at = nextScheduledRun(parsed.minutes, parsed.hours, new Date('2026-12-13T18:05:00Z'));
+    assert.equal(at?.toISOString(), '2026-12-14T00:05:00.000Z');
+  });
+
+  it('reports the next run beside the cron it came from', () => {
+    const schedule = readWorkflowSchedule(repoRoot, new Date('2026-12-13T12:10:00Z'));
+    assert.equal(schedule.available, true);
+    assert.equal(schedule.nextScheduledAt, '2026-12-13T18:05:00.000Z');
+  });
+
+  it('reads the cron expectation the delivery verdict is measured against', () => {
+    const schedule = readWorkflowSchedule(repoRoot);
+    assert.equal(schedule.expectedPerDay, 4);
+    const observed = observedCadence(
+      [{ startedAt: '2026-12-13T12:42:00Z', trigger: 'SCHEDULED' }],
+      new Date('2026-12-14T00:00:00Z'),
+      7,
+      schedule.expectedPerDay,
+    );
+    assert.equal(observed.belowExpectation, true);
+  });
+
+  it('answers null rather than inventing a time when the fields are empty', () => {
+    assert.equal(nextScheduledRun([], [0, 6], new Date()), null);
+    assert.equal(nextScheduledRun([5], [], new Date()), null);
+    assert.equal(nextScheduledRun([5], [0, 6], new Date('not a date')), null);
   });
 });
 

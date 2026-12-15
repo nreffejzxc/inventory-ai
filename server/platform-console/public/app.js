@@ -1176,10 +1176,75 @@
       var data = await request('/backups');
       state.backups = data;
       renderBackups(data);
+      // The live workflow list is a second, independent read: a GitHub refusal must not hide the
+      // record-based report, and the report must not hide a workflow that is failing right now.
+      loadBackupActions();
     } catch (error) {
       text(status, '');
       showError('dashboard-error', errorMessage(error));
     }
+  }
+
+  /**
+   * The live workflow run list.
+   *
+   * This answers the one question the records cannot: is a delivery queued or running now, and did
+   * the last one fail? A run that GitHub has not started leaves no run record, so without this the
+   * page cannot tell "waiting to start" from "never delivered".
+   */
+  async function loadBackupActions() {
+    var host = byId('backup-actions-table');
+    var status = byId('backup-actions-status');
+    if (!host || !status) return;
+    text(status, 'Reading the workflow run list from GitHub…');
+    status.className = 'status-line';
+    try {
+      var data = await request('/backups/actions');
+      renderBackupActions(data);
+    } catch (error) {
+      // The request itself failed (session, network, API). Say NOT VERIFIED, not "no runs".
+      clear(host);
+      text(status, 'NOT VERIFIED — the workflow run list could not be read: ' + errorMessage(error));
+      status.className = 'status-line bad';
+    }
+  }
+
+  function renderBackupActions(data) {
+    var host = byId('backup-actions-table');
+    var status = byId('backup-actions-status');
+    var runs = data.runs || [];
+    if (!data.available) {
+      clear(host);
+      text(status, 'NOT VERIFIED — ' + (data.reason || 'GitHub could not be read.'));
+      status.className = 'status-line bad';
+      return;
+    }
+    text(status,
+      (data.running ? 'A run is queued or in progress now' : 'No run is queued or in progress') +
+      ' · last scheduled delivery ' + formatTime(data.latestScheduledAt) +
+      ' · last conclusion ' + (data.latestConclusion || 'in progress') +
+      (data.cached ? ' · cached' : ' · read now'));
+    status.className = 'status-line ' + (data.running || data.latestConclusion === 'success' ? 'good' : 'bad');
+    renderTable(host, [
+      { label: 'Started', value: function (row) { return formatTime(row.createdAt); }, className: 'nowrap' },
+      { label: 'Event', value: function (row) { return row.event; } },
+      { label: 'Status', value: function (row) { return row.conclusion ? row.status + ' · ' + row.conclusion : row.status; } },
+      { label: 'Commit', value: function (row) { return row.headSha ? String(row.headSha).slice(0, 7) : '—'; }, className: 'mono' },
+      { label: 'Duration', value: function (row) { return row.durationSeconds == null ? '—' : formatDuration(row.durationSeconds); } },
+      { label: '', value: function (row) {
+        if (!row.url) return '';
+        var link = document.createElement('a');
+        link.href = row.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        text(link, 'Open');
+        return link;
+      } }
+    ], runs, 'GitHub returned no workflow run for this workflow.');
+    var note = document.createElement('p');
+    note.className = 'muted small';
+    text(note, data.note || '');
+    host.appendChild(note);
   }
 
   function backupDeleteButton(row) {
@@ -1250,6 +1315,7 @@
       { label: 'Newest archive', value: newest ? formatBytes(newest.sizeBytes) : '—', detail: newest ? formatTime(newest.createdAt) : 'None' },
       { label: 'Schedule (GitHub)', value: workflow.cron || '—', detail: workflow.expectedPerDay ? workflow.expectedPerDay + '/day requested' : (workflow.reason || 'Not readable on this host') },
       { label: 'Delivered (7d)', value: observed.perDay != null ? observed.perDay + '/day' : '—', detail: observed.detail || 'No scheduled run recorded', tone: observed.belowExpectation ? 'warn' : 'good' },
+      { label: 'Next scheduled (UTC)', value: workflow.nextScheduledAt ? formatTime(workflow.nextScheduledAt) : '—', detail: workflow.nextScheduledAt ? 'Cron intent · GitHub delivers late or skips a delivery' : (workflow.reason || 'Schedule not readable on this host'), tone: workflow.available ? '' : 'warn' },
       { label: 'Destination', value: destination.kind ? destination.kind.toUpperCase() : '—', detail: destination.remote || 'Recorded by the runner' },
       { label: 'Freshness', value: health.state || '—', detail: health.ageHours != null ? health.ageHours + ' h old · limit ' + health.maxAgeHours + ' h' : (health.reason || 'No verdict'), tone: health.fresh ? 'good' : 'bad' },
       { label: 'Alerts', value: health.alertingHealthy === false ? 'Failing' : 'Delivering', detail: health.lastAlertError || 'No undelivered alert', tone: health.alertingHealthy === false ? 'bad' : 'good' },
@@ -1862,6 +1928,14 @@
 
   async function autoRefreshTick() {
     state.autoRefreshTimer = 0;
+    // A HIDDEN TAB DOES NOT POLL. A background tab keeps its timer, so a console left open
+    // overnight would make hundreds of reads nobody is looking at — and the workflow panel's
+    // public GitHub allowance is 60 reads an hour. The tick is rescheduled untouched, and coming
+    // back to the page refreshes once at once, so the figures are never more than one interval old.
+    if (document.hidden) {
+      scheduleAutoRefresh();
+      return;
+    }
     try {
       await refreshCurrent('auto');
     } finally {
@@ -2686,6 +2760,11 @@
     byId('logout-button').addEventListener('click', logout);
     byId('refresh-button').addEventListener('click', function () { refreshCurrent('manual'); });
     byId('auto-refresh').addEventListener('change', changeAutoRefresh);
+    document.addEventListener('visibilitychange', function () {
+      // Returning to a paused tab refreshes immediately instead of waiting out the interval.
+      if (document.hidden || !state.admin) return;
+      refreshCurrent('auto');
+    });
     byId('audit-refresh').addEventListener('click', loadAudit);
     byId('backup-schedule-form').addEventListener('submit', saveBackupSchedule);
     byId('backup-run-now').addEventListener('click', runBackupNow);
