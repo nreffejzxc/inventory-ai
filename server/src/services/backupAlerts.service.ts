@@ -3,8 +3,8 @@
  *
  * WHY THIS EXISTS. The run records answer "did the backup work", but nobody is
  * looking at the console at 03:00. A `FAILED` row, a `RUNNING` row that never
- * finished and a schedule that delivers too few runs all need a human, and all
- * three were silent.
+ * finished, a schedule that delivers too few runs and a successful run with no
+ * verified offsite archive all need a human, and all four were silent.
  *
  * THE RECORD IS THE SOURCE OF TRUTH. A notification is derived from one
  * `backup_runs` row — never from the scheduler log — so the alert, the console
@@ -48,7 +48,8 @@ export type DeliverBackupAlertResult = {
     | 'missing-run'
     | 'claim-failed'
     | 'delivery-failed'
-    | 'cadence-ok';
+    | 'cadence-ok'
+    | 'cadence-unreadable';
   detail?: string;
 };
 
@@ -66,9 +67,11 @@ export type DeliverBackupAlertDeps = {
 };
 
 function label(kind: BackupAlertKind): string {
-  if (kind === 'INTERRUPTED') return 'did not finish';
-  if (kind === 'CADENCE') return 'completed, but the backup schedule is short';
-  return 'FAILED';
+  return kind === 'INTERRUPTED' ? 'did not finish' : 'FAILED';
+}
+
+function unverifiedSuccess(run: Pick<BackupRunRecord, 'outcome' | 'offsite'>): boolean {
+  return run.outcome === 'SUCCESS' && run.offsite !== 'verified';
 }
 
 /**
@@ -84,8 +87,19 @@ export function backupAlertMessage(
   interruptedAfterMinutes: number,
   cadence: ScheduledCadence | null = null,
 ): BackupAlertMessage {
+  const unverified = kind === 'CADENCE' && unverifiedSuccess(run);
+  const short = kind === 'CADENCE' && cadence?.missed === true;
+  const headline = kind === 'CADENCE'
+    ? unverified && short
+      ? 'A backup run completed, but its offsite archive is not verified and the schedule is short.'
+      : unverified
+        ? 'A backup run completed, but its offsite archive is not verified.'
+        : short
+          ? 'A backup run completed, but the backup schedule is short.'
+          : 'A backup run completed.'
+    : `A backup run ${label(kind)}.`;
   const lines = [
-    `A backup run ${label(kind)}.`,
+    headline,
     '',
     `Run id     : ${run.runId}`,
     `Outcome    : ${kind === 'CADENCE' ? run.outcome : kind}`,
@@ -100,6 +114,13 @@ export function backupAlertMessage(
     lines.push(
       '',
       `The run was still marked RUNNING more than ${interruptedAfterMinutes} minutes after it started, so the process that writes the archive is gone. No success can be assumed for this execution.`,
+    );
+  }
+  if (unverified) {
+    lines.push(
+      '',
+      `OFFSITE ARCHIVE NOT VERIFIED: this successful run left the offsite copy as "${run.offsite}". It cannot satisfy the /api/health/backup check, which requires a verified offsite archive.`,
+      'A freshness 503 can follow while no verified archive is fresh.',
     );
   }
   if (cadence) {
@@ -123,7 +144,11 @@ export function backupAlertMessage(
   );
   const subject =
     kind === 'CADENCE'
-      ? `Backup schedule short — ${run.runId}`
+      ? unverified
+        ? `Backup archive not verified${short ? '; schedule short' : ''} — ${run.runId}`
+        : short
+          ? `Backup schedule short — ${run.runId}`
+          : `Backup run completed — ${run.runId}`
       : cadence?.missed
         ? `Backup run ${kind} — ${run.runId} (scheduled cadence short)`
         : `Backup run ${kind} — ${run.runId}`;
@@ -195,13 +220,18 @@ export async function deliverBackupAlert(
       return { sent: false, reason: 'not-configured', detail };
     }
 
-    // CADENCE IS DECIDED BEFORE THE CLAIM. The runner asks after every successful
-    // run; a healthy cadence must not consume the run's one alert claim or send mail.
+    // A SUCCESSFUL RUN CAN NEED AN EMAIL FOR TWO REASONS: the schedule is short,
+    // or the run did not leave a verified offsite archive. The runner asks after
+    // every successful run; neither a healthy cadence nor a verified run may
+    // consume the run's one alert claim or send mail.
     let cadence: ScheduledCadence | null = null;
     if (kind === 'CADENCE') {
-      cadence = scheduledCadence(await deps.loadCadenceRuns(20));
-      if (!cadence.missed) {
-        return { sent: false, reason: 'cadence-ok' };
+      try {
+        cadence = scheduledCadence(await deps.loadCadenceRuns(20));
+      } catch {
+        deps.log(
+          `[backup:alert] ${kind} run ${runId}: the scheduled cadence could not be read; the alert is decided without it.`,
+        );
       }
     }
 
@@ -209,6 +239,16 @@ export async function deliverBackupAlert(
     if (!run) {
       deps.log(`[backup:alert] ${kind} run ${runId}: no run record to describe; no alert was sent.`);
       return { sent: false, reason: 'missing-run' };
+    }
+
+    if (kind === 'CADENCE') {
+      const unverified = unverifiedSuccess(run);
+      if (!unverified && cadence === null) {
+        return { sent: false, reason: 'cadence-unreadable' };
+      }
+      if (!unverified && !cadence?.missed) {
+        return { sent: false, reason: 'cadence-ok' };
+      }
     }
 
     const claimed = await deps.claim(runId, kind);

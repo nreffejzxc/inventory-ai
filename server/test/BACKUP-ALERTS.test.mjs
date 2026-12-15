@@ -10,7 +10,8 @@
 //     be able to get through;
 //   * no recipient, no mail provider, a missing record and a mail outage are all
 //     silent — never an exception the runner could act on;
-//   * a successful run must never reach the failure path.
+//   * a successful run must never reach the failure path, but must email when the
+//     schedule is short or its offsite archive is not verified.
 //
 // No database and no network: every dependency is injected.
 import { after, before, beforeEach, describe, it } from 'node:test';
@@ -106,6 +107,45 @@ it('says the cadence is healthy without an alarm', () => {
   assert.ok(text.includes('Scheduled cadence: 2 of 1'));
   assert.doesNotMatch(text, /MISSED-RUN ALERT/);
   assert.doesNotMatch(subject, /scheduled cadence short/);
+});
+
+it('sends the successful-run email when the offsite archive is not verified', async () => {
+  let sent = null;
+  const healthy = Array.from({ length: 20 }, () => ({
+    trigger: 'SCHEDULED',
+    startedAt: new Date().toISOString(),
+  }));
+  const { value, calls } = deps({
+    loadRun: async () => ({ ...RUN, outcome: 'SUCCESS', offsite: 'copied' }),
+    loadCadenceRuns: async () => healthy,
+    send: async (input) => {
+      sent = input;
+      return { id: 'msg' };
+    },
+  });
+  const result = await deliverBackupAlert(RUN.runId, 'CADENCE', value);
+  assert.equal(result.sent, true);
+  assert.match(sent.subject, /not verified/);
+  assert.match(sent.text, /OFFSITE ARCHIVE NOT VERIFIED/);
+  assert.match(sent.text, /offsite copy as "copied"/);
+  assert.match(sent.text, /\/api\/health\/backup/);
+  assert.match(sent.text, /freshness 503/);
+  assert.equal(calls.claim, 1);
+});
+
+it('stays silent when the successful run is verified and the cadence is healthy', async () => {
+  const healthy = Array.from({ length: 20 }, () => ({
+    trigger: 'SCHEDULED',
+    startedAt: new Date().toISOString(),
+  }));
+  const { value, calls } = deps({
+    loadRun: async () => ({ ...RUN, outcome: 'SUCCESS', offsite: 'verified' }),
+    loadCadenceRuns: async () => healthy,
+  });
+  const result = await deliverBackupAlert(RUN.runId, 'CADENCE', value);
+  assert.deepEqual(result, { sent: false, reason: 'cadence-ok' });
+  assert.equal(calls.claim, 0);
+  assert.equal(calls.send, 0);
 });
 
 it('delivers the cadence read from the run history', async () => {
@@ -346,6 +386,15 @@ it('the runner alerts only after a FAILED record is written', async () => {
   // it, so a good run can never be reported as a failed one.
   assert.equal((source.match(/await notifyRunFailure\(/g) || []).length, 1);
   assert.equal(source.slice(0, failureCatch).includes('await notifyRunFailure('), false);
+});
+
+it('the runner checks the successful-run alert after a SUCCESS record is written', async () => {
+  const source = await readFile(path.join(serverRoot, 'scripts', 'backup-daily.mjs'), 'utf8');
+  const successRecord = source.indexOf("outcome: 'SUCCESS'");
+  const notify = source.indexOf('await notifySuccessfulRun(');
+  assert.ok(successRecord > 0, 'the runner still records success');
+  assert.ok(notify > successRecord, 'the alert follows the durable success write');
+  assert.equal((source.match(/await notifySuccessfulRun\(/g) || []).length, 1);
 });
 
 

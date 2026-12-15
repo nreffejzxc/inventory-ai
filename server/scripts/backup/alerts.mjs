@@ -1,10 +1,10 @@
-// Runner-side failure alerts.
+// Runner-side operational alerts.
 //
 // The runner is the only process that knows a backup failed, that notices a
-// previous execution never finished, and that can notice a schedule delivering
-// too few runs. It calls these functions *after* the archive work is done and
-// after the run row is written, so an alert can never change the outcome of a
-// backup.
+// previous execution never finished, that can notice a schedule delivering too
+// few runs, and that knows whether the run left a verified offsite archive. It
+// calls these functions *after* the archive work is done and after the run row
+// is written, so an alert can never change the outcome of a backup.
 //
 // EVERY CALL HERE IS OPTIONAL. No recipient, no mail provider, no database and no
 // network all mean "log it and carry on". Each delivery is also bounded in time:
@@ -128,23 +128,24 @@ export async function notifyRunFailure(runId) {
 }
 
 /**
- * Report a run that completed while the scheduled cadence is short.
+ * Report a successful run that needs an email.
  *
- * The failure path cannot see this: every run can succeed and the schedule can
- * still deliver fewer runs than it intends. The service reads the cadence from
- * the run history and stays silent (`cadence-ok`) when it is healthy, so calling
- * this after every successful run cannot produce routine mail.
+ * Two causes are invisible to the failure path: the schedule can deliver fewer
+ * runs than it intends, and a successful run can leave no verified offsite
+ * archive. The service reads both from the run history and the run row, and stays
+ * silent (`cadence-ok`) only when they are healthy, so calling this after every
+ * successful run cannot produce routine mail.
  */
-export async function notifyCadenceShortfall(runId) {
+export async function notifySuccessfulRun(runId) {
   if (!runId) return;
   try {
     if (!(await ensureRunStore())) return;
     const result = await bounded(requestAlert(runId, 'CADENCE'));
     if (result && result.sent === false && !['duplicate', 'cadence-ok'].includes(result.reason)) {
-      warn(`short cadence for run ${runId}: no alert delivered (${result.reason})`);
+      warn(`successful run ${runId}: no alert delivered (${result.reason})`);
     }
   } catch (error) {
-    warn(`short cadence for run ${runId}: alert path errored: ${error instanceof Error ? error.message : String(error)}`);
+    warn(`successful run ${runId}: alert path errored: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
