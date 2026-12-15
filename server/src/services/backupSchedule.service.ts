@@ -18,6 +18,20 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
+/**
+ * The run step's `--skip-if-recent=<hours>` guard, read from the same workflow file.
+ *
+ * The cron is a TICK, not a delivery: an hourly line plus `--skip-if-recent=5` takes
+ * a backup every five to six hours and does nothing in between. Without this the
+ * console would promise 24 deliveries a day and mark a healthy four as a shortfall.
+ */
+export function readSkipWindowHours(workflowText: string): number | null {
+  const match = /--skip-if-recent=(\d{1,3})/.exec(String(workflowText ?? ''));
+  if (!match) return null;
+  const hours = Number(match[1]);
+  return Number.isInteger(hours) && hours > 0 && hours <= 24 ? hours : null;
+}
+
 export type WorkflowSchedule = {
   available: boolean;
   /** The cron expression as written in the workflow, or null when none was found. */
@@ -27,6 +41,17 @@ export type WorkflowSchedule = {
   /** The minutes past the hour the cron fires at, for a readable summary. */
   minutes: number[];
   hours: number[];
+  /**
+   * The next moment the cron fires, in UTC, or null when there is nothing to compute.
+   *
+   * WHAT THIS IS AND IS NOT. It is the schedule's INTENT: GitHub reads the cron and queues the
+   * delivery, then runs it late — measured 1–12 h late in this repository — and sometimes skips a
+   * delivery entirely. The console must therefore never present this as a promise that a backup
+   * will exist at that minute; the observed rate beside it is the evidence.
+   */
+  nextScheduledAt: string | null;
+  /** The `--skip-if-recent` window in hours, or null when the workflow has none. */
+  skipHours: number | null;
   note: string | null;
   reason: string | null;
 };
@@ -76,7 +101,7 @@ export function parseCron(expression: string): { minutes: number[]; hours: numbe
 }
 
 /** The workflow's own schedule, read from the repository file. */
-export function readWorkflowSchedule(repoRoot: string): WorkflowSchedule {
+export function readWorkflowSchedule(repoRoot: string, now: Date = new Date()): WorkflowSchedule {
   const file = path.join(repoRoot, '.github', 'workflows', 'backup-daily.yml');
   if (!existsSync(file)) {
     return {
@@ -85,6 +110,8 @@ export function readWorkflowSchedule(repoRoot: string): WorkflowSchedule {
       expectedPerDay: null,
       minutes: [],
       hours: [],
+      nextScheduledAt: null,
+      skipHours: null,
       note: null,
       reason: `No workflow file at ${file}; the schedule cannot be read on this host.`,
     };
@@ -99,6 +126,8 @@ export function readWorkflowSchedule(repoRoot: string): WorkflowSchedule {
       expectedPerDay: null,
       minutes: [],
       hours: [],
+      nextScheduledAt: null,
+      skipHours: null,
       note: null,
       reason: `The workflow file could not be read (${(error as Error).message}).`,
     };
@@ -111,6 +140,8 @@ export function readWorkflowSchedule(repoRoot: string): WorkflowSchedule {
       expectedPerDay: null,
       minutes: [],
       hours: [],
+      nextScheduledAt: null,
+      skipHours: null,
       note: null,
       reason: 'The workflow file declares no cron schedule.',
     };
@@ -124,17 +155,30 @@ export function readWorkflowSchedule(repoRoot: string): WorkflowSchedule {
       expectedPerDay: null,
       minutes: [],
       hours: [],
+      nextScheduledAt: null,
+      skipHours: null,
       note: null,
       reason: `The cron "${cron}" is not a form this reader understands.`,
     };
   }
+  const ticksPerDay = parsed.hours.length * parsed.minutes.length;
+  const skipHours = readSkipWindowHours(text);
+  // A skip window caps the deliveries even when the tick is more frequent.
+  const expectedPerDay = skipHours
+    ? Math.min(ticksPerDay, Math.max(1, Math.floor(24 / skipHours)))
+    : ticksPerDay;
   return {
     available: true,
     cron,
-    expectedPerDay: parsed.hours.length * parsed.minutes.length,
+    expectedPerDay,
+    skipHours,
     minutes: parsed.minutes,
     hours: parsed.hours,
+    nextScheduledAt: nextScheduledRun(parsed.minutes, parsed.hours, now)?.toISOString() ?? null,
     note:
+      (skipHours
+        ? `The cron is a ${ticksPerDay}/day tick and --skip-if-recent=${skipHours} turns it into about ${expectedPerDay} deliveries a day. `
+        : '') +
       'GitHub runs this cron on a best-effort basis: deliveries arrive late and some are skipped. ' +
       'The observed rate below is what actually happened, not what the cron asks for.',
     reason: null,
@@ -146,6 +190,8 @@ export function observedCadence(
   runs: { startedAt: string; trigger?: string }[],
   now: Date,
   windowDays = 7,
+  /** What the workflow asks for in a day, from its own cron. Null when it cannot be read. */
+  expectedPerDay: number | null = null,
 ): ObservedCadence {
   const windowMs = windowDays * 86_400_000;
   const from = now.getTime() - windowMs;
@@ -157,17 +203,63 @@ export function observedCadence(
     })
     .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
   const perDay = scheduled.length === 0 ? null : Math.round((scheduled.length / windowDays) * 100) / 100;
+  // THE TARGET COMES FROM THE CRON, NOT FROM A NUMBER INVENTED HERE. This function counts what
+  // landed; the caller passes what the workflow promises. The comparison is the one place a rate
+  // becomes a verdict, so an unreadable cron yields no verdict rather than a silent "fine".
+  const expected = Number(expectedPerDay);
+  const target = Number.isFinite(expected) && expected > 0 ? expected : null;
+  const belowExpectation = target !== null && (perDay ?? 0) < target;
+  const asked = target === null ? '' : ` The cron asks for ${target}/day.`;
   return {
     windowDays,
     scheduledRuns: scheduled.length,
     perDay,
     lastScheduledAt: scheduled[0]?.startedAt ?? null,
-    belowExpectation: false,
+    belowExpectation,
     detail:
-      scheduled.length === 0
+      (scheduled.length === 0
         ? `No scheduled run landed in the last ${windowDays} days.`
-        : `${scheduled.length} scheduled run(s) in the last ${windowDays} days (${perDay}/day).`,
+        : `${scheduled.length} scheduled run(s) in the last ${windowDays} days (${perDay}/day).`) + asked,
   };
 }
 
-export default { observedCadence, parseCron, readWorkflowSchedule };
+/**
+ * The next moment the cron fires after `now`, or null when the fields cannot answer.
+ *
+ * The workflow schedules in UTC, so no timezone is applied: the six-hourly cron fires at 00:05,
+ * 06:05, 12:05 and 18:05 UTC, and the earliest of those after `now` is the next delivery the cron
+ * asks for. Only today and tomorrow are searched, which is enough for any daily-or-faster
+ * schedule — a field set that would land later than that is reported as unknown, not guessed.
+ */
+export function nextScheduledRun(minutes: number[], hours: number[], now: Date): Date | null {
+  const mins = (Array.isArray(minutes) ? minutes : []).filter(
+    (value) => Number.isInteger(value) && value >= 0 && value < 60,
+  );
+  const hrs = (Array.isArray(hours) ? hours : []).filter(
+    (value) => Number.isInteger(value) && value >= 0 && value < 24,
+  );
+  if (mins.length === 0 || hrs.length === 0) return null;
+  if (!Number.isFinite(now.getTime())) return null;
+
+  for (let dayOffset = 0; dayOffset <= 1; dayOffset += 1) {
+    const candidates: number[] = [];
+    for (const hour of hrs) {
+      for (const minute of mins) {
+        const at = Date.UTC(
+          now.getUTCFullYear(),
+          now.getUTCMonth(),
+          now.getUTCDate() + dayOffset,
+          hour,
+          minute,
+          0,
+          0,
+        );
+        if (at > now.getTime()) candidates.push(at);
+      }
+    }
+    if (candidates.length > 0) return new Date(Math.min(...candidates));
+  }
+  return null;
+}
+
+export default { nextScheduledRun, observedCadence, parseCron, readWorkflowSchedule };
