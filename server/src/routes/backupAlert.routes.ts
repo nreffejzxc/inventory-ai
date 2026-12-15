@@ -48,7 +48,7 @@ function authorised(req: Request, expected: string): boolean {
 
 type DeliverBackupAlert = (
   runId: string,
-  kind: 'FAILED' | 'INTERRUPTED',
+  kind: 'FAILED' | 'INTERRUPTED' | 'CADENCE',
 ) => Promise<{ sent: boolean; reason: string; detail?: string | null }>;
 
 /**
@@ -80,8 +80,8 @@ export function createBackupAlertRouter({
 
     const runId = typeof req.body?.runId === 'string' ? req.body.runId.trim() : '';
     const kind = req.body?.kind;
-    if (!runId || (kind !== 'FAILED' && kind !== 'INTERRUPTED')) {
-      res.status(400).json({ error: 'runId and kind (FAILED or INTERRUPTED) are required' });
+    if (!runId || (kind !== 'FAILED' && kind !== 'INTERRUPTED' && kind !== 'CADENCE')) {
+      res.status(400).json({ error: 'runId and kind (FAILED, INTERRUPTED or CADENCE) are required' });
       return;
     }
 

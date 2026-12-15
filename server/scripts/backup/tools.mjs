@@ -10,7 +10,24 @@
 // the wrapper itself never invokes either. Requiring them at runtime refused a
 // perfectly usable backup host that had `gpg` and `tar`. A caller that needs
 // them asks for `AGENT_TOOLS` explicitly.
+import path from 'node:path';
+
 import { BackupSafetyError } from './lib.mjs';
+
+/**
+ * A path argument for the MSYS `tar`/`gpg` programs on Windows.
+ *
+ * `C:\\…` is read by those tools as a remote `host:path` and fails, while Node's own
+ * filesystem calls need the Windows form. Only argv handed to those two programs is
+ * translated; everything else keeps its native path.
+ */
+export function toolPath(value) {
+  if (process.platform !== 'win32') return value;
+  return path
+    .resolve(value)
+    .replace(/\\/g, '/')
+    .replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`);
+}
 
 const GPG = {
   command: 'gpg',

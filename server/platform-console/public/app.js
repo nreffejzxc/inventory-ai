@@ -161,6 +161,16 @@
     });
   }
 
+  /** Same as formatTime, plus the year — for a date whose year is the point (a key's expiry). */
+  function formatDate(value) {
+    if (!value) return '—';
+    var date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return '—';
+    return date.toLocaleString(undefined, {
+      year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
+    });
+  }
+
   function hasCapability(capability) {
     return !!(state.admin && Array.isArray(state.admin.capabilities) && state.admin.capabilities.indexOf(capability) >= 0);
   }
@@ -183,6 +193,29 @@
     if (value < 3600) return Math.floor(value / 60) + ' min';
     if (value < 86400) return (value / 3600).toFixed(1) + ' h';
     return (value / 86400).toFixed(1) + ' d';
+  }
+
+  /**
+   * When the next scheduled delivery is due, from the newest archive's age and the
+   * workflow's `--skip-if-recent` window. A tick that finds an archive younger than
+   * the window does nothing, so the next delivery is due when the window expires.
+   */
+  function nextExpectedLabel(workflow, health) {
+    var skip = Number(workflow && workflow.skipHours);
+    var age = Number(health && health.ageHours);
+    if (!Number.isFinite(skip) || skip <= 0) return '—';
+    if (!Number.isFinite(age) || age < 0) return '—';
+    if (age >= skip) return 'Next hourly tick';
+    return 'In ~' + (skip - age).toFixed(1) + ' h';
+  }
+
+  function nextExpectedTone(workflow, health) {
+    var skip = Number(workflow && workflow.skipHours);
+    var age = Number(health && health.ageHours);
+    if (!Number.isFinite(skip) || skip <= 0 || !Number.isFinite(age)) return '';
+    if (age >= skip * 2) return 'bad';
+    if (age >= skip) return 'warn';
+    return 'good';
   }
 
   function renderCards(host, items) {
@@ -1176,10 +1209,75 @@
       var data = await request('/backups');
       state.backups = data;
       renderBackups(data);
+      // The live workflow list is a second, independent read: a GitHub refusal must not hide the
+      // record-based report, and the report must not hide a workflow that is failing right now.
+      loadBackupActions();
     } catch (error) {
       text(status, '');
       showError('dashboard-error', errorMessage(error));
     }
+  }
+
+  /**
+   * The live workflow run list.
+   *
+   * This answers the one question the records cannot: is a delivery queued or running now, and did
+   * the last one fail? A run that GitHub has not started leaves no run record, so without this the
+   * page cannot tell "waiting to start" from "never delivered".
+   */
+  async function loadBackupActions() {
+    var host = byId('backup-actions-table');
+    var status = byId('backup-actions-status');
+    if (!host || !status) return;
+    text(status, 'Reading the workflow run list from GitHub…');
+    status.className = 'status-line';
+    try {
+      var data = await request('/backups/actions');
+      renderBackupActions(data);
+    } catch (error) {
+      // The request itself failed (session, network, API). Say NOT VERIFIED, not "no runs".
+      clear(host);
+      text(status, 'NOT VERIFIED — the workflow run list could not be read: ' + errorMessage(error));
+      status.className = 'status-line bad';
+    }
+  }
+
+  function renderBackupActions(data) {
+    var host = byId('backup-actions-table');
+    var status = byId('backup-actions-status');
+    var runs = data.runs || [];
+    if (!data.available) {
+      clear(host);
+      text(status, 'NOT VERIFIED — ' + (data.reason || 'GitHub could not be read.'));
+      status.className = 'status-line bad';
+      return;
+    }
+    text(status,
+      (data.running ? 'A run is queued or in progress now' : 'No run is queued or in progress') +
+      ' · last scheduled delivery ' + formatTime(data.latestScheduledAt) +
+      ' · last conclusion ' + (data.latestConclusion || 'in progress') +
+      (data.cached ? ' · cached' : ' · read now'));
+    status.className = 'status-line ' + (data.running || data.latestConclusion === 'success' ? 'good' : 'bad');
+    renderTable(host, [
+      { label: 'Started', value: function (row) { return formatTime(row.createdAt); }, className: 'nowrap' },
+      { label: 'Event', value: function (row) { return row.event; } },
+      { label: 'Status', value: function (row) { return row.conclusion ? row.status + ' · ' + row.conclusion : row.status; } },
+      { label: 'Commit', value: function (row) { return row.headSha ? String(row.headSha).slice(0, 7) : '—'; }, className: 'mono' },
+      { label: 'Duration', value: function (row) { return row.durationSeconds == null ? '—' : formatDuration(row.durationSeconds); } },
+      { label: '', value: function (row) {
+        if (!row.url) return '';
+        var link = document.createElement('a');
+        link.href = row.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        text(link, 'Open');
+        return link;
+      } }
+    ], runs, 'GitHub returned no workflow run for this workflow.');
+    var note = document.createElement('p');
+    note.className = 'muted small';
+    text(note, data.note || '');
+    host.appendChild(note);
   }
 
   function backupDeleteButton(row) {
@@ -1230,7 +1328,7 @@
             ? key.status
             : key.daysRemaining + ' days';
     var keyDetail = key.available
-      ? (key.expiresAt ? 'expires ' + formatTime(key.expiresAt) : 'no expiration date') + ' · ' + (key.status || 'unknown')
+      ? (key.expiresAt ? 'expires ' + formatDate(key.expiresAt) : 'no expiration date') + ' · ' + (key.status || 'unknown')
       : (key.reason || 'Key status is not available on this host');
     var keyTone = !key.available
       ? ''
@@ -1248,11 +1346,13 @@
     renderCards(byId('backup-cards'), [
       { label: 'Archives on disk', value: formatNumber(archives.length), detail: host.available ? 'Encrypted, checksum re-read' : 'Not on this host', tone: host.available ? 'good' : 'warn' },
       { label: 'Newest archive', value: newest ? formatBytes(newest.sizeBytes) : '—', detail: newest ? formatTime(newest.createdAt) : 'None' },
-      { label: 'Schedule (GitHub)', value: workflow.cron || '—', detail: workflow.expectedPerDay ? workflow.expectedPerDay + '/day requested' : (workflow.reason || 'Not readable on this host') },
+      { label: 'Schedule (GitHub)', value: workflow.cron || '—', detail: workflow.expectedPerDay ? workflow.expectedPerDay + '/day requested' + (workflow.skipHours ? ' · hourly tick, skipped while the newest archive is under ' + workflow.skipHours + ' h old' : '') : (workflow.reason || 'Not readable on this host') },
+      { label: 'Next expected', value: nextExpectedLabel(workflow, health), detail: 'Five to six hours apart, from the skip window', tone: nextExpectedTone(workflow, health) },
       { label: 'Delivered (7d)', value: observed.perDay != null ? observed.perDay + '/day' : '—', detail: observed.detail || 'No scheduled run recorded', tone: observed.belowExpectation ? 'warn' : 'good' },
+      { label: 'Next scheduled (UTC)', value: workflow.nextScheduledAt ? formatTime(workflow.nextScheduledAt) : '—', detail: workflow.nextScheduledAt ? 'Cron intent · GitHub delivers late or skips a delivery' : (workflow.reason || 'Schedule not readable on this host'), tone: workflow.available ? '' : 'warn' },
       { label: 'Destination', value: destination.kind ? destination.kind.toUpperCase() : '—', detail: destination.remote || 'Recorded by the runner' },
       { label: 'Freshness', value: health.state || '—', detail: health.ageHours != null ? health.ageHours + ' h old · limit ' + health.maxAgeHours + ' h' : (health.reason || 'No verdict'), tone: health.fresh ? 'good' : 'bad' },
-      { label: 'Alerts', value: health.alertingHealthy === false ? 'Failing' : 'Delivering', detail: health.lastAlertError || 'No undelivered alert', tone: health.alertingHealthy === false ? 'bad' : 'good' },
+      { label: 'Alerts', value: health.alertingHealthy === false ? 'Relay failing' : 'Relay healthy', detail: health.lastAlertError || 'No undelivered alert · app relay only, not the uptime monitor', tone: health.alertingHealthy === false ? 'bad' : 'good' },
       { label: 'Restore drill', value: restore.available ? (restore.result === 'pass' ? 'PASS' : String(restore.result || '—').toUpperCase()) : '—', detail: restore.available ? restore.date + ' · ' + formatNumber(restore.collections) + ' collections · ' + formatNumber(restore.documents) + ' documents · ' + formatNumber(restore.indexes) + ' indexes · ' + (restore.durationMs != null ? (Math.round(restore.durationMs / 10) / 100) + ' s' : 'duration unknown') : restore.note, tone: restore.available ? (restore.result === 'pass' ? 'good' : 'bad') : 'warn' },
       { label: 'Restore target', value: restore.available ? 'Scratch database' : '—', detail: restore.available ? (restore.archive ? 'Archive ' + restore.archive : 'Archive not named') + ' · never the production database' : 'A drill restores into a scratch database; production is never the target' },
       { label: 'Last run', value: lastLabel, detail: lastRun ? formatTime(lastRun.startedAt) : (task.lastRunTime ? formatTime(task.lastRunTime) : 'No recorded run'), tone: lastOk ? 'good' : (lastRun || task.lastResult != null ? 'bad' : '') },
@@ -1271,7 +1371,9 @@
       ? 'Archives are readable on this host: ' + host.archiveDir
       : 'This API host cannot see the archive directory, so no backup history can be reported here.');
     lines.push('Archive directory: ' + (host.archiveDir || '—'));
-    lines.push('Off-machine copy: ' + (host.copyDir || '—') + (host.copyDirExists ? '' : ' (not present on this host)'));
+    lines.push('Off-machine copy: ' + (host.copyDirExists
+      ? (host.copyDir || '—')
+      : 'none on this host — Cloudflare R2 holds the only off-machine copy'));
     lines.push('Laptop scheduled task (not the scheduler): ' + (host.taskName || '—') + ' — ' + (task.state || 'unknown'));
     lines.push('Archive directory on this host (local only, not the backup store): ' + (host.archiveDir || '—'));
     lines.push('Scheduler log: ' + (host.schedulerLog || '—'));
@@ -1282,7 +1384,7 @@
     // never the key itself: the private key and passphrase must not reach an API host at all.
     lines.push('Encryption key: ' + (key.available
       ? (key.uid || 'unknown identity') + ' · ' + (key.fingerprint || key.keyId || 'unknown fingerprint') +
-        ' · ' + (key.expiresAt ? 'expires ' + formatTime(key.expiresAt) : 'no expiration date') +
+        ' · ' + (key.expiresAt ? 'expires ' + formatDate(key.expiresAt) : 'no expiration date') +
         ' (' + (key.status || 'unknown') + ')'
       : (key.reason || 'key status is not available on this host')));
     if (key.available && key.note) lines.push(key.note);
@@ -1862,6 +1964,14 @@
 
   async function autoRefreshTick() {
     state.autoRefreshTimer = 0;
+    // A HIDDEN TAB DOES NOT POLL. A background tab keeps its timer, so a console left open
+    // overnight would make hundreds of reads nobody is looking at — and the workflow panel's
+    // public GitHub allowance is 60 reads an hour. The tick is rescheduled untouched, and coming
+    // back to the page refreshes once at once, so the figures are never more than one interval old.
+    if (document.hidden) {
+      scheduleAutoRefresh();
+      return;
+    }
     try {
       await refreshCurrent('auto');
     } finally {
@@ -2686,6 +2796,11 @@
     byId('logout-button').addEventListener('click', logout);
     byId('refresh-button').addEventListener('click', function () { refreshCurrent('manual'); });
     byId('auto-refresh').addEventListener('change', changeAutoRefresh);
+    document.addEventListener('visibilitychange', function () {
+      // Returning to a paused tab refreshes immediately instead of waiting out the interval.
+      if (document.hidden || !state.admin) return;
+      refreshCurrent('auto');
+    });
     byId('audit-refresh').addEventListener('click', loadAudit);
     byId('backup-schedule-form').addEventListener('submit', saveBackupSchedule);
     byId('backup-run-now').addEventListener('click', runBackupNow);

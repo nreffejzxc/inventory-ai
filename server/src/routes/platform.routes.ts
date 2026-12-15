@@ -223,6 +223,15 @@ router.get(
   requirePlatformCapability(PLATFORM_CAPABILITIES.METRICS_READ),
   platformBackupsController.list,
 );
+// The live workflow run list. Read-only, public data, and deliberately not audited: see the
+// controller. It sits before the parameterised delete so no future GET `/backups/:name` can
+// shadow it.
+router.get(
+  '/backups/actions',
+  requirePlatformAdmin,
+  requirePlatformCapability(PLATFORM_CAPABILITIES.METRICS_READ),
+  platformBackupsController.actions,
+);
 router.post(
   '/backups/run',
   requirePlatformAdmin,

@@ -25,7 +25,7 @@ export const BACKUP_RUN_INTERRUPTED_AFTER_MS = 2 * 60 * 60 * 1000;
  */
 export const BACKUP_ALERT_CLAIM_TTL_MS = 10 * 60 * 1000;
 
-export type BackupAlertKind = 'FAILED' | 'INTERRUPTED';
+export type BackupAlertKind = 'FAILED' | 'INTERRUPTED' | 'CADENCE';
 
 export type BackupRunAlert = {
   kind: BackupAlertKind | null;
@@ -171,7 +171,9 @@ function stringList(value: unknown, max: number): string[] {
   return value.filter((name): name is string => typeof name === 'string').map((name) => name.slice(0, 200)).slice(0, max);
 }
 
-function normaliseRetention(value: unknown): BackupRetentionSummary | null {
+/** The age policy's recorded result, filtered to what the schema accepts. Exported for the
+ * DB-free regression test: a stored cleanup time must survive both shapes the callers send. */
+export function normaliseRetention(value: unknown): BackupRetentionSummary | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Record<string, unknown>;
   const maxAgeDays = Number(raw.maxAgeDays);
@@ -206,8 +208,28 @@ function clip(value: unknown, max: number): string | null {
   return trimmed ? trimmed.slice(0, max) : null;
 }
 
+/**
+ * One timestamp as an ISO string, or null.
+ *
+ * BOTH SHAPES ARE REAL HERE. A row read back from Mongoose carries `Date` objects, while the backup
+ * runner hands `finishBackupRunRecord` the object `summarizeRetention` returns, whose `executedAt`
+ * is already an ISO string (`scripts/backup/cloudSync.mjs`). Accepting only the first silently
+ * dropped a valid cleanup time to null, so the console printed "Executed: —" beside correct counts.
+ */
 function iso(value: unknown): string | null {
-  return value instanceof Date && Number.isFinite(value.getTime()) ? value.toISOString() : null;
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value.toISOString() : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    // ONLY AN ISO-8601 DATE-TIME IS A TIMESTAMP. The engine happily parses `'2026'`, `'0'` and
+    // `'12/14/2026'` into instants, which would turn a stray year or a digit into a fabricated
+    // cleanup time; the one producer here is `toISOString()`, so nothing legitimate is lost.
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(trimmed)) return null;
+    const at = new Date(trimmed);
+    return Number.isFinite(at.getTime()) ? at.toISOString() : null;
+  }
+  return null;
 }
 
 /** Open the row for one execution. Upsert: a repeated call cannot duplicate it. */
@@ -304,7 +326,10 @@ function toRecord(row: BackupRunRow, now: number): BackupRunRecord {
     outcome = 'INTERRUPTED';
   }
   const rawAlert = row.alert && typeof row.alert === 'object' ? row.alert : {};
-  const alertKind = rawAlert.kind === 'FAILED' || rawAlert.kind === 'INTERRUPTED' ? rawAlert.kind : null;
+  const alertKind =
+    rawAlert.kind === 'FAILED' || rawAlert.kind === 'INTERRUPTED' || rawAlert.kind === 'CADENCE'
+      ? rawAlert.kind
+      : null;
   return {
     runId: String(row.runId ?? ''),
     trigger: (row.trigger as BackupRunTrigger) ?? 'UNKNOWN',

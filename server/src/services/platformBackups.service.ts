@@ -249,7 +249,7 @@ async function readTaskState(): Promise<TaskState> {
     error: null,
   };
   if (process.platform !== 'win32') {
-    return { ...empty, error: 'The backup scheduler is a Windows Scheduled Task; this host is not Windows.' };
+    return { ...empty, error: 'Backups are scheduled by the GitHub Actions workflow backup-daily.yml; this host cannot read a local task.' };
   }
   let name: string;
   try {
@@ -712,11 +712,8 @@ export async function getBackupReport(): Promise<BackupReport> {
     // readTaskState() already reported the invalid name; the report still loads.
   }
 
-  const observed = observedCadence(durableRuns, new Date(), 7);
-  if (workflow.expectedPerDay !== null) {
-    observed.belowExpectation = (observed.perDay ?? 0) < workflow.expectedPerDay;
-    observed.detail += ` The cron asks for ${workflow.expectedPerDay}/day.`;
-  }
+  // The expectation travels in, so the verdict and the sentence that explains it are produced once.
+  const observed = observedCadence(durableRuns, new Date(), 7, workflow.expectedPerDay);
 
   // THE SAME VERDICT THE UPTIME MONITOR POLLS, so the page and the alarm cannot disagree.
   let health: BackupReport['health'];
@@ -865,7 +862,7 @@ export async function updateSchedule(input: ScheduleUpdate, actorEmail: string):
 export async function startBackupRun(): Promise<{ started: boolean; alreadyRunning: boolean }> {
   if (process.platform !== 'win32') {
     throw new PlatformBackupError(
-      'The backup scheduler is a Windows Scheduled Task; this host cannot run it.',
+      'Backups are scheduled by the GitHub Actions workflow backup-daily.yml; start one with a workflow dispatch.',
       'PLATFORM_BACKUP_HOST_UNSUPPORTED',
       501,
     );

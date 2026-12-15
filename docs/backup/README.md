@@ -12,8 +12,10 @@ page to open next.
 
 ## The five-minute version
 
-1. **A GitHub Actions job** runs every six hours (**00:05, 06:05, 12:05, 18:05 UTC**
-   — four times a day) on GitHub's own
+1. **A GitHub Actions job** asks to run every hour and actually takes a backup about every
+   five to six hours — **four a day** — because `--skip-if-recent=5` skips a tick when the
+   newest archive is younger than five hours. The cron is `5 * * * *` since 2026-12-14:
+   a sparse `5 */6 * * *` delivered only 1.4/day, and a dropped tick cost six hours. On GitHub's own
    Linux runner. It does **not** need your laptop to be on.
 2. It reads the production database **read-only** with the project's own Node.js
    exporter. It does **not** use `mongodump`; it writes one gzipped
@@ -74,7 +76,7 @@ Legend:
 | Windows local archive (restore-drill source) | **Disabled 2026-11-30** — the task is kept but not running; last run 2026-11-30 14:17, result 0 | `scripts/run-db-backup.ps1`, `scripts/register-db-backup-scheduler.ps1` |
 | Encrypted archive verify | **Operational** | `backup-db-encrypted.mjs --verify` |
 | Restore to test/dev | **Operational** | `server/scripts/restore-db.mjs` |
-| Full restore drill to a scratch database | **Operational**; a 47,158-document drill is recorded in `docs/DEVELOPMENT_LOG.md` (2026-11-28) | `server/scripts/drill-restore.mjs` |
+| Full restore drill to a scratch database | **Operational**; a 47,230-document drill is recorded in the console (2026-12-07) and a 47,158-document drill in `docs/DEVELOPMENT_LOG.md` (2026-11-28) | `npm run backup:drill` (`server/scripts/restore-drill.mjs`) |
 | Restore **from the R2 copy** | **Implemented, not verified** | `--cloud=r2:...` path exists; no recorded R2-source restore |
 | Restore of production | **Not implemented** | `restore:db` refuses production by design |
 | Atlas automatic snapshots / PITR | **Not available on the current M0 tier** | Atlas plan limitation |

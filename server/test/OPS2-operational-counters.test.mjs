@@ -112,6 +112,29 @@ unitSuite('OPS-2 — counter rules and their own controls', () => {
     assert.deepEqual(serverErrorsByStatus(), { 503: 1, 500: 1 });
   });
 
+  it('treats the backup freshness 503 as a monitoring state, not a server error', () => {
+    resetOperationalCounters();
+
+    // /api/health/backup answers 503 while the scheduled cadence is short. That is the
+    // backup alarm reporting itself, exactly like the integrity endpoint's 503 — and the
+    // uptime monitor polls it every five minutes, so counting it made the process error
+    // counter climb all day while the durable 5xx store stayed empty.
+    recordResponse(503, '/api/health/backup');
+    const monitoring = operationalCounters();
+    assert.equal(monitoring.responses, 1);
+    assert.equal(monitoring.byStatusClass['5xx'], 1, 'the census stays literal');
+    assert.equal(monitoring.serverErrors, 0, 'but it is not the API failing');
+    assert.equal(monitoring.lastServerErrorAt, null);
+
+    // A real 500 on the backup route is a genuine failure and must count.
+    recordResponse(500, '/api/health/backup');
+    assert.equal(operationalCounters().serverErrors, 1);
+
+    // And a 503 elsewhere still counts.
+    recordResponse(503, '/api/backup-alerts');
+    assert.equal(operationalCounters().serverErrors, 2);
+  });
+
   it('hands out a copy — a caller cannot mutate the process to make itself look healthy', () => {
     resetOperationalCounters();
     recordResponse(500);

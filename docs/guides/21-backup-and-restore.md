@@ -15,7 +15,7 @@ The dated record of the work is in [`SECURITY_CHANGE_2026-11-27.md`](../SECURITY
 | --- | --- |
 | Backup program | **Implemented and working** — `server/scripts/backup-db.mjs` plus the encrypting wrapper `backup-db-encrypted.mjs` |
 | Encryption | **Working** — GPG, one key pair, archive encrypted to the public key |
-| Automatic schedule (cloud) | **Running, and needs no laptop** — GitHub Actions `backup-daily.yml`, four times a day since 2026-11-30 (`5 */6 * * *`: 00:05, 06:05, 12:05, 18:05 UTC), driven by its own schedule. Only the daily cadence has run history (a scheduled run succeeded on 2026-11-28 at 10:49Z); the six-hourly one has not executed yet |
+| Automatic schedule (cloud) | **Running, and needs no laptop** — GitHub Actions `backup-daily.yml`, four times a day since 2026-11-30; hourly tick with a five-hour skip since 2026-12-14 (`5 * * * *`: 00:05, 06:05, 12:05, 18:05 UTC), driven by its own schedule. Only the daily cadence has run history (a scheduled run succeeded on 2026-11-28 at 10:49Z); the six-hourly one has not executed yet |
 | Automatic schedule (laptop) | **Disabled 2026-11-30** — Windows task `InventoryAI Daily Encrypted Database Backup` is registered but not running (§9). It wrote a local archive only and never copied to OneDrive |
 | Off-machine copy | **Automatic, cloud-only** — the GitHub job uploads to Cloudflare R2 and re-checks the SHA-256 there. The laptop makes no off-machine copy |
 | Offsite destination (GitHub job) | **Cloudflare R2 — live and proven** (§9). It is the only destination; Google Drive was retired 2026-11-30 |
@@ -24,7 +24,8 @@ The dated record of the work is in [`SECURITY_CHANGE_2026-11-27.md`](../SECURITY
 | Restore of a disposable database | **Working and drilled** — verified on 2026-11-23 with a 16-document synthetic database |
 
 **The one sentence to remember:** an archive is only a backup once it is off this laptop and something
-has restored it — the GitHub job provides the off-laptop copy four times a day, and the weekly drill provides
+has restored it — the GitHub job provides the off-laptop copy four times a day (an hourly tick that
+skips when an archive younger than five hours exists), and the weekly drill provides
 the proof that it still restores.
 
 ---
@@ -612,7 +613,7 @@ keeps its claim, its sent time and the last delivery error.
 
 The Windows task above only runs while this account is signed in. The **offsite** schedule is the
 copy that does not depend on this machine: `.github/workflows/backup-daily.yml` runs the same
-`server/scripts/backup-daily.mjs` four times a day on GitHub's own runners and uploads the encrypted archive to
+`server/scripts/backup-daily.mjs` about every six hours on GitHub's own runners and uploads the encrypted archive to
 Cloudflare R2, the only offsite destination since 2026-11-30.
 
 | What | How |
@@ -632,6 +633,24 @@ Cloudflare R2, the only offsite destination since 2026-11-30.
 > `rclone listremotes` answered only `gdrive:` and `gdrive2:` — or the Cloudflare dashboard.
 > The old `gdrive2:InventoryAI-Backups` folder still holds every archive written before 2026-11-30
 > and remains readable for those; nothing new is written to it.
+
+#### What Backups & Restore shows
+
+Every figure on that page is read, not typed in. The cards come from the record the runner writes,
+and the workflow panel comes from GitHub itself.
+
+| Card or panel | What it reads |
+| --- | --- |
+| Schedule (GitHub) and Next scheduled (UTC) | the cron in `.github/workflows/backup-daily.yml`, and the next minute it fires. This is the **intent**: GitHub delivers late or skips a delivery, so read it next to **Delivered (7d)** |
+| Delivered (7d) | the `SCHEDULED` rows in `backup_runs` for the last seven days, as a rate per day, beside the four a day the cron asks for |
+| Destination, Freshness, Alerts | the recorded R2 remote, the same verdict `/api/health/backup` answers, and whether the last alert was delivered |
+| Key expiry | the public key's own expiration date, read through a throwaway GnuPG home — never key material |
+| Restore drill | the newest `drill-report.json` in `docs/evidence`, with its archive, counts and duration |
+| GitHub Actions workflow | the public run list of this workflow: queued or running, the last conclusion, and a link to each run. `NOT VERIFIED` means GitHub could not be read (the public allowance is 60 reads an hour), and says nothing about the archives |
+| Archives, Retention cleanup, Cleanup history | what the runner listed and deleted in R2, never a made-up inventory. A host that cannot see the object store says so instead of showing zero |
+
+Automatic refresh pauses while the tab is in the background and refreshes once when you return, so
+an open console does not keep reading the API.
 
 #### R2 is the only destination since 2026-11-30
 
