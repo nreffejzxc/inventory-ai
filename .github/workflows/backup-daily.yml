@@ -10,13 +10,23 @@ name: backup-daily
 # required. The Worker design existed only to trigger this workflow; removing it
 # removes a credential and a deployment with it.
 #
-# WHY EVERY SIX HOURS. The owner changed the cadence on 2026-11-30: four recovery
-# points a day instead of one. Two things had to change with it, and neither is the
-# cron line itself. `--skip-if-today` would have made three of the four runs a
-# no-op ("today already exists"), so the guard is now `--skip-if-recent=5`: skip only
-# when every destination holds an archive younger than five hours. Retention is a
-# 7-day age ceiling, not a count: `--max-age-days=7` keeps every archive younger
-# than seven days — four a day — and deletes only what is past it.
+# WHY AN HOURLY TICK, AND FOUR DELIVERIES A DAY. The owner's cadence is four recovery
+# points a day (every six hours), set on 2026-11-30 and re-confirmed on 2026-12-14.
+# A single `5 */6 * * *` line did NOT deliver it: measured 2026-12-05..12-14, GitHub
+# ran 14 scheduled deliveries in ten days (1.4/day) and gaps of 10+ hours, because a
+# sparse cron is a best-effort request and a skipped tick is lost for six hours.
+#
+# SO THE CRON IS THE TICK, NOT THE DELIVERY. The job now asks to run every hour and
+# `--skip-if-recent=5` decides: a tick that finds an archive younger than five hours
+# does nothing, a tick that finds an older one takes a backup. The result is a
+# delivery every five to six hours — four a day — and a late or dropped tick is
+# recovered by the next hour instead of costing six. The floor stays four; the
+# console reads the cron and this skip window together, so it reports what the pair
+# actually promises (4/day), not 24 ticks/day.
+#
+# RETENTION IS A 7-DAY AGE CEILING, not a count: `--max-age-days=7` keeps every
+# archive younger than seven days and deletes only what is past it, in Cloudflare R2,
+# with each object's outcome recorded per run.
 #
 # WHAT MAKES A RUN COUNT. Not this job succeeding. `backup:daily --cloud` writes
 # `offsite: 'verified'` only after the archive has been re-downloaded from
@@ -44,11 +54,11 @@ name: backup-daily
 
 on:
   schedule:
-    # Every six hours at :05 UTC (00:05, 06:05, 12:05, 18:05). The offset minute
-    # avoids the top-of-hour scheduler congestion GitHub documents; the measured
-    # 9.5–12 h lateness applies to all four deliveries and the 5-hour skip window
-    # still expires between them.
-    - cron: '5 */6 * * *'
+    # Every hour at :05 UTC. The tick only exists to ask; the 5-hour skip window in
+    # the run step turns it into a delivery about every six hours. The offset minute
+    # avoids the top-of-hour scheduler congestion GitHub documents, and a tick that
+    # arrives late no longer moves the next delivery by six hours.
+    - cron: '5 * * * *'
   workflow_dispatch:
     inputs:
       # The schedule keeps its interval guard: a second delivery inside the same five

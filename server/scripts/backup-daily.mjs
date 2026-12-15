@@ -41,7 +41,7 @@ import { RETENTION_MAX_AGE_DAYS } from './backup/retentionPolicy.mjs';
 // `cloudSync.mjs` is imported below the local helpers on purpose: the local path
 // is still the one that runs on the owner's laptop, and the cloud path is only
 // reached when a remote is configured.
-import { notifyInterruptedRuns, notifyRunFailure } from './backup/alerts.mjs';
+import { notifyInterruptedRuns, notifyRunFailure, notifySuccessfulRun } from './backup/alerts.mjs';
 import { describeHeartbeat, sendHeartbeat } from './backup/heartbeat.mjs';
 import { deriveTrigger, readProvenance } from './backup/provenance.mjs';
 import {
@@ -525,6 +525,11 @@ async function main() {
   if (recorded) {
     const beat = await sendHeartbeat({ url: process.env.BACKUP_HEARTBEAT_URL, outcome: 'success' });
     console.log(`[${COMMAND}] heartbeat: ${describeHeartbeat(beat, 'success')}`);
+    // A CADENCE SHORTFALL OR AN UNVERIFIED OFFSITE ARCHIVE NEVER REACHES THE
+    // FAILURE PATH. Every run can succeed while either condition holds, so the
+    // service is asked here, after the result is durable, and stays silent only
+    // when both the cadence and the offsite archive are healthy.
+    await notifySuccessfulRun(runId);
   } else {
     console.log(`[${COMMAND}] heartbeat: skipped — the run record was not written`);
   }
