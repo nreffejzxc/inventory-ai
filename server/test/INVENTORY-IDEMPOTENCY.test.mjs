@@ -166,7 +166,7 @@ dbSuite('Inventory idempotency — one operation, one movement', dbOk, () => {
     if (dbOk && business?.businessId) {
       await mongoose.connection.db
         .collection('idempotency_records')
-        .deleteMany({ businessId: new ObjectId(business.businessId) });
+        .deleteMany({ businessId: new mongoose.Types.ObjectId(business.businessId) });
     }
     await tracker.cleanup();
     if (server) await new Promise((resolve) => server.close(resolve));
