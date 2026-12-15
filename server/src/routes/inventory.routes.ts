@@ -13,8 +13,6 @@ const router = Router();
 // the handlers so a flood cannot reach token verification and the scoped queries.
 router.use(createTenantRequestLimiter());
 
-/** One limiter per tenant router; each factory call owns its own store. */
-const tenantLimiter = createTenantRequestLimiter();
 
 // Static sub-routes must be registered before the parameterized GET /:id.
 // Reads: INVENTORY_VIEW / INVENTORY_HISTORY_VIEW.
@@ -24,9 +22,9 @@ router.get('/', requireAuth, requirePermission(PERMISSIONS.INVENTORY_VIEW), inve
 // A retried delivery — a timed-out request the member was told had failed, or a
 // double tap — replays the first answer instead of applying the movement twice.
 // Without the header nothing changes, so an older build keeps working.
-router.post('/stock-in', requireAuth, tenantLimiter, requirePermission(PERMISSIONS.INVENTORY_STOCK_IN), idempotent(), inventoryController.stockIn);
-router.post('/stock-out', requireAuth, tenantLimiter, requirePermission(PERMISSIONS.INVENTORY_STOCK_OUT), idempotent(), inventoryController.stockOut);
-router.post('/adjust', requireAuth, tenantLimiter, requirePermission(PERMISSIONS.INVENTORY_MANAGE), idempotent(), inventoryController.adjust);
+router.post('/stock-in', requireAuth, requirePermission(PERMISSIONS.INVENTORY_STOCK_IN), idempotent(), inventoryController.stockIn);
+router.post('/stock-out', requireAuth, requirePermission(PERMISSIONS.INVENTORY_STOCK_OUT), idempotent(), inventoryController.stockOut);
+router.post('/adjust', requireAuth, requirePermission(PERMISSIONS.INVENTORY_MANAGE), idempotent(), inventoryController.adjust);
 // A keyed write can outlive the client that sent it. This lookup answers whether
 // the caller's own business still holds a receipt or transport claim for a key;
 // it returns state and a support reference, never the key or an answer body.
@@ -34,7 +32,7 @@ router.post('/operations/status', requireAuth, inventoryController.operationStat
 // Transfers reuse the inventory.manage gate (Phase 19): a transfer moves stock
 // between locations, so it needs the same managerial authority as an adjustment.
 // Deliberately NO new permission — the RBAC matrix is unchanged.
-router.post('/transfer', requireAuth, tenantLimiter, requirePermission(PERMISSIONS.INVENTORY_MANAGE), idempotent(), inventoryController.transfer);
+router.post('/transfer', requireAuth, requirePermission(PERMISSIONS.INVENTORY_MANAGE), idempotent(), inventoryController.transfer);
 router.get('/history', requireAuth, requirePermission(PERMISSIONS.INVENTORY_HISTORY_VIEW), transactionsController.list);
 router.get('/:id', requireAuth, requirePermission(PERMISSIONS.INVENTORY_VIEW), inventoryController.get);
 

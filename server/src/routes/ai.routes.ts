@@ -13,11 +13,9 @@ const router = Router();
 // the handlers so a flood cannot reach token verification and the scoped queries.
 router.use(createTenantRequestLimiter());
 
-/** One limiter per tenant router; each factory call owns its own store. */
-const tenantLimiter = createTenantRequestLimiter();
 
 // Chat is the only cost-bearing route, so it is rate-limited per user.
-router.post('/chat', requireAuth, tenantLimiter, requirePermission(PERMISSIONS.AI_USE), aiRateLimiter, aiSingleFlight, aiController.sendMessage);
+router.post('/chat', requireAuth, requirePermission(PERMISSIONS.AI_USE), aiRateLimiter, aiSingleFlight, aiController.sendMessage);
 
 // AI-102 — aggregate turn metrics. Internal operational data, so it binds the
 // ai.metrics.view capability, held only by OWNER and ADMIN; the controller scopes every
@@ -40,7 +38,7 @@ router.patch('/feedback/:id', requireAuth, requirePermission(PERMISSIONS.AI_METR
 
 // Conversation/message retrieval.
 router.get('/conversations', requireAuth, requirePermission(PERMISSIONS.AI_USE), aiController.listConversations);
-router.post('/conversations', requireAuth, tenantLimiter, requirePermission(PERMISSIONS.AI_USE), aiController.createConversation);
+router.post('/conversations', requireAuth, requirePermission(PERMISSIONS.AI_USE), aiController.createConversation);
 router.get('/conversations/:id/messages', requireAuth, requirePermission(PERMISSIONS.AI_USE), aiController.listMessages);
 
 export default router;
