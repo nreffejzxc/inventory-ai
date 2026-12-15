@@ -156,8 +156,17 @@ dbSuite('Inventory idempotency — one operation, one movement', dbOk, () => {
   });
 
   after(async () => {
-    if (dbOk) {
-      await mongoose.connection.db.collection('idempotency_records').deleteMany({});
+    // SCOPED ON PURPOSE. This used to be `deleteMany({})`, which deleted every
+    // tenant's claims in the shared test database. The runner runs several DB suites
+    // at once, so a wipe here could land between another suite's `IdempotencyRecord
+    // .create` and its request — and FW-01's 90-second-old claim test then answered
+    // 201 instead of 409, because the middleware found no claim to protect. Scoping
+    // the delete to this suite's own tenant removes that interference; the tenant is
+    // removed entirely by `tracker.cleanup()` regardless.
+    if (dbOk && business?.businessId) {
+      await mongoose.connection.db
+        .collection('idempotency_records')
+        .deleteMany({ businessId: new ObjectId(business.businessId) });
     }
     await tracker.cleanup();
     if (server) await new Promise((resolve) => server.close(resolve));
