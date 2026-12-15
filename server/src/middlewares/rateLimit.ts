@@ -474,6 +474,42 @@ export function createPlatformConsoleLimiter(overrides: { windowMs?: number; lim
  * (one per failed run, a few during a repair) and far below anything that could hurt. The
  * key check stays the authorization; this only bounds the noise.
  */
+/**
+ * The per-account bound for the authenticated tenant routes.
+ *
+ * WHY THIS EXISTS. Every route below `requireAuth` spends a JWT verification, a user
+ * load, a session check and at least one scoped query before it answers, and a single
+ * authenticated client could demand that work without limit. The auth routes were
+ * bounded in AUTH-07; the tenant routes (inventory writes, catalogue writes, supplier
+ * and location writes, the assistant's conversation and feedback writes) were not.
+ *
+ * WHY IT IS KEYED ON THE ACCOUNT. `req.user.id` is set by `requireAuth` from the
+ * verified token and the MongoDB user — never from anything the caller supplies — so
+ * one member cannot exhaust another member's budget, and rotating an IP changes
+ * nothing. The limiter is therefore mounted AFTER `requireAuth`, unlike the auth
+ * request limiter which must run before it.
+ *
+ * WHY 240 A MINUTE. The busiest legitimate screen sends a handful of requests; a
+ * member tapping through the catalogue in a cold spot might burst a dozen. 240/min
+ * (four a second sustained) is far above that and still stops a flood. The AI
+ * assistant has its own per-turn quota above this, so the limiter is a floor against
+ * abuse rather than the assistant's spending control.
+ */
+export function createTenantRequestLimiter(overrides: { windowMs?: number; limit?: number } = {}) {
+  return rateLimit({
+    windowMs: overrides.windowMs ?? 60_000,
+    limit: overrides.limit ?? 240,
+    keyGenerator(request) {
+      const userId = (request as Request & { user?: { id?: string } }).user?.id;
+      return userId ? `tenant:${userId}` : ipKeyGenerator(clientIp(request));
+    },
+    ...limitResponse(
+      'TENANT_RATE_LIMITED',
+      'Too many requests. Please wait a moment and try again.'
+    ),
+  });
+}
+
 export function createBackupAlertLimiter(overrides: { windowMs?: number; limit?: number } = {}) {
   return rateLimit({
     windowMs: overrides.windowMs ?? 60_000,
