@@ -227,6 +227,7 @@
         <section id="view-overview">
           <div id="overview-service" class="service-strip"></div>
           <div id="overview-cards" class="metric-grid"></div>
+          <div id="overview-backup" class="service-strip"></div>
           <div class="panel-grid">
             <section class="panel">
               <div class="panel-head"><h2>AI turns</h2><span class="muted small">Per day, UTC</span></div>
@@ -246,6 +247,7 @@
         <section id="view-live" hidden>
           <div id="live-service" class="service-strip"></div>
           <div id="live-cards" class="metric-grid"></div>
+          <div id="live-backup" class="service-strip"></div>
           <div class="panel-grid">
             <section class="panel">
               <div class="panel-head"><h2>Readiness checks</h2><span class="muted small">Observed from this process</span></div>
@@ -507,7 +509,7 @@
             <div class="panel-head"><h2>Backup host</h2><span class="muted small">The machine that runs this API</span></div>
             <div id="backup-host" class="note-list"></div>
           </section>
-          <section class="panel">
+          <section class="panel" id="backup-schedule-panel">
             <div class="panel-head"><h2>Schedule</h2><span class="muted small">Windows Task Scheduler</span></div>
             <form id="backup-schedule-form" novalidate>
               <div class="form-row">

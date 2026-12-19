@@ -141,7 +141,7 @@ export function backupAlertMessage(
   }
   lines.push(
     '',
-    'The run history is the durable record: open the Backups & Restore console and look up this run id.',
+    'The run history is the durable record: open the Backups & Restore console and look up this run id in Recent runs (run id, source, alert state).',
     'This alert contains no passphrase and no key material; the archive is encrypted and the private key is offline.',
   );
   const subject =
