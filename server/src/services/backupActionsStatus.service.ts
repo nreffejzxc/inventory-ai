@@ -51,6 +51,12 @@ export type BackupActionsStatus = {
   runs: BackupActionsRun[];
   reason: string | null;
   note: string;
+  /**
+   * When the last SUCCESSFUL read of the workflow run list happened (the newest answer that
+   * actually carried data). Null until the first successful read in this process; it stays set
+   * while a later read is refused, so an operator can tell "cached" from "never read".
+   */
+  lastSuccessAt: string | null;
 };
 
 /** The repository whose workflow produces the archives. Public, so the read needs no token. */
@@ -59,16 +65,27 @@ export const BACKUP_REPOSITORY = 'nreffejzxc/inventory-ai';
 export const BACKUP_WORKFLOW_FILE = 'backup-daily.yml';
 /** One cache window, shared by every console reader, well inside GitHub's hourly allowance. */
 export const DEFAULT_CACHE_MS = 60_000;
+/**
+ * A REFUSED READ IS CACHED LONGER. 403/429 means GitHub's unauthenticated hourly allowance
+ * (60 requests/hour per source address, shared by Render's egress) is spent: retrying 60 s
+ * later only spends another request against a quota that has not reset. The refusal is kept
+ * for ten minutes so the panel stops hammering the API; a 404 or another status is not a
+ * quota and keeps the normal window.
+ */
+export const DEFAULT_REFUSAL_CACHE_MS = 10 * 60_000;
 /** How long to wait for GitHub before reporting it as unreachable. */
 export const DEFAULT_TIMEOUT_MS = 8_000;
 
-type CacheEntry = { at: number; value: BackupActionsStatus };
+type CacheEntry = { at: number; value: BackupActionsStatus; ttlMs: number };
 
 let cache: CacheEntry | null = null;
+/** The newest successful read in this process; survives a later refusal so the panel can say when. */
+let lastSuccessAt: number | null = null;
 
 /** Drop the cache. Only the tests need this; a console read never calls it. */
 export function resetBackupActionsCache(): void {
   cache = null;
+  lastSuccessAt = null;
 }
 
 /** The fields of one run row that the console shows. A missing field stays null, never a guess. */
@@ -110,6 +127,7 @@ function unavailable(repository: string, workflow: string, now: Date, reason: st
     note:
       'The live workflow run list could not be read, so this panel reports NOT VERIFIED. ' +
       'The record-based figures around it are unaffected.',
+    lastSuccessAt: lastSuccessAt === null ? null : new Date(lastSuccessAt).toISOString(),
   };
 }
 
@@ -127,17 +145,25 @@ export async function readBackupActionsStatus(
     repository?: string;
     workflow?: string;
     timeoutMs?: number;
+    refusalCacheMs?: number;
   } = {},
 ): Promise<BackupActionsStatus> {
   const now = options.now ?? new Date();
   const repository = options.repository ?? BACKUP_REPOSITORY;
   const workflow = options.workflow ?? BACKUP_WORKFLOW_FILE;
   const cacheMs = options.cacheMs ?? DEFAULT_CACHE_MS;
+  const refusalCacheMs = options.refusalCacheMs ?? (cacheMs > 0 ? DEFAULT_REFUSAL_CACHE_MS : 0);
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
-  if (cache && cacheMs > 0 && now.getTime() - cache.at < cacheMs) {
-    return { ...cache.value, cached: true };
+  if (cache && cacheMs > 0 && now.getTime() - cache.at < cache.ttlMs) {
+    // A cached value keeps the successful-read time it was produced with; a cached refusal
+    // carries the newest successful read from when it was refused.
+    return {
+      ...cache.value,
+      cached: true,
+      lastSuccessAt: lastSuccessAt === null ? cache.value.lastSuccessAt : new Date(lastSuccessAt).toISOString(),
+    };
   }
 
   const url =
@@ -164,14 +190,16 @@ export async function readBackupActionsStatus(
             ? `GitHub has no workflow "${workflow}" in ${repository} (404).`
             : `GitHub answered ${status}.`;
       const value = unavailable(repository, workflow, now, reason);
-      if (cacheMs > 0) cache = { at: now.getTime(), value };
+      // A quota refusal is cached for the longer refusal window; other failures keep the
+      // normal window.
+      if (cacheMs > 0) cache = { at: now.getTime(), value, ttlMs: status === 403 || status === 429 ? refusalCacheMs : cacheMs };
       return value;
     }
     body = await response.json();
   } catch (error) {
     const message = (error as Error)?.name === 'TimeoutError' ? 'GitHub did not answer in time.' : 'GitHub could not be reached.';
     const value = unavailable(repository, workflow, now, message);
-    if (cacheMs > 0) cache = { at: now.getTime(), value };
+    if (cacheMs > 0) cache = { at: now.getTime(), value, ttlMs: cacheMs };
     return value;
   }
 
@@ -180,7 +208,7 @@ export async function readBackupActionsStatus(
     : null;
   if (!rows) {
     const value = unavailable(repository, workflow, now, 'GitHub returned an unexpected body.');
-    if (cacheMs > 0) cache = { at: now.getTime(), value };
+    if (cacheMs > 0) cache = { at: now.getTime(), value, ttlMs: cacheMs };
     return value;
   }
 
@@ -209,8 +237,11 @@ export async function readBackupActionsStatus(
       now.toISOString() +
       '. A green run means the job exited 0 — it does not replace the freshness verdict above, ' +
       'which reads the record the runner wrote after its R2 read-back matched.',
+    lastSuccessAt: now.toISOString(),
   };
-  if (cacheMs > 0) cache = { at: now.getTime(), value };
+  // A successful read always replaces the cache, even when a refusal was cached before it.
+  lastSuccessAt = now.getTime();
+  if (cacheMs > 0) cache = { at: now.getTime(), value, ttlMs: cacheMs };
   return value;
 }
 
