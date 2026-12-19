@@ -8,6 +8,7 @@ import { parseOperationsDays } from '../services/operations.service.ts';
 import { getPlatformOperationsSummary } from '../services/platformOperations.service.ts';
 import { getPlatformMonitoringExtras } from '../services/platformMonitoring.service.ts';
 import { getPlatformInfrastructure } from '../services/platformInfrastructure.service.ts';
+import { readBackupFreshness } from '../services/backupFreshness.service.ts';
 import { throwValidation } from '../utils/errors.ts';
 import { recordPlatformAudit } from '../services/platformAudit.service.ts';
 import { PLATFORM_AUDIT_ACTIONS, PLATFORM_AUDIT_OUTCOMES } from '../constants/platformAudit.ts';
@@ -25,15 +26,64 @@ import type { PlatformRequest } from '../middlewares/platformAuthenticate.ts';
  * repeated so the console can show which build and database produced the report.
  * The response is no-store because it describes internal reliability and usage.
  */
+
+/**
+ * A COMPACT BACKUP SUMMARY FOR THE LANDING VIEWS. It reads only `readBackupFreshness()` — the
+ * 20 newest `backup_runs` rows the health endpoint already reads — never `getBackupReport()`,
+ * which reads the local filesystem and runs a GnuPG subprocess for the key expiry and must not
+ * run on every status poll. Fail-closed: an unreadable history is reported as unavailable.
+ */
+async function readBackupSummary(): Promise<
+  | {
+      available: true;
+      state: string;
+      fresh: boolean;
+      ageHours: number | null;
+      maxAgeHours: number;
+      missedScheduledRuns: boolean;
+      automatedRunsLast24h: number;
+      dispatchedRunsLast24h: number;
+      scheduledRunsLast24h: number;
+      required: number;
+      scheduledAttested: boolean;
+      dispatchedAttested: boolean;
+      dispatchedRunId: string | null;
+    }
+  | { available: false; reason: string }
+> {
+  try {
+    const view = await readBackupFreshness();
+    return {
+      available: true,
+      state: view.state,
+      fresh: view.fresh,
+      ageHours: view.ageHours,
+      maxAgeHours: view.maxAgeHours,
+      missedScheduledRuns: view.missedScheduledRuns,
+      automatedRunsLast24h: view.automatedRunsLast24h,
+      dispatchedRunsLast24h: view.dispatchedRunsLast24h,
+      scheduledRunsLast24h: view.scheduledRunsLast24h,
+      required: view.scheduledRunsRequired24h,
+      scheduledAttested: view.scheduledAttested,
+      dispatchedAttested: view.dispatchedAttested,
+      dispatchedRunId: view.dispatchedRunId,
+    };
+  } catch {
+    return { available: false, reason: 'The backup freshness check could not run.' };
+  }
+}
+
 const platformOperationsController = {
   /** Health-only read for READ_ONLY auditors; contains no cross-tenant metrics. */
   async status(_req: PlatformRequest, res: Response) {
     const build = buildInfo();
     const counters = operationalCounters();
     const infrastructure = await getPlatformInfrastructure();
+    const backup = await readBackupSummary();
     res.setHeader('Cache-Control', 'no-store');
     return res.json({
       metricsAvailable: false,
+      backup,
       service: {
         status: 'ok',
         database: getDatabaseState(),
@@ -90,6 +140,7 @@ const platformOperationsController = {
       inventory: extras.inventory,
       security: extras.security,
       infrastructure,
+      backup: await readBackupSummary(),
       service: {
         status: 'ok',
         database: getDatabaseState(),

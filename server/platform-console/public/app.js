@@ -94,7 +94,7 @@
   function formatClock(value) {
     var date = new Date(value);
     if (!Number.isFinite(date.getTime())) return '—';
-    return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short' });
   }
 
   function storedAutoRefreshMs() {
@@ -152,12 +152,17 @@
     return '$' + Number(value).toFixed(2);
   }
 
+  /**
+   * Local time with the browser's zone abbreviation spelled out. A card or table that shows
+   * "09:57" with no zone cannot be correlated with GitHub (UTC) or the health endpoint, so the
+   * zone travels with the value. Times meant to be read in UTC use formatUtcTime/formatUtcDateTime.
+   */
   function formatTime(value) {
     if (!value) return '—';
     var date = new Date(value);
     if (!Number.isFinite(date.getTime())) return '—';
     return date.toLocaleString(undefined, {
-      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
+      month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short'
     });
   }
 
@@ -167,7 +172,7 @@
     var date = new Date(value);
     if (!Number.isFinite(date.getTime())) return '—';
     return date.toLocaleString(undefined, {
-      year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
+      year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short'
     });
   }
 
@@ -178,6 +183,55 @@
     if (!Number.isFinite(date.getTime())) return '—';
     var pad = function (part) { return part < 10 ? '0' + part : String(part); };
     return pad(date.getUTCHours()) + ':' + pad(date.getUTCMinutes()) + ' UTC';
+  }
+
+  /** A UTC date and time, explicitly labelled UTC — for fields the API documents as UTC. */
+  function formatUtcDateTime(value) {
+    if (!value) return '—';
+    var date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return '—';
+    var pad = function (part) { return part < 10 ? '0' + part : String(part); };
+    var months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return months[date.getUTCMonth()] + ' ' + date.getUTCDate() + ', ' + date.getUTCFullYear() + ', ' +
+      pad(date.getUTCHours()) + ':' + pad(date.getUTCMinutes()) + ' UTC';
+  }
+
+  /** A durable run's origin, from the minimal provenance the report carries. */
+  function provenanceSource(provenance) {
+    if (!provenance) return '—';
+    var event = provenance.event || '';
+    if (event === 'schedule') return 'GitHub schedule';
+    if (event === 'workflow_dispatch') {
+      return provenance.dispatchSource === 'cloudflare-worker' ? 'Worker dispatch' : 'Manual dispatch';
+    }
+    return event || '—';
+  }
+
+  /** A durable run's alert outcome, from the alert the run record keeps. */
+  function alertState(alert) {
+    if (!alert || !alert.kind) return '—';
+    if (alert.sentAt) return alert.kind + ' sent ' + formatTime(alert.sentAt);
+    if (alert.error) return alert.kind + ' NOT delivered: ' + alert.error;
+    return alert.kind + ' pending';
+  }
+
+  /** VERIFIED only when the API attested the newest claim; UNATTESTED otherwise. */
+  function attestationLabel(attested, runId) {
+    if (attested === true) return 'VERIFIED';
+    return runId ? 'UNATTESTED' : 'NO CLAIM';
+  }
+
+  function attestationTone(attested, runId) {
+    if (attested === true) return 'good';
+    return runId ? 'bad' : '';
+  }
+
+  function attestationDetail(attested, reason, at, runId) {
+    if (attested === true) {
+      return 'Run ' + (runId || '—') + (at ? ' · finished ' + formatTime(at) : '');
+    }
+    if (!runId) return reason || 'No run has made this claim yet.';
+    return (reason || 'the claim could not be attested') + (at ? ' · run ' + runId + ' · finished ' + formatTime(at) : ' · run ' + runId);
   }
 
   function hasCapability(capability) {
@@ -559,6 +613,45 @@
     return node;
   }
 
+  /**
+   * A compact backup strip for the landing views, from the small `backup` summary the
+   * status/operations response carries (readBackupFreshness only — no GPG, no filesystem).
+   */
+  function renderBackupStrip(host, backup) {
+    if (!host) return;
+    clear(host);
+    var parts;
+    if (!backup || backup.available === false) {
+      parts = [
+        ['Backups', 'unavailable', true],
+        ['Detail', (backup && backup.reason) || 'No backup summary returned', false]
+      ];
+    } else {
+      var freshTone = backup.fresh ? '' : true;
+      var missed = backup.missedScheduledRuns === true;
+      var attestation = backup.dispatchedAttested ? 'Worker dispatch verified' : (backup.dispatchedRunId ? 'Worker dispatch UNATTESTED' : 'no dispatched claim yet');
+      parts = [
+        ['Backups', String(backup.state || 'unknown').toLowerCase(), freshTone],
+        ['Age', backup.ageHours != null ? backup.ageHours + ' h / ' + backup.maxAgeHours + ' h' : '—', false],
+        ['Automated runs (24 h)', formatNumber(backup.automatedRunsLast24h) + ' / ' + formatNumber(backup.required) + (missed ? ' — missed-run alert' : ''), missed],
+        ['Trigger split', formatNumber(backup.scheduledRunsLast24h) + ' scheduled · ' + formatNumber(backup.dispatchedRunsLast24h) + ' Worker-dispatched', false],
+        ['Scheduled attestation', backup.scheduledAttested ? 'verified' : 'unattested', backup.scheduledAttested ? false : true],
+        ['Worker attestation', attestation, backup.dispatchedRunId && !backup.dispatchedAttested]
+      ];
+    }
+    parts.forEach(function (part) {
+      var item = document.createElement('span');
+      var dot = document.createElement('span');
+      dot.className = 'dot' + (part[2] ? ' bad' : '');
+      var strong = document.createElement('strong');
+      text(strong, part[1]);
+      item.appendChild(dot);
+      item.appendChild(document.createTextNode(part[0] + ' '));
+      item.appendChild(strong);
+      host.appendChild(item);
+    });
+  }
+
   function renderService(service) {
     var host = byId('overview-service');
     clear(host);
@@ -622,7 +715,8 @@
       { label: 'Feature', value: function (row) { return row.feature; }, className: 'mono' },
       { label: 'Members', value: function (row) { return formatNumber(row.members); }, className: 'num' }
     ], usage.features || [], 'No feature presence in this window.');
-    text(byId('dashboard-status'), 'Report produced ' + formatTime(data.asOf) + ' · ' + (data.range ? data.range.days : '—') + '-day window · UTC');
+    renderBackupStrip(byId('overview-backup'), data.backup);
+    text(byId('dashboard-status'), 'Report produced ' + formatUtcDateTime(data.asOf) + ' · ' + (data.range ? data.range.days : '—') + '-day window · UTC');
     byId('dashboard-status').className = 'status-line good';
   }
 
@@ -712,6 +806,7 @@
       );
     }
     renderCards(byId('live-cards'), liveCards);
+    renderBackupStrip(byId('live-backup'), data.backup);
     renderChecks(byId('live-checks'), (infra.checks || []).filter(function (check) { return check.key !== 'database_stats'; }));
     renderNotes(byId('live-unavailable'), infra.unavailable || []);
   }
@@ -905,7 +1000,7 @@
     renderCards(byId('error-cards'), [
       { label: '5xx events', value: formatNumber(issues.count), detail: 'In the selected window', tone: issues.count > 0 ? 'bad' : 'good' },
       { label: 'Affected tenants', value: formatNumber(issues.affectedTenants), detail: 'Distinct authenticated tenants' },
-      { label: 'Latest event', value: formatTime(issues.latestAt), detail: 'UTC' },
+      { label: 'Latest event', value: formatUtcDateTime(issues.latestAt), detail: 'UTC' },
       { label: 'Platform denials', value: formatNumber(security.deniedCapabilityChecks), detail: 'Platform audit denials' },
       { label: 'Failed admin logins', value: formatNumber(security.failedAdminLogins), detail: 'Platform realm' },
       { label: 'MFA failures', value: formatNumber(security.mfaFailures), detail: 'Platform realm' },
@@ -1370,6 +1465,8 @@
       { label: 'Expired identified', value: latestCleanup ? formatNumber((latestCleanup.expired || []).length) : '—', detail: latestCleanup ? formatTime(latestCleanup.executedAt) : 'Runs after a verified upload' },
       { label: 'Deleted / failed', value: latestCleanup ? formatNumber((latestCleanup.deleted || []).length) + ' / ' + formatNumber((latestCleanup.failed || []).length) : '—', detail: latestCleanup && latestCleanup.remote ? latestCleanup.remote : 'Nothing deleted unless confirmed', tone: latestCleanup && (latestCleanup.failed || []).length > 0 ? 'bad' : (latestCleanup ? 'good' : '') },
       { label: 'Automated runs (24h)', value: formatNumber(cadence.automatedRuns != null ? cadence.automatedRuns : cadence.scheduledRuns) + ' / ' + formatNumber(cadence.required), detail: formatNumber(cadence.scheduledRuns) + ' scheduled · ' + formatNumber(cadence.dispatchedRuns || 0) + ' Worker-dispatched · ' + (cadence.missed ? 'under the ' + formatNumber(cadence.required) + '/day the workflow promises' : 'at or above the ' + formatNumber(cadence.required) + '/day promise'), tone: cadence.missed ? 'bad' : 'good' },
+      { label: 'Scheduled attestation', value: attestationLabel(health.scheduledAttested, health.scheduledRunId), detail: attestationDetail(health.scheduledAttested, health.attestationReason, health.attestedAt, health.scheduledRunId), tone: attestationTone(health.scheduledAttested, health.scheduledRunId) },
+      { label: 'Worker dispatch attestation', value: attestationLabel(health.dispatchedAttested, health.dispatchedRunId), detail: attestationDetail(health.dispatchedAttested, health.dispatchedAttestationReason, health.dispatchedAttestedAt, health.dispatchedRunId), tone: attestationTone(health.dispatchedAttested, health.dispatchedRunId) },
       { label: 'GPG key', value: keyLabel, detail: keyDetail, tone: keyTone }
     ]);
 
@@ -1389,6 +1486,8 @@
     lines.push('Run history: ' + (history.note || 'unavailable') + (history.source === 'durable' ? '' : ' (source: ' + (history.source || 'unknown') + ')'));
     lines.push('Automated runs (last 24 h): ' + formatNumber(cadence.automatedRuns != null ? cadence.automatedRuns : cadence.scheduledRuns) + ' of ' + formatNumber(cadence.required) + ' (' + formatNumber(cadence.scheduledRuns) + ' scheduled, ' + formatNumber(cadence.dispatchedRuns || 0) + ' Worker-dispatched)' + (cadence.missed ? ' — MISSED-RUN ALERT' : ''));
     if (cadence.detail) lines.push('Cadence: ' + cadence.detail);
+    lines.push('Scheduled attestation: ' + attestationLabel(health.scheduledAttested, health.scheduledRunId) + ' · ' + attestationDetail(health.scheduledAttested, health.attestationReason, health.attestedAt, health.scheduledRunId));
+    lines.push('Worker dispatch attestation: ' + attestationLabel(health.dispatchedAttested, health.dispatchedRunId) + ' · ' + attestationDetail(health.dispatchedAttested, health.dispatchedAttestationReason, health.dispatchedAttestedAt, health.dispatchedRunId));
     // The key that makes every archive readable. The console shows its identity and expiry and
     // never the key itself: the private key and passphrase must not reach an API host at all.
     lines.push('Encryption key: ' + (key.available
@@ -1432,14 +1531,23 @@
       }
     }
 
-    byId('backup-time').value = schedule.time || '';
-    byId('backup-archive-dir').value = host.archiveDir || '';
-    byId('backup-copy-dir').value = host.copyDir || '';
-    byId('backup-time').disabled = !canManage;
-    byId('backup-archive-dir').disabled = !canManage;
-    byId('backup-copy-dir').disabled = !canManage;
-    byId('backup-schedule-save').hidden = !canManage;
-    byId('backup-run-now').hidden = !canManage;
+    // WINDOWS-ONLY CONTROLS STAY HIDDEN ON A NON-WINDOWS HOST. The schedule form writes a
+    // local console-config.json and re-registers a Windows Scheduled Task; on a Linux API host
+    // that save would appear to succeed while changing nothing the cloud backup reads. The
+    // backup schedule lives in .github/workflows/backup-daily.yml, not here.
+    var windowsHost = host.platform === 'win32';
+    var schedulePanel = byId('backup-schedule-panel');
+    if (schedulePanel) schedulePanel.hidden = !windowsHost;
+    if (windowsHost) {
+      byId('backup-time').value = schedule.time || '';
+      byId('backup-archive-dir').value = host.archiveDir || '';
+      byId('backup-copy-dir').value = host.copyDir || '';
+      byId('backup-time').disabled = !canManage;
+      byId('backup-archive-dir').disabled = !canManage;
+      byId('backup-copy-dir').disabled = !canManage;
+      byId('backup-schedule-save').hidden = !canManage;
+      byId('backup-run-now').hidden = !canManage;
+    }
 
     var columns = [
       { label: 'Archive', value: function (row) { return row.name; }, className: 'mono' },
@@ -1454,10 +1562,13 @@
       host.available ? 'No encrypted archive on this host yet.' : 'Unavailable from this host.');
 
     renderTable(byId('backup-runs'), [
+      { label: 'Run id', value: function (row) { return row.runId ? String(row.runId) : '—'; }, className: 'mono' },
       { label: 'Started', value: function (row) { return formatTime(row.startedAt); }, className: 'nowrap' },
       { label: 'Finished', value: function (row) { return row.finishedAt ? formatTime(row.finishedAt) : '—'; }, className: 'nowrap' },
       { label: 'Outcome', value: function (row) { return row.outcome; } },
       { label: 'Trigger', value: function (row) { return row.trigger || '—'; } },
+      { label: 'Source', value: function (row) { return provenanceSource(row.provenance); } },
+      { label: 'Alert', value: function (row) { return alertState(row.alert); } },
       { label: 'Archive', value: function (row) { return row.archive || '—'; }, className: 'mono' },
       { label: 'SHA-256', value: function (row) { return row.sha256 ? String(row.sha256).slice(0, 12) + '…' : '—'; }, className: 'mono' },
       { label: 'Detail', value: function (row) { return row.detail || ''; } }
@@ -1507,7 +1618,9 @@
       });
       state.backups = data;
       renderBackups(data);
-      text(status, 'Schedule saved and the Windows task re-registered.');
+      text(status, (data.host && data.host.platform === 'win32')
+        ? 'Schedule saved and the Windows task re-registered.'
+        : 'Schedule saved. This host is not Windows, so no scheduled task was re-registered; the cloud backup schedule is defined in .github/workflows/backup-daily.yml.');
       status.className = 'status-line good';
       loadBackups();
     } catch (error) {
