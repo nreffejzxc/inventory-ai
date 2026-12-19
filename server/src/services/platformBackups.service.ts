@@ -391,6 +391,19 @@ export type BackupRun = {
   deletions?: BackupDeletion[];
   /** The 7-day policy's summary for this run; absent on runs that never cleaned up. */
   retention?: BackupRetentionRun | null;
+  /**
+   * Minimal, non-secret provenance for a durable row: what GitHub recorded and whether the
+   * dispatch carried the Worker marker. Absent on log-parsed rows.
+   */
+  provenance?: {
+    source: string | null;
+    event: string | null;
+    dispatchSource: string | null;
+    workflowRef: string | null;
+    platform: string | null;
+  } | null;
+  /** Per-run alert outcome: which alert, when it was sent, and the last delivery error. */
+  alert?: { kind: string | null; sentAt: string | null; error: string | null } | null;
 };
 
 /** Runs recorded by the scheduler wrapper's log, newest first. */
@@ -648,6 +661,18 @@ export async function getBackupReport(): Promise<BackupReport> {
       pruned: record.pruned,
       deletions: record.deletions,
       retention: record.retention,
+      provenance: record.provenance
+        ? {
+            source: record.provenance.source,
+            event: record.provenance.event,
+            dispatchSource: record.provenance.dispatchSource,
+            workflowRef: record.provenance.workflowRef,
+            platform: record.provenance.platform,
+          }
+        : null,
+      alert: record.alert
+        ? { kind: record.alert.kind, sentAt: record.alert.sentAt, error: record.alert.error }
+        : null,
     }));
   } catch (error) {
     durableError = (error as Error).message;
