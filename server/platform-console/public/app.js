@@ -458,9 +458,12 @@
       if (required && caps.indexOf(required) < 0) button.hidden = true;
     });
     byId('nav-audit').hidden = caps.indexOf('platform.audit.read') < 0;
-    if (caps.indexOf('platform.metrics.read') < 0 && state.view === 'overview') state.view = 'live';
+    // A deep link wins on sign-in/load; an unknown or forbidden hash falls back to the
+    // default permitted view. replaceState does not add a history entry for the redirect.
+    var initial = resolveView(viewFromHash() || state.view || 'overview');
+    state.view = initial;
     renderSecurity();
-    switchView(state.view || 'overview');
+    switchView(initial, { replaceHash: true });
   }
 
   function setViewChrome(view) {
@@ -549,12 +552,12 @@
     titles.backups = {
       eyebrow: 'Operations',
       title: 'Backups & restore',
-      subtitle: 'Encrypted archives on the backup host, the daily schedule and the runs it recorded.'
+      subtitle: 'Encrypted archives in Cloudflare R2, the Cloudflare Worker six-hourly dispatch with the hourly GitHub Actions fallback, and the runs it recorded.'
     };
     titles.jobs = {
       eyebrow: 'Monitoring',
       title: 'Background jobs',
-      subtitle: 'The Windows Scheduled Tasks that operate Inventory AI, their last result and their logs.'
+      subtitle: 'The Windows Scheduled Tasks on the operator machine, their last result and their logs. On a Linux API host the task state is unavailable, not zero.'
     };
     titles.integrity = {
       eyebrow: 'Monitoring',
@@ -578,19 +581,93 @@
     byId('last-updated').hidden = !loadsOnRefresh;
   }
 
-  function switchView(view) {
-    state.view = view;
-    ['overview', 'live', 'infrastructure', 'ai', 'database', 'mobile', 'jobs', 'integrity', 'businesses', 'inventory', 'support', 'errors', 'backups', 'readiness', 'team', 'deployments', 'checks', 'audit', 'security'].forEach(function (name) {
+  // DEEP LINKS. The view name is the URL hash (#backups, #live, ...), so a view is
+  // bookmarkable and the browser's Back/Forward buttons move between views. The capability
+  // check is the same one the sidebar uses; an unknown or forbidden hash falls back to the
+  // first view the signed-in admin may open, never to a view they cannot read.
+  var VIEW_NAMES = ['overview', 'live', 'infrastructure', 'ai', 'database', 'mobile', 'jobs', 'integrity', 'businesses', 'inventory', 'support', 'errors', 'backups', 'readiness', 'team', 'deployments', 'checks', 'audit', 'security'];
+  var VIEW_CAPABILITY = {
+    overview: 'platform.metrics.read',
+    live: 'platform.health.read',
+    infrastructure: 'platform.metrics.read',
+    ai: 'platform.metrics.read',
+    database: 'platform.metrics.read',
+    mobile: 'platform.metrics.read',
+    jobs: 'platform.metrics.read',
+    integrity: 'platform.metrics.read',
+    businesses: 'platform.metrics.read',
+    inventory: 'platform.metrics.read',
+    support: 'platform.support.manage',
+    errors: 'platform.metrics.read',
+    backups: 'platform.metrics.read',
+    readiness: 'platform.metrics.read',
+    team: 'platform.admin.manage',
+    deployments: 'platform.deployments.read',
+    checks: 'platform.health.read',
+    audit: 'platform.audit.read',
+    security: null
+  };
+
+  function isPermittedView(view) {
+    if (VIEW_NAMES.indexOf(view) < 0) return false;
+    var required = VIEW_CAPABILITY[view];
+    return !required || hasCapability(required);
+  }
+
+  function defaultView() {
+    if (hasCapability('platform.metrics.read')) return 'overview';
+    if (hasCapability('platform.health.read')) return 'live';
+    if (hasCapability('platform.support.manage')) return 'support';
+    return 'security';
+  }
+
+  function viewFromHash() {
+    var raw = String(window.location.hash || '').replace(/^#\/?/, '').toLowerCase();
+    return VIEW_NAMES.indexOf(raw) >= 0 ? raw : null;
+  }
+
+  function resolveView(requested) {
+    if (requested && isPermittedView(requested)) return requested;
+    return defaultView();
+  }
+
+  function replaceHash(view) {
+    try {
+      if (window.history && typeof window.history.replaceState === 'function') {
+        window.history.replaceState(null, '', '#' + view);
+      }
+    } catch {
+      /* location.hash is a convenience; a failure must not block the view. */
+    }
+  }
+
+  function onHashChange() {
+    if (!state.admin) return;
+    var requested = viewFromHash();
+    var next = resolveView(requested);
+    if (next !== state.view) switchView(next, { fromHash: true });
+    if (requested !== next) replaceHash(next);
+  }
+
+  function switchView(view, options) {
+    var opts = options || {};
+    var resolved = resolveView(view);
+    state.view = resolved;
+    VIEW_NAMES.forEach(function (name) {
       var section = byId('view-' + name);
-      if (name === view) show(section); else hide(section);
+      if (name === resolved) show(section); else hide(section);
     });
     Array.prototype.forEach.call(document.querySelectorAll('.nav-item'), function (button) {
-      if (button.dataset.view === view) button.classList.add('active');
+      if (button.dataset.view === resolved) button.classList.add('active');
       else button.classList.remove('active');
     });
-    setViewChrome(view);
+    if (opts.replaceHash) replaceHash(resolved);
+    else if (!opts.fromHash) {
+      try { if (window.location.hash !== '#' + resolved) window.location.hash = resolved; } catch { /* ignore */ }
+    }
+    setViewChrome(resolved);
     showError('dashboard-error', '');
-    if (view === 'security') renderSecurity();
+    if (resolved === 'security') renderSecurity();
     else refreshCurrent('view');
     scheduleAutoRefresh();
   }
@@ -926,7 +1003,7 @@
     ], 'No database statistics.');
     renderNotes(byId('db-unavailable'), [
       'Slow-query profiling, connection-pool saturation and index health require Atlas/driver metrics not exposed here.',
-      'Backup status and restore verification are not available on the current database tier/API. No backup result is claimed.',
+      'Backup freshness, automated-run cadence, offsite verification and restore-drill evidence are reported on the Backups & restore view (and in the backup strip on Overview and Live); this database view reports only storage statistics.',
       'Collection-level document counts are not enumerated; those scans would add production load without answering an operational question the dbStats aggregate does not.'
     ]);
   }
@@ -1352,7 +1429,11 @@
     var runs = data.runs || [];
     if (!data.available) {
       clear(host);
-      text(status, 'NOT VERIFIED — ' + (data.reason || 'GitHub could not be read.'));
+      text(status,
+        'NOT VERIFIED — ' + (data.reason || 'GitHub could not be read.') +
+        (data.cached ? ' · cached refusal (not retried)' : '') +
+        (data.lastSuccessAt ? ' · last successful read ' + formatTime(data.lastSuccessAt) : ' · no successful read yet in this process') +
+        ' · the backup records above remain the authoritative source.');
       status.className = 'status-line bad';
       return;
     }
@@ -1360,7 +1441,7 @@
       (data.running ? 'A run is queued or in progress now' : 'No run is queued or in progress') +
       ' · last GitHub schedule run ' + formatTime(data.latestScheduledAt) +
       ' · last conclusion ' + (data.latestConclusion || 'in progress') +
-      (data.cached ? ' · cached' : ' · read now'));
+      (data.cached ? ' · cached (last successful read ' + formatTime(data.lastSuccessAt || data.fetchedAt) + ')' : ' · read now'));
     status.className = 'status-line ' + (data.running || data.latestConclusion === 'success' ? 'good' : 'bad');
     renderTable(host, [
       { label: 'Started', value: function (row) { return formatTime(row.createdAt); }, className: 'nowrap' },
@@ -1448,7 +1529,7 @@
       : (task.lastResult === 0 ? 'OK' : (task.lastResult == null ? '—' : 'Failed ' + task.lastResult));
 
     renderCards(byId('backup-cards'), [
-      { label: 'Archives on disk', value: formatNumber(archives.length), detail: host.available ? 'Encrypted, checksum re-read' : 'Not on this host', tone: host.available ? 'good' : 'warn' },
+      { label: 'Archives on disk', value: host.available ? formatNumber(archives.length) : 'n/a', detail: host.available ? 'Encrypted, checksum re-read' : 'Not stored on this API host — Cloudflare R2 holds the archives', tone: host.available ? 'good' : '' },
       { label: 'Newest archive', value: newest ? formatBytes(newest.sizeBytes) : '—', detail: newest ? formatTime(newest.createdAt) : 'None' },
       { label: 'Schedule (GitHub)', value: workflow.cron || '—', detail: (workflow.expectedPerDay ? workflow.expectedPerDay + '/day requested' + (workflow.skipHours ? ' · hourly tick, skipped while the newest archive is under ' + workflow.skipHours + ' h old' : '') : (workflow.reason || 'Not readable on this host')) + ' · Cloudflare Worker dispatches every 6 h; GitHub cron is the fallback' },
       { label: 'Next expected', value: nextExpectedLabel(workflow, health), detail: 'Five to six hours apart, from the skip window', tone: nextExpectedTone(workflow, health) },
@@ -1457,8 +1538,12 @@
       { label: 'Destination', value: destination.kind ? destination.kind.toUpperCase() : '—', detail: destination.remote || 'Recorded by the runner' },
       { label: 'Freshness', value: health.state || '—', detail: health.ageHours != null ? health.ageHours + ' h old · limit ' + health.maxAgeHours + ' h' : (health.reason || 'No verdict'), tone: health.fresh ? 'good' : 'bad' },
       { label: 'Alerts', value: health.alertingHealthy === false ? 'Relay failing' : 'Relay healthy', detail: health.lastAlertError || 'No undelivered alert · app relay only, not the uptime monitor', tone: health.alertingHealthy === false ? 'bad' : 'good' },
-      { label: 'Restore drill', value: restore.available ? (restore.result === 'pass' ? 'PASS' : String(restore.result || '—').toUpperCase()) : '—', detail: restore.available ? restore.date + ' · ' + formatNumber(restore.collections) + ' collections · ' + formatNumber(restore.documents) + ' documents · ' + formatNumber(restore.indexes) + ' indexes · ' + (restore.durationMs != null ? (Math.round(restore.durationMs / 10) / 100) + ' s' : 'duration unknown') : restore.note, tone: restore.available ? (restore.result === 'pass' ? 'good' : 'bad') : 'warn' },
-      { label: 'Restore target', value: restore.available ? 'Scratch database' : '—', detail: restore.available ? (restore.archive ? 'Archive ' + restore.archive : 'Archive not named') + ' · never the production database' : 'A drill restores into a scratch database; production is never the target' },
+      { label: 'Restore drill', value: !restore.available ? '—' : (restore.verificationOnly ? 'VERIFICATION' : (restore.result === 'pass' ? 'PASS' : String(restore.result || '—').toUpperCase())), detail: !restore.available ? restore.note : (restore.verificationOnly
+        ? 'dry-run only; no database restore performed · ' + restore.date + ' · archive ' + (restore.archive || 'not named') + (restore.collections != null ? ' · ' + formatNumber(restore.collections) + ' collections · ' + formatNumber(restore.documents) + ' documents · ' + formatNumber(restore.indexes) + ' indexes' : '') + ((restore.checks || []).length ? ' · checks: ' + restore.checks.join('; ') : '')
+        : restore.date + ' · ' + formatNumber(restore.collections) + ' collections · ' + formatNumber(restore.documents) + ' documents · ' + formatNumber(restore.indexes) + ' indexes · ' + (restore.durationMs != null ? (Math.round(restore.durationMs / 10) / 100) + ' s' : 'duration unknown')), tone: restore.available ? ((restore.verificationOnly || restore.result === 'pass') ? 'good' : 'bad') : 'warn' },
+      { label: 'Restore target', value: !restore.available ? '—' : (restore.verificationOnly ? 'None — dry-run only' : 'Scratch database'), detail: !restore.available ? 'A drill restores into a scratch database; production is never the target' : (restore.verificationOnly
+        ? 'No database restore was performed; the archive was decrypted and matched against its manifest. ' + (restore.archive ? 'Archive ' + restore.archive : '')
+        : (restore.archive ? 'Archive ' + restore.archive : 'Archive not named') + ' · never the production database') },
       { label: 'Last run', value: lastLabel, detail: lastRun ? formatTime(lastRun.startedAt) : (task.lastRunTime ? formatTime(task.lastRunTime) : 'No recorded run'), tone: lastOk ? 'good' : (lastRun || task.lastResult != null ? 'bad' : '') },
       { label: 'Retention policy', value: policy.maxAgeDays ? policy.maxAgeDays + ' days' : '—', detail: 'Age-based · R2 is the only destination' },
       { label: 'Archives in R2', value: latestCleanup && latestCleanup.archivesAfter != null ? formatNumber(latestCleanup.archivesAfter) : '—', detail: latestCleanup && latestCleanup.archivesBefore != null ? formatNumber(latestCleanup.archivesBefore) + ' before cleanup' : 'No cleanup recorded yet' },
@@ -1480,14 +1565,23 @@
     lines.push('Off-machine copy: ' + (host.copyDirExists
       ? (host.copyDir || '—')
       : 'none on this host — Cloudflare R2 holds the only off-machine copy'));
-    lines.push('Laptop scheduled task (not the scheduler): ' + (host.taskName || '—') + ' — ' + (task.state || 'unknown'));
-    lines.push('Archive directory on this host (local only, not the backup store): ' + (host.archiveDir || '—'));
+    if (host.platform === 'win32') {
+      lines.push('Laptop scheduled task (not the scheduler): ' + (host.taskName || '—') + ' — ' + (task.state || 'unknown'));
+      lines.push('Archive directory on this host (local only, not the backup store): ' + (host.archiveDir || '—'));
+    } else {
+      lines.push('Windows Scheduled Task and local archive directory: not applicable on this ' + (host.platform || 'non-Windows') + ' API host — the backup schedule is the Cloudflare Worker dispatch plus the GitHub Actions hourly fallback, and Cloudflare R2 holds the archives.');
+    }
     lines.push('Scheduler log: ' + (host.schedulerLog || '—'));
     lines.push('Run history: ' + (history.note || 'unavailable') + (history.source === 'durable' ? '' : ' (source: ' + (history.source || 'unknown') + ')'));
     lines.push('Automated runs (last 24 h): ' + formatNumber(cadence.automatedRuns != null ? cadence.automatedRuns : cadence.scheduledRuns) + ' of ' + formatNumber(cadence.required) + ' (' + formatNumber(cadence.scheduledRuns) + ' scheduled, ' + formatNumber(cadence.dispatchedRuns || 0) + ' Worker-dispatched)' + (cadence.missed ? ' — MISSED-RUN ALERT' : ''));
     if (cadence.detail) lines.push('Cadence: ' + cadence.detail);
     lines.push('Scheduled attestation: ' + attestationLabel(health.scheduledAttested, health.scheduledRunId) + ' · ' + attestationDetail(health.scheduledAttested, health.attestationReason, health.attestedAt, health.scheduledRunId));
     lines.push('Worker dispatch attestation: ' + attestationLabel(health.dispatchedAttested, health.dispatchedRunId) + ' · ' + attestationDetail(health.dispatchedAttested, health.dispatchedAttestationReason, health.dispatchedAttestedAt, health.dispatchedRunId));
+    if (restore.available) {
+      lines.push('Restore evidence: ' + (restore.verificationOnly ? 'VERIFICATION — dry-run only; no database restore performed' : 'RESTORE DRILL ' + String(restore.result || 'unknown').toUpperCase()) +
+        ' · ' + (restore.date || '—') + ' · archive ' + (restore.archive || 'not named') +
+        (restore.verificationOnly && (restore.checks || []).length ? ' · checks: ' + restore.checks.join('; ') : ''));
+    }
     // The key that makes every archive readable. The console shows its identity and expiry and
     // never the key itself: the private key and passphrase must not reach an API host at all.
     lines.push('Encryption key: ' + (key.available
@@ -1772,12 +1866,23 @@
     var disabled = summary.disabled || 0;
     var missing = summary.missing || 0;
 
-    renderCards(byId('jobs-cards'), [
-      { label: 'Tasks tracked', value: formatNumber(summary.total || jobs.length), detail: host.available ? 'Read from Task Scheduler' : 'Host state unknown', tone: host.available ? '' : 'warn' },
-      { label: 'Ready', value: formatNumber(summary.ready || 0), detail: summary.running ? summary.running + ' currently running' : 'Registered and enabled', tone: 'good' },
-      { label: 'Disabled', value: formatNumber(disabled), detail: disabled ? 'Will not run until enabled' : 'None disabled', tone: disabled ? 'warn' : '' },
-      { label: 'Not registered', value: formatNumber(missing), detail: missing ? 'Deliberate registration only' : 'None missing', tone: missing ? 'warn' : '' }
-    ]);
+    if (!host.available) {
+      // UNAVAILABLE IS NOT ZERO. On a Linux API host Task Scheduler cannot be read, so the
+      // cards say so instead of showing "Disabled 0 / None disabled", which reads like a pass.
+      renderCards(byId('jobs-cards'), [
+        { label: 'Tasks tracked', value: 'n/a', detail: 'Not readable from this API host (Windows Task Scheduler)', tone: 'warn' },
+        { label: 'Ready', value: 'n/a', detail: 'Unavailable — not a zero count', tone: '' },
+        { label: 'Disabled', value: 'n/a', detail: 'Unavailable — not a zero count', tone: '' },
+        { label: 'Not registered', value: 'n/a', detail: 'Unavailable — not a zero count', tone: '' }
+      ]);
+    } else {
+      renderCards(byId('jobs-cards'), [
+        { label: 'Tasks tracked', value: formatNumber(summary.total || jobs.length), detail: 'Read from Task Scheduler', tone: '' },
+        { label: 'Ready', value: formatNumber(summary.ready || 0), detail: summary.running ? summary.running + ' currently running' : 'Registered and enabled', tone: 'good' },
+        { label: 'Disabled', value: formatNumber(disabled), detail: disabled ? 'Will not run until enabled' : 'None disabled', tone: disabled ? 'warn' : '' },
+        { label: 'Not registered', value: formatNumber(missing), detail: missing ? 'Deliberate registration only' : 'None missing', tone: missing ? 'warn' : '' }
+      ]);
+    }
 
     text(byId('jobs-source'), host.available
       ? 'Task Scheduler on this host' + (host.taskPrefix ? ' · prefix ' + host.taskPrefix : '')
@@ -2945,12 +3050,37 @@
     Array.prototype.forEach.call(document.querySelectorAll('.nav-item'), function (button) {
       button.addEventListener('click', function () { switchView(button.dataset.view); });
     });
+    window.addEventListener('hashchange', onHashChange);
     setInterval(renewSession, 10 * 60 * 1000);
     state.autoRefreshMs = storedAutoRefreshMs();
     byId('auto-refresh').value = String(state.autoRefreshMs);
     renderLastUpdated();
     bootstrap();
   }
+
+  // Read-only test seam: exposes the pure view helpers so a Node test can exercise them without
+  // a browser. It adds no behaviour and no request; the browser never reads it.
+  window.__inventoryConsoleTest = Object.freeze({
+    viewNames: VIEW_NAMES,
+    viewCapability: VIEW_CAPABILITY,
+    isPermittedView: isPermittedView,
+    defaultView: defaultView,
+    viewFromHash: viewFromHash,
+    resolveView: resolveView,
+    attestationLabel: attestationLabel,
+    attestationTone: attestationTone,
+    attestationDetail: attestationDetail,
+    provenanceSource: provenanceSource,
+    alertState: alertState,
+    formatUtcDateTime: formatUtcDateTime,
+    formatUtcTime: formatUtcTime,
+    formatTime: formatTime,
+    renderBackupStrip: renderBackupStrip,
+    renderBackups: renderBackups,
+    renderJobs: renderJobs,
+    renderBackupActions: renderBackupActions,
+    setState: function (patch) { Object.assign(state, patch); }
+  });
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire);
   else wire();
