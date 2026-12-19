@@ -28,6 +28,8 @@ import { it, beforeEach } from 'node:test';
 
 import { unitSuite } from './testEnv.mjs';
 import {
+  PlatformBackupError,
+  assertScheduleHost,
   mapBackupRunRecord,
   parseRestoreReadme,
   readRestoreEvidence,
@@ -75,22 +77,24 @@ function makeNode(tag) {
 }
 
 /** Load the real app.js into a VM with a stub DOM; returns the read-only test seam and the DOM. */
-function loadConsole() {
+function loadConsole(options = {}) {
   const nodes = new Map();
   const byId = (id) => {
     if (!nodes.has(id)) nodes.set(id, makeNode('div'));
     return nodes.get(id);
   };
+  const documentListeners = {};
+  const intervals = [];
   const document = {
-    readyState: 'loading',
+    readyState: options.readyState || 'loading',
     cookie: '',
-    hidden: false,
+    hidden: options.hidden === true,
     createElement: (tag) => makeNode(tag),
     createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
     getElementById: (id) => byId(id),
     querySelectorAll: () => [],
     querySelector: () => null,
-    addEventListener() {},
+    addEventListener(type, fn) { (documentListeners[type] = documentListeners[type] || []).push(fn); },
   };
   const window = {
     __PLATFORM_CONSOLE__: { apiOrigin: 'https://api.example.test' },
@@ -100,7 +104,7 @@ function loadConsole() {
     addEventListener() {},
     setTimeout: globalThis.setTimeout,
     clearTimeout: globalThis.clearTimeout,
-    setInterval: globalThis.setInterval,
+    setInterval(fn, ms) { intervals.push({ fn, ms }); return intervals.length; },
     open() {},
   };
   const context = {
@@ -110,14 +114,17 @@ function loadConsole() {
     location: window.location,
     history: window.history,
     localStorage: window.localStorage,
-    fetch: async () => { throw new Error('no network in this test'); },
+    fetch: options.fetch || (async () => { throw new Error('no network in this test'); }),
+    setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; },
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
     console,
   };
   vm.createContext(context);
   vm.runInContext(appSource, context, { filename: 'platform-console/public/app.js' });
   const api = window.__inventoryConsoleTest;
   assert.ok(api, 'the console test seam is exposed');
-  return { api, nodes, byId, window };
+  return { api, nodes, byId, window, document, documentListeners, intervals };
 }
 
 /** All visible text under a node, in document order. */
@@ -657,5 +664,186 @@ unitSuite('W11 — no misleading backup or jobs wording remains', () => {
     assert.doesNotMatch(text, /None missing|None disabled/);
     const lines = nodes.get('jobs-unavailable').children.map((p) => p.textContent).join('\n');
     assert.match(lines, /not on this API host|operator machine/);
+  });
+});
+
+unitSuite('F1 — session renewal timing and 401 handling', () => {
+  const ADMIN = { email: 'preview2.console@inventoryai.local', role: 'SUPERADMIN', capabilities: ['platform.metrics.read', 'platform.health.read'], recoveryCodesRemaining: 5 };
+
+  function signedIn(api, byId, overrides = {}) {
+    api.setState({
+      admin: ADMIN,
+      csrf: 'csrf-1',
+      sessionEpoch: 1,
+      lastRenewedAt: Date.now(),
+      ...overrides,
+    });
+    byId('login-view').hidden = true;
+    byId('dashboard-view').hidden = false;
+    return byId;
+  }
+
+  it('renews every five minutes, using the SESSION_RENEW_MS constant', () => {
+    const { api, intervals } = loadConsole({
+      readyState: 'complete',
+      fetch: async () => ({ ok: false, status: 401, json: async () => ({ error: 'Platform authentication required', code: 'PLATFORM_AUTH_REQUIRED' }) }),
+    });
+    assert.equal(api.sessionRenewMs, 5 * 60 * 1000);
+    assert.match(appSource, /var SESSION_RENEW_MS = 5 \* 60 \* 1000;/);
+    assert.match(appSource, /setInterval\(renewSession, SESSION_RENEW_MS\);/);
+    const renewal = intervals.find((entry) => entry.fn === api.renewSession);
+    assert.ok(renewal, 'wire() registers the renewal interval with renewSession');
+    assert.equal(renewal.ms, api.sessionRenewMs, 'the interval uses the constant, not a literal');
+    assert.doesNotMatch(appSource, /setInterval\(renewSession, 10 \* 60 \* 1000\)/);
+  });
+
+  it('a 401 from /auth/renew does not expire the session or reset the console', async () => {
+    let calls = 0;
+    const { api, nodes, byId } = loadConsole({
+      fetch: async (url) => {
+        calls += 1;
+        assert.match(url, /\/api\/platform\/auth\/renew$/);
+        return { ok: false, status: 401, json: async () => ({ error: 'Platform authentication required', code: 'PLATFORM_AUTH_REQUIRED' }) };
+      },
+    });
+    signedIn(api, byId);
+    const epochBefore = api.getState().sessionEpoch;
+    const ok = await api.renewSession();
+    assert.equal(ok, false);
+    assert.equal(calls, 1);
+    assert.equal(api.getState().admin.email, ADMIN.email, 'the session is still signed in');
+    assert.equal(api.getState().sessionEpoch, epochBefore, 'no reset incremented the session epoch');
+    assert.equal(byId('login-view').hidden, true, 'the login view was not shown');
+    assert.equal(byId('dashboard-view').hidden, false, 'the dashboard was not hidden');
+    assert.equal(byId('login-error').textContent, '');
+    void nodes;
+  });
+
+  it('a 401 on a normal authenticated request still triggers expired-session handling', async () => {
+    const { api, byId } = loadConsole({
+      fetch: async () => ({ ok: false, status: 401, json: async () => ({ error: 'Platform authentication required', code: 'PLATFORM_AUTH_REQUIRED' }) }),
+    });
+    signedIn(api, byId);
+    await assert.rejects(() => api.request('/status'), /Platform authentication required/);
+    assert.equal(api.getState().admin, null, 'the expired session was cleared');
+    assert.equal(byId('login-view').hidden, false, 'the login view is shown');
+    assert.equal(byId('dashboard-view').hidden, true);
+    assert.match(byId('login-error').textContent, /Your platform session ended/);
+  });
+
+  it('a visible tab renews first when lastRenewedAt is stale, then refreshes', async () => {
+    const calls = [];
+    const { api, byId } = loadConsole({
+      fetch: async (url) => {
+        const path = String(url).replace('https://api.example.test/api/platform', '');
+        calls.push(path);
+        if (path === '/auth/renew') return { ok: true, status: 200, json: async () => ({ csrfToken: 'csrf-2', expiresIn: 900 }) };
+        return { ok: true, status: 200, json: async () => ({ service: { status: 'ok', database: 'connected' } }) };
+      },
+    });
+    signedIn(api, byId, { lastRenewedAt: Date.now() - 6 * 60 * 1000, view: 'live' });
+    api.onVisibilityChange();
+    for (let i = 0; i < 8; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls[0], '/auth/renew', 'the renewal is the first request on return');
+    assert.ok(calls.includes('/status'), 'the normal refresh still ran after the renewal');
+    assert.equal(api.getState().csrf, 'csrf-2');
+    assert.ok(Date.now() - api.getState().lastRenewedAt < 30000, 'lastRenewedAt was updated by the successful renewal');
+  });
+
+  it('a visible tab does not renew when lastRenewedAt is fresh', async () => {
+    const calls = [];
+    const { api, byId } = loadConsole({
+      fetch: async (url) => {
+        const path = String(url).replace('https://api.example.test/api/platform', '');
+        calls.push(path);
+        return { ok: true, status: 200, json: async () => ({ service: { status: 'ok', database: 'connected' } }) };
+      },
+    });
+    signedIn(api, byId, { lastRenewedAt: Date.now() - 60 * 1000, view: 'live' });
+    api.onVisibilityChange();
+    for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls.includes('/auth/renew'), false, 'no unnecessary renewal when fresh');
+    assert.ok(calls.includes('/status'), 'the normal refresh ran');
+  });
+
+  it('a hidden tab does nothing on visibilitychange, and a signed-out console never renews', async () => {
+    let calls = 0;
+    const hidden = loadConsole({ hidden: true, fetch: async () => { calls += 1; return { ok: true, status: 200, json: async () => ({}) }; } });
+    signedIn(hidden.api, hidden.byId, { lastRenewedAt: 0, view: 'live' });
+    hidden.api.onVisibilityChange();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls, 0, 'hidden tab performs no request');
+    const signedOut = loadConsole({ fetch: async () => { calls += 1; return { ok: true, status: 200, json: async () => ({}) }; } });
+    signedOut.api.onVisibilityChange();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls, 0, 'no session, no renewal');
+  });
+
+  it('renewIsStale is true at the five-minute boundary', () => {
+    const { api } = loadConsole();
+    const now = 1_000_000_000;
+    api.setState({ lastRenewedAt: now - (5 * 60 * 1000 - 1) });
+    assert.equal(api.renewIsStale(now), false);
+    api.setState({ lastRenewedAt: now - 5 * 60 * 1000 });
+    assert.equal(api.renewIsStale(now), true);
+    api.setState({ lastRenewedAt: 0 });
+    assert.equal(api.renewIsStale(now), true);
+  });
+
+  it('a successful renewal updates lastRenewedAt and csrf; a superseded renewal does not touch a new session', async () => {
+    let resolveFetch;
+    const { api, byId } = loadConsole({
+      fetch: () => new Promise((resolve) => { resolveFetch = resolve; }),
+    });
+    signedIn(api, byId, { lastRenewedAt: 0, csrf: 'csrf-old', sessionEpoch: 1 });
+    const pending = api.renewSession();
+    // A new sign-in happens while the renewal is in flight.
+    api.setState({ sessionEpoch: 2, csrf: 'csrf-new', lastRenewedAt: 42 });
+    resolveFetch({ ok: true, status: 200, json: async () => ({ csrfToken: 'csrf-stale' }) });
+    const ok = await pending;
+    assert.equal(ok, false, 'the late renewal belongs to the previous session');
+    assert.equal(api.getState().csrf, 'csrf-new', 'the new session CSRF is untouched');
+    assert.equal(api.getState().lastRenewedAt, 42, 'the new session timestamp is untouched');
+  });
+});
+
+unitSuite('F2 — non-Windows schedule host guard', () => {
+  function capturesScheduleError(fn) {
+    try {
+      fn();
+      return null;
+    } catch (error) {
+      return error;
+    }
+  }
+
+  it('refuses Linux and macOS with PLATFORM_BACKUP_HOST_UNSUPPORTED and HTTP 501', () => {
+    for (const platform of ['linux', 'darwin', 'freebsd']) {
+      const error = capturesScheduleError(() => assertScheduleHost(platform));
+      assert.ok(error instanceof PlatformBackupError, `${platform} throws PlatformBackupError`);
+      assert.equal(error.code, 'PLATFORM_BACKUP_HOST_UNSUPPORTED');
+      assert.equal(error.status, 501);
+      assert.match(error.message, /GitHub Actions workflow backup-daily\.yml/);
+    }
+  });
+
+  it('allows Windows and follows process.platform by default', () => {
+    assert.equal(capturesScheduleError(() => assertScheduleHost('win32')), null, 'win32 passes');
+    const omitted = capturesScheduleError(() => assertScheduleHost());
+    if (process.platform === 'win32') assert.equal(omitted, null);
+    else assert.equal(omitted && omitted.code, 'PLATFORM_BACKUP_HOST_UNSUPPORTED');
+  });
+
+  it('runs the guard before any directory validation, mkdir or writeFile inside updateSchedule', () => {
+    const source = readFileSync(path.join(serverRoot, 'src', 'services', 'platformBackups.service.ts'), 'utf8');
+    const start = source.indexOf('export async function updateSchedule(');
+    assert.ok(start > 0, 'updateSchedule exists');
+    const body = source.slice(start, source.indexOf('\n}\n', start));
+    const guardAt = body.indexOf('assertScheduleHost();');
+    assert.ok(guardAt > 0, 'updateSchedule calls assertScheduleHost()');
+    for (const later of ['const time =', 'assertDirectory(', 'mkdir(', 'writeFile(', 'registerScript']) {
+      const at = body.indexOf(later);
+      assert.ok(at > guardAt, `${later} comes after the host guard`);
+    }
   });
 });

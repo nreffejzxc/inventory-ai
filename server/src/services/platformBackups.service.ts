@@ -936,7 +936,25 @@ export type ScheduleUpdate = {
   copyDir: string;
 };
 
+/**
+ * The schedule lives in the Windows Scheduled Task on the operator machine and in the
+ * repository's GitHub Actions workflow. A Linux API host (Render) cannot change either, so
+ * the schedule route refuses before validating or touching the filesystem — the same
+ * convention `startBackupRun` uses. Without this guard the route created directories and
+ * wrote an ephemeral console-config.json and still answered success.
+ */
+export function assertScheduleHost(platform: string = process.platform): void {
+  if (platform !== 'win32') {
+    throw new PlatformBackupError(
+      'Backups are scheduled by the GitHub Actions workflow backup-daily.yml; this host cannot change a local schedule.',
+      'PLATFORM_BACKUP_HOST_UNSUPPORTED',
+      501,
+    );
+  }
+}
+
 export async function updateSchedule(input: ScheduleUpdate, actorEmail: string): Promise<BackupReport> {
+  assertScheduleHost();
   const time = String(input.time ?? '').trim();
   if (!TIME_PATTERN.test(time)) {
     throw new PlatformBackupError('time must be a 24-hour HH:MM value.', 'PLATFORM_BACKUP_TIME_INVALID');
@@ -1133,6 +1151,7 @@ export async function deleteArchive(name: string): Promise<DeleteResult> {
 
 export default {
   PlatformBackupError,
+  assertScheduleHost,
   configPath,
   defaultConfig,
   deleteArchive,
