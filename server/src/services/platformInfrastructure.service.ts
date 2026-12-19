@@ -84,9 +84,10 @@ async function readDbStats(): Promise<DbStats> {
  * PLAT-6 — infrastructure facts that are actually observable from this process.
  *
  * CPU is the process's average CPU time since boot, not host utilisation; memory
- * is the Node process heap/RSS. Backup status, Atlas alerts, query-profile data
- * and per-instance host metrics are not available without an Atlas API key or a
- * shared metrics store, so they are deliberately absent rather than invented.
+ * is the Node process heap/RSS. Atlas alerts, query-profile data and per-instance
+ * host metrics are not available without an Atlas API key or a shared metrics
+ * store, so they are deliberately absent rather than invented. Backup status lives
+ * on the Backups & restore view (platformBackups.service.ts), not here.
  */
 export async function getPlatformInfrastructure() {
   const stats = await readDbStats();
@@ -192,7 +193,7 @@ export async function getPlatformInfrastructure() {
     ],
     unavailable: [
       'Host CPU utilisation, memory pressure and Atlas cluster metrics require an Atlas/Render metrics credential.',
-      'Database backup status and backup verification are not exposed by the current Atlas tier or API.',
+      'Backup freshness, cadence, offsite verification and restore-drill evidence are reported on the Backups & restore view, not here; this view covers process, database storage and configuration only.',
       'Mobile crash, install and startup telemetry is not reported by the Android app.',
       'Background job telemetry is unavailable: the application has no durable job/queue store.',
       'Live email, Firebase and AI provider availability is not probed on this read path; only configuration is reported.',

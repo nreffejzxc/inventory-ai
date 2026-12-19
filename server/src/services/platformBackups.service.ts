@@ -26,7 +26,7 @@ import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { listBackupRunRecords } from './backupRuns.service.ts';
+import { listBackupRunRecords, type BackupRunRecord } from './backupRuns.service.ts';
 import {
   readBackupFreshness,
   scheduledCadence,
@@ -406,6 +406,40 @@ export type BackupRun = {
   alert?: { kind: string | null; sentAt: string | null; error: string | null } | null;
 };
 
+/**
+ * One durable backup_runs row -> the console's run row. The provenance and alert shapes are
+ * whitelisted fields only (no credential, no request data); everything else is dropped.
+ */
+export function mapBackupRunRecord(record: BackupRunRecord): BackupRun {
+  return {
+    startedAt: record.startedAt,
+    finishedAt: record.finishedAt,
+    outcome: record.outcome,
+    archive: record.archive,
+    detail: record.detail,
+    runId: record.runId,
+    trigger: record.trigger,
+    sha256: record.sha256,
+    offsite: record.offsite,
+    sizeBytes: record.sizeBytes,
+    pruned: record.pruned,
+    deletions: record.deletions,
+    retention: record.retention,
+    provenance: record.provenance
+      ? {
+          source: record.provenance.source,
+          event: record.provenance.event,
+          dispatchSource: record.provenance.dispatchSource,
+          workflowRef: record.provenance.workflowRef,
+          platform: record.provenance.platform,
+        }
+      : null,
+    alert: record.alert
+      ? { kind: record.alert.kind, sentAt: record.alert.sentAt, error: record.alert.error }
+      : null,
+  };
+}
+
 /** Runs recorded by the scheduler wrapper's log, newest first. */
 export function parseRuns(logText: string, limit = 20): BackupRun[] {
   const runs: BackupRun[] = [];
@@ -503,7 +537,12 @@ export type BackupReport = {
   };
   /** The freshness verdict and alert-delivery state the uptime monitor reads. */
   health: BackupFreshnessView | { available: false; reason: string };
-  /** The newest recorded restore drill, read from the evidence directory. */
+  /**
+   * The newest recorded restore-drill evidence, read from the evidence directory. A directory
+   * may hold a drill-report.json (a real drill) or only README.md (a dry-run verification of
+   * the archive); `verificationOnly` tells the two apart so a verification is never shown as
+   * a completed database restore.
+   */
   restore: {
     available: boolean;
     date: string | null;
@@ -513,6 +552,10 @@ export type BackupReport = {
     documents: number | null;
     indexes: number | null;
     durationMs: number | null;
+    /** True when the evidence is a README-only dry-run pass: no database restore was performed. */
+    verificationOnly: boolean;
+    /** The checks the README documents as passing (e.g. "SHA-256 against the sidecar: pass"), or null. */
+    checks: string[] | null;
     note: string;
   };
   archives: BackupArchive[];
@@ -564,9 +607,71 @@ export type BackupReport = {
  * WHY FROM A FILE AND NOT FROM THE OBJECT STORE. A drill needs the private key and its passphrase,
  * and neither may exist on an API host. What can be published is the report the drill wrote, so
  * the console shows when an archive was last actually restored and what came back — instead of
- * implying that an object in R2 is a tested recovery point.
+ * implying that an object in R2 is a tested recovery point. A README-only directory is a dry-run
+ * verification (no database restore) and is reported as verificationOnly.
  */
-function readRestoreEvidence(root: string): BackupReport['restore'] {
+/**
+ * Parse a README-only restore-drill record (a dry-run verification pass, no drill-report.json).
+ *
+ * The README is the written record a `--dry-run-only` drill leaves: it names the archive and
+ * lists the checks with their result. Only a row whose result cell starts with "pass" is
+ * reported as a passing check; everything else stays out of the list so a partial run cannot
+ * read as a complete one. Returns null when the file does not name an archive.
+ */
+export function parseRestoreReadme(text: string): {
+  archive: string;
+  checks: string[];
+  collections: number | null;
+  documents: number | null;
+  indexes: number | null;
+} | null {
+  const lines = text.split(/\r?\n/);
+  let archive: string | null = null;
+  const checks: string[] = [];
+  const numberCell = (value: string) => {
+    const parsed = Number(value.replace(/[^0-9]/g, ''));
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  };
+  let collections: number | null = null;
+  let documents: number | null = null;
+  let indexes: number | null = null;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line.startsWith('|') || !line.endsWith('|')) continue;
+    const cells = line
+      .slice(1, -1)
+      .split('|')
+      .map((cell) => cell.trim().replace(/^\*\*|\*\*$/g, '').trim());
+    if (cells.length < 2) continue;
+    const left = cells[0] ?? '';
+    const right = cells[1] ?? '';
+    if (!archive && /^name$/i.test(left) && /\.tar\.gz\.gpg$/.test(right.replace(/`/g, ''))) {
+      archive = right.replace(/`/g, '');
+      continue;
+    }
+    if (/^collections$/i.test(left)) {
+      collections = numberCell(right);
+      continue;
+    }
+    if (/^documents$/i.test(left)) {
+      documents = numberCell(right);
+      continue;
+    }
+    if (/^indexes$/i.test(left)) {
+      indexes = numberCell(right);
+      continue;
+    }
+    // A check row: the result cell begins with "pass" (optionally bolded, which was stripped).
+    if (/^pass\b/i.test(right)) {
+      const label = left.replace(/[`*]/g, '').trim();
+      if (label) checks.push(`${label}: ${right.replace(/\*\*/g, '').trim()}`);
+    }
+  }
+  if (!archive) return null;
+  return { archive, checks, collections, documents, indexes };
+}
+
+export function readRestoreEvidence(root: string): BackupReport['restore'] {
   const base = path.join(root, 'docs', 'evidence');
   const empty = {
     available: false,
@@ -577,6 +682,8 @@ function readRestoreEvidence(root: string): BackupReport['restore'] {
     documents: null,
     indexes: null,
     durationMs: null,
+    verificationOnly: false,
+    checks: null,
     note: 'No restore drill report was found on this host.',
   };
   if (!existsSync(base)) return empty;
@@ -590,26 +697,58 @@ function readRestoreEvidence(root: string): BackupReport['restore'] {
     return empty;
   }
   for (const entry of entries) {
+    const date = entry.replace('restore-drill-', '');
     const file = path.join(base, entry, 'drill-report.json');
-    if (!existsSync(file)) continue;
-    try {
-      const report = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
-      const number = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
-      return {
-        available: true,
-        date: entry.replace('restore-drill-', ''),
-        archive: typeof report.archive === 'string' ? report.archive : null,
-        result: typeof report.result === 'string' ? report.result : null,
-        collections: number(report.collections),
-        documents: number(report.documents),
-        indexes: number(report.indexes),
-        durationMs: number(report.durationMs),
-        note:
-          'A drill restores one archive into a scratch database and compares it with the manifest. ' +
-          'It is evidence about that archive, not about every archive in the bucket.',
-      };
-    } catch {
-      continue;
+    if (existsSync(file)) {
+      try {
+        const report = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+        const number = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+        return {
+          available: true,
+          date,
+          archive: typeof report.archive === 'string' ? report.archive : null,
+          result: typeof report.result === 'string' ? report.result : null,
+          collections: number(report.collections),
+          documents: number(report.documents),
+          indexes: number(report.indexes),
+          durationMs: number(report.durationMs),
+          verificationOnly: false,
+          checks: null,
+          note:
+            'A drill restores one archive into a scratch database and compares it with the manifest. ' +
+            'It is evidence about that archive, not about every archive in the bucket.',
+        };
+      } catch {
+        continue;
+      }
+    }
+    // No JSON report: the newest drill may be a dry-run verification whose written record is
+    // the README (archive named, checks documented, no database restore performed).
+    const readme = path.join(base, entry, 'README.md');
+    if (existsSync(readme)) {
+      try {
+        const parsed = parseRestoreReadme(readFileSync(readme, 'utf8'));
+        if (parsed) {
+          return {
+            available: true,
+            date,
+            archive: parsed.archive,
+            result: 'verified',
+            collections: parsed.collections,
+            documents: parsed.documents,
+            indexes: parsed.indexes,
+            durationMs: null,
+            verificationOnly: true,
+            checks: parsed.checks,
+            note:
+              'VERIFICATION — dry-run only; no database restore performed. The archive was decrypted ' +
+              'and checked against its manifest; nothing was written to a database. Evidence is about ' +
+              'this archive only, not every archive in the bucket.',
+          };
+        }
+      } catch {
+        continue;
+      }
     }
   }
   return {
@@ -647,33 +786,7 @@ export async function getBackupReport(): Promise<BackupReport> {
   let durableRuns: BackupRun[] = [];
   let durableError: string | null = null;
   try {
-    durableRuns = (await listBackupRunRecords(25)).map((record) => ({
-      startedAt: record.startedAt,
-      finishedAt: record.finishedAt,
-      outcome: record.outcome,
-      archive: record.archive,
-      detail: record.detail,
-      runId: record.runId,
-      trigger: record.trigger,
-      sha256: record.sha256,
-      offsite: record.offsite,
-      sizeBytes: record.sizeBytes,
-      pruned: record.pruned,
-      deletions: record.deletions,
-      retention: record.retention,
-      provenance: record.provenance
-        ? {
-            source: record.provenance.source,
-            event: record.provenance.event,
-            dispatchSource: record.provenance.dispatchSource,
-            workflowRef: record.provenance.workflowRef,
-            platform: record.provenance.platform,
-          }
-        : null,
-      alert: record.alert
-        ? { kind: record.alert.kind, sentAt: record.alert.sentAt, error: record.alert.error }
-        : null,
-    }));
+    durableRuns = (await listBackupRunRecords(25)).map(mapBackupRunRecord);
   } catch (error) {
     durableError = (error as Error).message;
   }
@@ -724,12 +837,16 @@ export async function getBackupReport(): Promise<BackupReport> {
 
   if (!archiveDirExists) {
     warnings.push(
-      `The archive directory does not exist on this host (${config.archiveDir}). Backups are created on the machine that runs the scheduler, not on a deployed API instance.`,
+      process.platform === 'win32'
+        ? `The archive directory does not exist on this host (${config.archiveDir}). Backups are created on the machine that runs the scheduler.`
+        : `No archive directory on this API host (${config.archiveDir}). This is expected on a deployed API instance: the encrypted backups are created on the GitHub Actions runner and stored only in Cloudflare R2.`,
     );
   }
   if (!copyDirExists) {
     warnings.push(
-      `The off-machine copy directory does not exist on this host (${config.copyDir}); archive copies cannot be verified here.`,
+      process.platform === 'win32'
+        ? `The off-machine copy directory does not exist on this host (${config.copyDir}); archive copies cannot be verified here.`
+        : `No local copy directory on this API host (${config.copyDir}); the off-machine copy is Cloudflare R2, verified by the runner.`,
     );
   }
 
