@@ -23,13 +23,16 @@ import { it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  DISPATCH_SOURCE_WORKER,
   SCHEDULED_WORKFLOW_REF,
   readProvenance,
   deriveTrigger,
+  describeTrigger,
 } from '../scripts/backup/provenance.mjs';
 import { describeHeartbeat, heartbeatTarget, sendHeartbeat } from '../scripts/backup/heartbeat.mjs';
 import {
   SCHEDULED_WORKFLOW_REF_PATTERN,
+  attestDispatchedRun,
   attestScheduledRun,
   normaliseProvenance,
 } from '../src/services/backupProvenance.service.ts';
@@ -70,6 +73,18 @@ const LOCAL_ENV = { PATH: '/usr/bin' };
  * attestation rule exists to catch.
  */
 const GITHUB_SCHEDULED_PROVENANCE = { ...readProvenance(githubScheduleEnv()), platform: 'linux' };
+
+/** The environment a Cloudflare Worker dispatch actually has: workflow_dispatch + the marker. */
+function githubWorkerDispatchEnv(overrides = {}) {
+  return githubScheduleEnv({
+    GITHUB_EVENT_NAME: 'workflow_dispatch',
+    BACKUP_DISPATCH_SOURCE: DISPATCH_SOURCE_WORKER,
+    ...overrides,
+  });
+}
+
+/** A Worker-dispatched run AS A HOSTED RUNNER WOULD STORE IT. */
+const GITHUB_DISPATCHED_PROVENANCE = { ...readProvenance(githubWorkerDispatchEnv()), platform: 'linux' };
 
 it('captures a GitHub scheduled run identity, and invents nothing for a laptop', () => {
   const github = readProvenance(githubScheduleEnv());
@@ -112,6 +127,36 @@ it('the event decides the trigger under Actions, so a dispatch cannot claim SCHE
   assert.equal(deriveTrigger({ provenance: local }), 'UNKNOWN', 'a bare invocation claims nothing');
 });
 
+it('a Worker dispatch is DISPATCHED; a hand-started dispatch stays MANUAL, and local cannot claim DISPATCHED', () => {
+  const worker = readProvenance(githubWorkerDispatchEnv());
+  assert.equal(deriveTrigger({ provenance: worker, requested: 'SCHEDULED' }), 'DISPATCHED');
+  assert.equal(worker.dispatchSource, 'cloudflare-worker');
+
+  // A hand-started dispatch carries no marker (or an empty one): still MANUAL.
+  const hand = readProvenance(githubScheduleEnv({ GITHUB_EVENT_NAME: 'workflow_dispatch' }));
+  assert.equal(hand.dispatchSource, null);
+  assert.equal(deriveTrigger({ provenance: hand, requested: 'DISPATCHED' }), 'MANUAL');
+
+  const blank = readProvenance(githubScheduleEnv({ GITHUB_EVENT_NAME: 'workflow_dispatch', BACKUP_DISPATCH_SOURCE: '' }));
+  assert.equal(deriveTrigger({ provenance: blank, requested: 'DISPATCHED' }), 'MANUAL');
+
+  // The marker on a schedule event does not turn it into DISPATCHED, and a schedule stays SCHEDULED.
+  const scheduleWithMarker = readProvenance(githubScheduleEnv({ BACKUP_DISPATCH_SOURCE: DISPATCH_SOURCE_WORKER }));
+  assert.equal(deriveTrigger({ provenance: scheduleWithMarker, requested: 'MANUAL' }), 'SCHEDULED');
+
+  // A local process cannot claim DISPATCHED.
+  const local = readProvenance(LOCAL_ENV);
+  assert.equal(deriveTrigger({ provenance: local, requested: 'DISPATCHED' }), 'MANUAL');
+  assert.equal(deriveTrigger({ provenance: local, requested: 'dispatched' }), 'MANUAL');
+  // A local environment with a forged marker is still local.
+  const localMarker = readProvenance({ PATH: '/usr/bin', BACKUP_DISPATCH_SOURCE: DISPATCH_SOURCE_WORKER });
+  assert.equal(localMarker.source, 'local');
+  assert.equal(deriveTrigger({ provenance: localMarker, requested: 'DISPATCHED' }), 'MANUAL');
+
+  assert.equal(describeTrigger('DISPATCHED'), 'dispatched');
+  assert.equal(describeTrigger('SCHEDULED'), 'scheduled');
+});
+
 it('normalises a stored payload without promoting junk to evidence', () => {
   const normalised = normaliseProvenance({
     source: 'github-actions',
@@ -127,7 +172,18 @@ it('normalises a stored payload without promoting junk to evidence', () => {
   assert.equal(normalised.runAttempt, 2);
   assert.equal(normalised.runner.os, 'Linux');
   assert.equal(normalised.runner.arch, null);
+  assert.equal(normalised.dispatchSource, null, 'an absent marker is null, not a placeholder');
   assert.equal(Object.hasOwn(normalised, 'extra'), false);
+
+  const dispatched = normaliseProvenance({
+    source: 'github-actions',
+    event: 'workflow_dispatch',
+    runId: '46048680548',
+    sha: SHA,
+    platform: 'linux',
+    dispatchSource: ' cloudflare-worker ',
+  });
+  assert.equal(dispatched.dispatchSource, 'cloudflare-worker');
 
   assert.equal(normaliseProvenance(null), null);
   assert.equal(normaliseProvenance('nope'), null);
@@ -187,6 +243,72 @@ it('attests a genuine scheduled GitHub run and rejects each impostor for its own
   assert.ok(SCHEDULED_WORKFLOW_REF_PATTERN.test(WORKFLOW_REF));
   assert.ok(!SCHEDULED_WORKFLOW_REF_PATTERN.test(WORKFLOW_REF.replace('refs/heads/main', 'refs/heads/dev')));
   assert.ok(!SCHEDULED_WORKFLOW_REF_PATTERN.test(WORKFLOW_REF.replace('backup-daily.yml', 'other.yml')));
+});
+
+it('attests a genuine Worker dispatch and rejects each impostor for its own reason', () => {
+  assert.deepEqual(
+    attestDispatchedRun({ trigger: 'DISPATCHED', provenance: GITHUB_DISPATCHED_PROVENANCE }),
+    { attested: true, reason: null },
+  );
+
+  const cases = [
+    [{ trigger: 'SCHEDULED', provenance: GITHUB_SCHEDULED_PROVENANCE }, /does not claim a dispatched/],
+    [{ trigger: 'DISPATCHED', provenance: null }, /no provenance was recorded/],
+    [
+      { trigger: 'DISPATCHED', provenance: readProvenance(LOCAL_ENV) },
+      /not started by GitHub Actions/,
+    ],
+    [
+      // A scheduled run can never satisfy the DISPATCHED attestation: the event is decisive.
+      { trigger: 'DISPATCHED', provenance: readProvenance(githubScheduleEnv({ BACKUP_DISPATCH_SOURCE: DISPATCH_SOURCE_WORKER })) },
+      /recorded the event as schedule, not workflow_dispatch/,
+    ],
+    [
+      // A hand-started dispatch has no marker.
+      { trigger: 'DISPATCHED', provenance: readProvenance(githubScheduleEnv({ GITHUB_EVENT_NAME: 'workflow_dispatch' })) },
+      /dispatch source was missing, not cloudflare-worker/,
+    ],
+    [
+      { trigger: 'DISPATCHED', provenance: readProvenance(githubWorkerDispatchEnv({ BACKUP_DISPATCH_SOURCE: 'some-other-tool' })) },
+      /dispatch source was some-other-tool/,
+    ],
+    [
+      { trigger: 'DISPATCHED', provenance: readProvenance(githubWorkerDispatchEnv({ GITHUB_RUN_ID: 'not-a-run' })) },
+      /run id is missing or malformed/,
+    ],
+    [
+      { trigger: 'DISPATCHED', provenance: readProvenance(githubWorkerDispatchEnv({ GITHUB_SHA: 'shorts' })) },
+      /commit SHA is missing or malformed/,
+    ],
+    [
+      {
+        trigger: 'DISPATCHED',
+        provenance: readProvenance(
+          githubWorkerDispatchEnv({ GITHUB_WORKFLOW_REF: `nreffejzxc/inventory-ai/.github/workflows/backup-daily.yml@refs/heads/feature` }),
+        ),
+      },
+      /workflow reference does not name/,
+    ],
+    [
+      {
+        trigger: 'DISPATCHED',
+        provenance: readProvenance(
+          githubWorkerDispatchEnv({ GITHUB_WORKFLOW_REF: 'nreffejzxc/inventory-ai/.github/workflows/other.yml@refs/heads/main' }),
+        ),
+      },
+      /workflow reference does not name/,
+    ],
+    [
+      { trigger: 'DISPATCHED', provenance: { ...readProvenance(githubWorkerDispatchEnv()), platform: 'win32' } },
+      /platform was win32/,
+    ],
+  ];
+
+  for (const [input, expectation] of cases) {
+    const result = attestDispatchedRun(input);
+    assert.equal(result.attested, false, `expected refusal for ${JSON.stringify(input.provenance?.event ?? input.trigger)}`);
+    assert.match(result.reason, expectation);
+  }
 });
 
 /** A stored SUCCESS row with a verified archive, shaped exactly as the service produces it. */
@@ -271,6 +393,68 @@ it('reports "no claim at all" when no run has ever said SCHEDULED', async () => 
   });
   assert.equal(view.scheduledAttested, false);
   assert.match(view.attestationReason, /no run has claimed a scheduled execution/);
+  assert.equal(view.dispatchedAttested, false);
+  assert.match(view.dispatchedAttestationReason, /no run has claimed a dispatched execution/);
+});
+
+it('judges the dispatched claim separately, and counts DISPATCHED beside SCHEDULED in the 24 h cadence', async () => {
+  const dispatchedRow = (overrides = {}) =>
+    row({
+      runId: 'd15a7c40-0000-4000-8000-000000000001',
+      trigger: 'DISPATCHED',
+      offsite: 'verified',
+      provenance: GITHUB_DISPATCHED_PROVENANCE,
+      ...overrides,
+    });
+
+  // Two scheduled + two Worker-dispatched inside 24 h: the floor of four is met.
+  const at = (hoursAgo, rest) =>
+    row({
+      startedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000).toISOString(),
+      finishedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000 + 60_000).toISOString(),
+      ...rest,
+    });
+  const view = await readBackupFreshness({
+    now: NOW,
+    listRuns: async () => [
+      at(1, { offsite: 'verified', provenance: GITHUB_SCHEDULED_PROVENANCE }),
+      at(7, { offsite: 'verified', provenance: GITHUB_DISPATCHED_PROVENANCE, trigger: 'DISPATCHED', runId: 'd15a7c40-0000-4000-8000-000000000002' }),
+      at(13, { offsite: 'verified', provenance: GITHUB_SCHEDULED_PROVENANCE, runId: 'e546b5a7-1c00-4775-a8f5-97a5607f29c3' }),
+      at(19, { offsite: 'verified', provenance: GITHUB_DISPATCHED_PROVENANCE, trigger: 'DISPATCHED', runId: 'd15a7c40-0000-4000-8000-000000000003' }),
+    ],
+  });
+  assert.equal(view.scheduledAttested, true);
+  assert.equal(view.dispatchedAttested, true);
+  assert.equal(view.dispatchedAttestationReason, null);
+  assert.equal(view.dispatchedRunId, 'd15a7c40-0000-4000-8000-000000000002');
+  assert.equal(view.scheduledRunsLast24h, 2);
+  assert.equal(view.dispatchedRunsLast24h, 2);
+  assert.equal(view.automatedRunsLast24h, 4);
+  assert.equal(view.missedScheduledRuns, false);
+  assert.equal(view.scheduledCadenceDetail, null);
+
+  // A hand-started dispatch that somehow claims DISPATCHED is unattested, and a MANUAL run
+  // does not count toward the automated floor.
+  const unattested = await readBackupFreshness({
+    now: NOW,
+    listRuns: async () => [
+      at(1, { offsite: 'verified', provenance: GITHUB_SCHEDULED_PROVENANCE }),
+      at(2, { trigger: 'MANUAL', offsite: 'verified', provenance: readProvenance(githubScheduleEnv({ GITHUB_EVENT_NAME: 'workflow_dispatch' })) }),
+      dispatchedRow({
+        startedAt: new Date(NOW.getTime() - 3 * 3_600_000).toISOString(),
+        finishedAt: new Date(NOW.getTime() - 3 * 3_600_000 + 60_000).toISOString(),
+        provenance: readProvenance(githubScheduleEnv({ GITHUB_EVENT_NAME: 'workflow_dispatch' })),
+      }),
+    ],
+  });
+  assert.equal(unattested.dispatchedAttested, false);
+  assert.match(unattested.dispatchedAttestationReason, /dispatch source was missing/);
+  assert.equal(unattested.scheduledRunsLast24h, 1);
+  assert.equal(unattested.dispatchedRunsLast24h, 1);
+  assert.equal(unattested.automatedRunsLast24h, 2);
+  assert.equal(unattested.missedScheduledRuns, true);
+  assert.match(unattested.scheduledCadenceDetail, /2 of 4 automated runs landed/);
+  assert.match(unattested.scheduledCadenceDetail, /1 scheduled, 1 dispatched/);
 });
 
 /** The smallest Express response the handlers touch. */
@@ -336,6 +520,11 @@ it('a failed freshness read answers 503 with the attestation fields, never a par
   assert.equal(res.body.scheduledAttested, false);
   assert.equal(res.body.attestationReason, 'the backup freshness check could not run');
   assert.equal(res.body.scheduledRunId, null);
+  assert.equal(res.body.dispatchedAttested, false);
+  assert.equal(res.body.dispatchedAttestationReason, 'the backup freshness check could not run');
+  assert.equal(res.body.dispatchedRunId, null);
+  assert.equal(res.body.dispatchedRunsLast24h, 0);
+  assert.equal(res.body.automatedRunsLast24h, 0);
 });
 
 it('addresses /fail for failure and the bare URL for success', () => {

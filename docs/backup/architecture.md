@@ -321,6 +321,11 @@ with the provider's message instead of being reported as done.
 - `scheduledAttested` is a separate question: it is true only when the newest
   `SCHEDULED` claim carries GitHub provenance for this workflow file on
   `refs/heads/main`, a numeric run id, a 40-hex SHA and a Linux platform.
+  `dispatchedAttested` is the same proof for the newest `DISPATCHED` claim — a
+  Cloudflare Worker `workflow_dispatch` that carries the `dispatch_source:
+  cloudflare-worker` marker, recorded from the event, workflow reference and main ref.
+- The missed-schedule alarm counts `SCHEDULED + DISPATCHED` runs in the trailing 24
+  hours; a `MANUAL` run never counts.
 - `lastAlertError` explains a silent alert: the **newest run that needed one** (the
   newest non-`SUCCESS` row) had its alert rejected, with the provider's own answer
   clipped to 300 characters. An older rejection stops counting as soon as a later
@@ -481,6 +486,8 @@ connection is opened.
   Windows task that pointed at the wrapper had failed with `MODULE_NOT_FOUND`
   since 2026-12-05, and the task was deleted. `/api/health/backup` still publishes
   `scheduledAttested`, `attestationReason` and `attestedAt`; nothing polls them.
+  The same holds for the `dispatchedAttested` fields added with the Cloudflare Worker
+  scheduler.
 - **`mongodump`** — never invoked. The exporter is the project's own Node code.
 - **`gdrive:` / `gdrive2:` remotes** — retired with the Google Drive leg on
   2026-11-30. An `r2` remote is configured in the repository's `server/.env`

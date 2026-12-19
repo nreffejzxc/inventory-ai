@@ -1,0 +1,21 @@
+# The reliable six-hourly trigger for the encrypted backup.
+#
+# Cloudflare Cron Triggers run in UTC and this matches the feed's own intention: 00:05, 06:05,
+# 12:05 and 18:05. The minute is offset from the hour because GitHub's own documentation says
+# top-of-hour scheduling is the busiest window — this Worker does not queue behind GitHub's
+# scheduler at all, but the offset also keeps the backup's own log timeline unchanged.
+#
+# The GitHub token is NOT here. It is a Worker secret: `wrangler secret put GITHUB_TOKEN`.
+
+name = "inventoryai-backup-trigger"
+main = "worker.js"
+compatibility_date = "2026-12-13"
+workers_dev = true
+
+[triggers]
+crons = ["5 */6 * * *"]
+
+[vars]
+GITHUB_REPO = "nreffejzxc/inventory-ai"
+GITHUB_WORKFLOW = "backup-daily.yml"
+GITHUB_REF = "main"

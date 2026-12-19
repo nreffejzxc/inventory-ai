@@ -92,19 +92,30 @@ it('says an interrupted run has no result rather than calling it a failure', () 
   assert.ok(text.includes('the runner recorded no failure text'));
 });
 
-it('carries the scheduled cadence, and marks a short one', () => {
-  const cadence = { windowHours: 36, required: 4, scheduledRuns: 1, missed: true };
+it('carries the automated cadence, and marks a short one', () => {
+  const cadence = { windowHours: 36, required: 4, scheduledRuns: 1, dispatchedRuns: 0, automatedRuns: 1, missed: true };
   const { subject, text } = backupAlertMessage(RUN, 'FAILED', 120, cadence);
-  assert.ok(text.includes('Scheduled cadence: 1 of 4'));
+  assert.ok(text.includes('Automated cadence: 1 of 4'));
+  assert.ok(text.includes('(1 scheduled, 0 dispatched)'));
   assert.ok(text.includes('MISSED-RUN ALERT'));
   assert.ok(text.includes('/api/health/backup answers 503'));
   assert.match(subject, /scheduled cadence short/);
 });
 
-it('says the cadence is healthy without an alarm', () => {
-  const cadence = { windowHours: 36, required: 1, scheduledRuns: 2, missed: false };
+it('counts Worker-dispatched runs toward the cadence in the alert', () => {
+  // Two scheduled and two Worker-dispatched: the floor is met and there is no missed-run alarm.
+  const cadence = { windowHours: 24, required: 4, scheduledRuns: 2, dispatchedRuns: 2, automatedRuns: 4, missed: false };
   const { subject, text } = backupAlertMessage(RUN, 'FAILED', 120, cadence);
-  assert.ok(text.includes('Scheduled cadence: 2 of 1'));
+  assert.ok(text.includes('Automated cadence: 4 of 4'));
+  assert.ok(text.includes('(2 scheduled, 2 dispatched)'));
+  assert.doesNotMatch(text, /MISSED-RUN ALERT/);
+  assert.doesNotMatch(subject, /scheduled cadence short/);
+});
+
+it('says the cadence is healthy without an alarm', () => {
+  const cadence = { windowHours: 36, required: 1, scheduledRuns: 2, dispatchedRuns: 0, automatedRuns: 2, missed: false };
+  const { subject, text } = backupAlertMessage(RUN, 'FAILED', 120, cadence);
+  assert.ok(text.includes('Automated cadence: 2 of 1'));
   assert.doesNotMatch(text, /MISSED-RUN ALERT/);
   assert.doesNotMatch(subject, /scheduled cadence short/);
 });
@@ -159,7 +170,7 @@ it('delivers the cadence read from the run history', async () => {
   });
   const result = await deliverBackupAlert(RUN.runId, 'FAILED', value);
   assert.equal(result.sent, true);
-  assert.match(sent.text, /Scheduled cadence: 0 of \d+/);
+  assert.match(sent.text, /Automated cadence: 0 of \d+/);
   assert.match(sent.text, /MISSED-RUN ALERT/);
 });
 

@@ -23,7 +23,7 @@
  * without parsing a reason.
  */
 import { listBackupRunRecords, type BackupRunRecord } from './backupRuns.service.ts';
-import { attestScheduledRun } from './backupProvenance.service.ts';
+import { attestDispatchedRun, attestScheduledRun } from './backupProvenance.service.ts';
 
 /** One missed daily run plus slack: the schedule is daily, the alarm is not. */
 export const DEFAULT_BACKUP_MAX_AGE_HOURS = 30;
@@ -37,12 +37,11 @@ export const DEFAULT_BACKUP_MAX_AGE_HOURS = 30;
  * deliveries still answered 200, and the console showed "1 / 1" next to "the cron asks for
  * 4/day". The floor is now the promise itself.
  *
- * WHAT THIS COSTS. GitHub's scheduler is best-effort and this repository currently lands 1.4-1.7
- * deliveries a day, so the endpoint answers 503 until delivery improves. That is the intended
- * report — the workflow promises four, the schedule delivers fewer, and an operator should see
- * it. The archive's own freshness (30 h) remains the separate test of whether a restorable copy
- * exists, so a short cadence does not hide a good archive; it reports that fewer recovery points
- * exist than promised.
+ * CADENCE COUNTS AUTOMATED DELIVERIES. The floor is judged against `SCHEDULED + DISPATCHED`
+ * runs: both are unattended deliveries from the backup workflow (the GitHub `schedule` event
+ * and the Cloudflare Worker's `workflow_dispatch`), and the two counts stay separately
+ * reported so the reader can tell which scheduler produced them. A manual recovery run still
+ * counts for neither.
  *
  * Override with `BACKUP_SCHEDULED_RUNS_REQUIRED_24H` when the promise changes.
  */
@@ -54,7 +53,12 @@ export const SCHEDULED_CADENCE_WINDOW_HOURS = 24;
 export type ScheduledCadence = {
   windowHours: number;
   required: number;
+  /** `SCHEDULED` runs (GitHub `schedule` event) that landed in the trailing window. */
   scheduledRuns: number;
+  /** `DISPATCHED` runs (Cloudflare Worker `workflow_dispatch`) in the trailing window. */
+  dispatchedRuns: number;
+  /** `SCHEDULED + DISPATCHED`: the unattended deliveries judged against `required`. */
+  automatedRuns: number;
   missed: boolean;
 };
 
@@ -86,10 +90,25 @@ export type BackupFreshnessView = {
   attestationReason: string | null;
   attestedAt: string | null;
   scheduledRunId: string | null;
-  /** SCHEDULED runs that landed in the trailing 24 hours, and the floor they are judged against. */
+  /**
+   * Whether the newest run that CLAIMS a Worker-dispatched execution can be proved to have come
+   * from the Cloudflare Worker's `workflow_dispatch` on this workflow file and main. Separate
+   * from the scheduled attestation: a Worker dispatch cannot prove the GitHub schedule, and a
+   * scheduled run cannot prove the Worker.
+   */
+  dispatchedAttested: boolean;
+  dispatchedAttestationReason: string | null;
+  dispatchedAttestedAt: string | null;
+  dispatchedRunId: string | null;
+  /**
+   * SCHEDULED and DISPATCHED runs that landed in the trailing 24 hours, their total, and the
+   * floor: the alarm is judged on the automated total (SCHEDULED + DISPATCHED).
+   */
   scheduledRunsLast24h: number;
+  dispatchedRunsLast24h: number;
+  automatedRunsLast24h: number;
   scheduledRunsRequired24h: number;
-  /** True when fewer than the floor landed; the route answers 503 so the alarm fires. */
+  /** True when fewer than the floor of automated runs landed; the route answers 503 so the alarm fires. */
   missedScheduledRuns: boolean;
   /** A sentence naming the shortfall, or null when the cadence is healthy. */
   scheduledCadenceDetail: string | null;
@@ -106,12 +125,14 @@ function positiveInteger(value: unknown, fallback: number): number {
 }
 
 /**
- * How many scheduled executions landed in the trailing window.
+ * How many automated executions landed in the trailing window.
  *
- * Only `trigger: 'SCHEDULED'` rows count: a manual recovery run proves the pipeline works but
- * says nothing about the schedule, and counting it would hide a schedule that stopped landing.
- * A run is placed by its completion time (or its start when it never finished), because that
- * is when its archive became available to a restore.
+ * `SCHEDULED` (GitHub `schedule` event) and `DISPATCHED` (Cloudflare Worker `workflow_dispatch`)
+ * rows both count; they are reported separately and summed into `automatedRuns`. Any other
+ * trigger — a manual recovery run, a console run, an unknown legacy label — does not count: it
+ * proves the pipeline works but says nothing about the automated schedule, and counting it
+ * would hide a schedule that stopped landing. A run is placed by its completion time (or its
+ * start when it never finished), because that is when its archive became available to a restore.
  */
 /** The fields the cadence needs; a console row may leave the trigger unset. */
 export type CadenceRun = {
@@ -126,16 +147,20 @@ export function scheduledCadence(
   required = positiveInteger(process.env.BACKUP_SCHEDULED_RUNS_REQUIRED_24H, DEFAULT_SCHEDULED_RUNS_REQUIRED_24H),
 ): ScheduledCadence {
   const windowStart = now.getTime() - SCHEDULED_CADENCE_WINDOW_HOURS * 3_600_000;
-  const scheduledRuns = (runs ?? []).filter((run) => {
-    if (run.trigger !== 'SCHEDULED') return false;
+  const inWindow = (runs ?? []).filter((run) => {
     const at = Date.parse(run.finishedAt ?? run.startedAt);
     return Number.isFinite(at) && at >= windowStart && at <= now.getTime();
-  }).length;
+  });
+  const scheduledRuns = inWindow.filter((run) => run.trigger === 'SCHEDULED').length;
+  const dispatchedRuns = inWindow.filter((run) => run.trigger === 'DISPATCHED').length;
+  const automatedRuns = scheduledRuns + dispatchedRuns;
   return {
     windowHours: SCHEDULED_CADENCE_WINDOW_HOURS,
     required,
     scheduledRuns,
-    missed: scheduledRuns < required,
+    dispatchedRuns,
+    automatedRuns,
+    missed: automatedRuns < required,
   };
 }
 
@@ -176,7 +201,13 @@ export async function readBackupFreshness({
     attestationReason: null,
     attestedAt: null,
     scheduledRunId: null,
+    dispatchedAttested: false,
+    dispatchedAttestationReason: null,
+    dispatchedAttestedAt: null,
+    dispatchedRunId: null,
     scheduledRunsLast24h: 0,
+    dispatchedRunsLast24h: 0,
+    automatedRunsLast24h: 0,
     scheduledRunsRequired24h: DEFAULT_SCHEDULED_RUNS_REQUIRED_24H,
     missedScheduledRuns: false,
     scheduledCadenceDetail: null,
@@ -194,6 +225,8 @@ export async function readBackupFreshness({
       // With no readable history the cadence cannot be counted; the detail says that rather
       // than claiming a healthy number that was never observed.
       scheduledRunsLast24h: 0,
+      dispatchedRunsLast24h: 0,
+      automatedRunsLast24h: 0,
       // The configured floor still applies: an unreadable history must not also misreport
       // the threshold an operator set.
       scheduledRunsRequired24h: positiveInteger(
@@ -202,7 +235,7 @@ export async function readBackupFreshness({
       ),
       missedScheduledRuns: true,
       scheduledCadenceDetail:
-        'the backup run history could not be read, so the scheduled cadence cannot be counted',
+        'the backup run history could not be read, so the automated cadence cannot be counted',
     };
   }
 
@@ -237,14 +270,30 @@ export async function readBackupFreshness({
     scheduledRunId: scheduledClaim ? scheduledClaim.runId : null,
   };
 
+  // The same rule for the Worker-dispatched claim: judged on the newest run that makes it, so
+  // an older unattested claim cannot hide behind a newer scheduled run and vice versa.
+  const dispatchedClaim = runs.find((run) => run.trigger === 'DISPATCHED') ?? null;
+  const dispatchedAttestation = dispatchedClaim
+    ? attestDispatchedRun(dispatchedClaim)
+    : { attested: false, reason: 'no run has claimed a dispatched execution' };
+  const dispatched = {
+    dispatchedAttested: dispatchedAttestation.attested,
+    dispatchedAttestationReason: dispatchedAttestation.reason,
+    dispatchedAttestedAt: dispatchedClaim ? (dispatchedClaim.finishedAt ?? dispatchedClaim.startedAt) : null,
+    dispatchedRunId: dispatchedClaim ? dispatchedClaim.runId : null,
+  };
+
   const cadence = scheduledCadence(runs, now);
   const cadenceFields = {
     scheduledRunsLast24h: cadence.scheduledRuns,
+    dispatchedRunsLast24h: cadence.dispatchedRuns,
+    automatedRunsLast24h: cadence.automatedRuns,
     scheduledRunsRequired24h: cadence.required,
     missedScheduledRuns: cadence.missed,
     scheduledCadenceDetail: cadence.missed
-      ? `${cadence.scheduledRuns} of ${cadence.required} scheduled runs landed in the last ` +
-        `${cadence.windowHours} hours; the schedule promises ${cadence.required} a day.`
+      ? `${cadence.automatedRuns} of ${cadence.required} automated runs landed in the last ` +
+        `${cadence.windowHours} hours (${cadence.scheduledRuns} scheduled, ${cadence.dispatchedRuns} dispatched); ` +
+        `the schedule promises ${cadence.required} a day.`
       : null,
   };
 
@@ -255,6 +304,7 @@ export async function readBackupFreshness({
       lastAlertError,
       alertingHealthy,
       ...scheduled,
+      ...dispatched,
       ...cadenceFields,
       state: 'missing',
       fresh: false,
@@ -285,6 +335,7 @@ export async function readBackupFreshness({
     lastAlertError,
     alertingHealthy,
     ...scheduled,
+    ...dispatched,
     ...cadenceFields,
   };
 }

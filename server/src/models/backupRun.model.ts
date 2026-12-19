@@ -47,6 +47,7 @@ const provenanceSchema = new Schema(
     },
     host: { type: String, default: null },
     platform: { type: String, default: null },
+    dispatchSource: { type: String, default: null },
   },
   { _id: false },
 );
@@ -90,7 +91,7 @@ const backupRunSchema = new Schema(
     runId: { type: String, required: true, unique: true },
     trigger: {
       type: String,
-      enum: ['SCHEDULED', 'MANUAL', 'CONSOLE', 'UNKNOWN'],
+      enum: ['SCHEDULED', 'DISPATCHED', 'MANUAL', 'CONSOLE', 'UNKNOWN'],
       default: 'SCHEDULED',
     },
     startedAt: { type: Date, required: true },

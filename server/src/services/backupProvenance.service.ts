@@ -24,6 +24,14 @@ export const SCHEDULED_WORKFLOW_FILE = '.github/workflows/backup-daily.yml';
 /** The branch a scheduled run must come from. */
 export const SCHEDULED_WORKFLOW_REF = 'refs/heads/main';
 
+/**
+ * The `dispatch_source` input the Cloudflare Worker sends with its `workflow_dispatch`.
+ * A dispatched run is only attested as `DISPATCHED` when GitHub recorded the event as
+ * `workflow_dispatch` AND this marker is present in provenance. The marker is written by the
+ * workflow from the dispatch input, so a hand-started dispatch with no marker stays MANUAL.
+ */
+export const DISPATCH_SOURCE_WORKER = 'cloudflare-worker';
+
 const RUN_ID_PATTERN = /^\d{6,}$/;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 
@@ -53,6 +61,8 @@ export type BackupRunProvenance = {
   runner: { name: string | null; os: string | null; arch: string | null } | null;
   host: string | null;
   platform: string | null;
+  /** The `dispatch_source` marker the workflow received, when the event was a dispatch. */
+  dispatchSource: string | null;
 };
 
 export type ScheduledAttestation = {
@@ -102,6 +112,7 @@ export function normaliseProvenance(input: unknown): BackupRunProvenance | null 
       : null,
     host: clip(raw.host, 120),
     platform: clip(raw.platform, 40),
+    dispatchSource: clip(raw.dispatchSource, 40),
   };
 }
 
@@ -164,10 +175,81 @@ export function attestScheduledRun(input: {
   return { attested: true, reason: null };
 }
 
+/**
+ * The verdict for one stored DISPATCHED claim.
+ *
+ * A DISPATCHED run is one the Cloudflare Worker dispatched via `workflow_dispatch`. GitHub's
+ * event, workflow reference, run id, SHA and platform prove the execution came from this
+ * workflow on main; the `dispatch_source` marker the Worker sends in the dispatch input and the
+ * workflow copies into provenance proves the caller declared itself the Worker. A hand-started
+ * `workflow_dispatch` has no marker and is recorded as MANUAL, so it never reaches this check.
+ * The event check is the decisive one: a `schedule` event cannot claim DISPATCHED, and the
+ * message names the event GitHub actually recorded.
+ */
+export function attestDispatchedRun(input: {
+  trigger?: string | null;
+  provenance?: BackupRunProvenance | null;
+  host?: string | null;
+}): ScheduledAttestation {
+  const trigger = String(input.trigger ?? 'UNKNOWN').toUpperCase();
+  if (trigger !== 'DISPATCHED') {
+    return { attested: false, reason: `the run does not claim a dispatched execution (trigger ${trigger})` };
+  }
+
+  const provenance = input.provenance ?? null;
+  if (!provenance) {
+    return {
+      attested: false,
+      reason:
+        'no provenance was recorded for this run — the DISPATCHED label is unproved (written before provenance was captured, or by a caller that could not state its origin)',
+    };
+  }
+  if (provenance.source !== 'github-actions') {
+    const where = provenance.platform ?? input.host ?? 'an unidentified host';
+    return {
+      attested: false,
+      reason: `the run was not started by GitHub Actions (source ${provenance.source ?? 'unknown'}, platform ${where})`,
+    };
+  }
+  if (provenance.event !== 'workflow_dispatch') {
+    return {
+      attested: false,
+      reason: `GitHub recorded the event as ${provenance.event ?? 'unknown'}, not workflow_dispatch`,
+    };
+  }
+  if (provenance.dispatchSource !== DISPATCH_SOURCE_WORKER) {
+    return {
+      attested: false,
+      reason: `the dispatch source was ${provenance.dispatchSource ?? 'missing'}, not ${DISPATCH_SOURCE_WORKER}`,
+    };
+  }
+  if (!RUN_ID_PATTERN.test(provenance.runId ?? '')) {
+    return { attested: false, reason: 'the GitHub run id is missing or malformed' };
+  }
+  if (!SHA_PATTERN.test((provenance.sha ?? '').toLowerCase())) {
+    return { attested: false, reason: 'the commit SHA is missing or malformed' };
+  }
+  if (!SCHEDULED_WORKFLOW_REF_PATTERN.test(provenance.workflowRef ?? '')) {
+    return {
+      attested: false,
+      reason: `the workflow reference does not name ${SCHEDULED_WORKFLOW_FILE} on ${SCHEDULED_WORKFLOW_REF}`,
+    };
+  }
+  if (provenance.platform && provenance.platform !== 'linux') {
+    return {
+      attested: false,
+      reason: `the platform was ${provenance.platform}; a GitHub-hosted runner is linux`,
+    };
+  }
+  return { attested: true, reason: null };
+}
+
 export default {
   SCHEDULED_WORKFLOW_FILE,
   SCHEDULED_WORKFLOW_REF,
   SCHEDULED_WORKFLOW_REF_PATTERN,
+  DISPATCH_SOURCE_WORKER,
   attestScheduledRun,
+  attestDispatchedRun,
   normaliseProvenance,
 };

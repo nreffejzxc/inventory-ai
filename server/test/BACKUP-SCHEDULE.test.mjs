@@ -61,18 +61,22 @@ describe('the workflow schedule', () => {
     assert.match(schedule.reason ?? '', /No workflow file/);
   });
 
-  it('counts only SCHEDULED runs inside the window', () => {
+  it('counts SCHEDULED and DISPATCHED runs inside the window as automated deliveries', () => {
     const now = new Date('2026-12-09T18:00:00Z');
     const runs = [
       { startedAt: '2026-12-09T03:30:00Z', trigger: 'SCHEDULED' },
       { startedAt: '2026-12-08T17:56:00Z', trigger: 'SCHEDULED' },
+      { startedAt: '2026-12-09T09:05:00Z', trigger: 'DISPATCHED' },
       { startedAt: '2026-12-09T17:51:00Z', trigger: 'MANUAL' },
       { startedAt: '2026-11-01T00:00:00Z', trigger: 'SCHEDULED' },
     ];
     const observed = observedCadence(runs, now, 7);
     assert.equal(observed.scheduledRuns, 2);
-    assert.equal(observed.perDay, 0.29);
-    assert.equal(observed.lastScheduledAt, '2026-12-09T03:30:00Z');
+    assert.equal(observed.dispatchedRuns, 1);
+    assert.equal(observed.automatedRuns, 3);
+    assert.equal(observed.perDay, 0.43);
+    assert.equal(observed.lastScheduledAt, '2026-12-09T09:05:00Z');
+    assert.match(observed.detail, /3 automated run\(s\) in the last 7 days \(2 scheduled, 1 dispatched; 0\.43\/day\)/);
   });
 
   it('says so when no scheduled run landed in the window', () => {
@@ -177,5 +181,43 @@ describe('the retention policy', () => {
     );
     assert.match(workflow, new RegExp(`--max-age-days=${RETENTION_MAX_AGE_DAYS}\\b`));
     assert.match(workflow, new RegExp(`--recent=${RETENTION_RECENT}\\b`));
+  });
+});
+
+describe('the Worker scheduler', () => {
+  it('sends the dispatch_source marker that the workflow copies into provenance', async () => {
+    const { DISPATCH_SOURCE, dispatchBackup } = await import('../../.github/backup-trigger/worker.js');
+    let sent = null;
+    const result = await dispatchBackup({
+      env: { GITHUB_TOKEN: 'test-token-not-a-real-secret', GITHUB_REPO: 'nreffejzxc/inventory-ai', GITHUB_WORKFLOW: 'backup-daily.yml', GITHUB_REF: 'main' },
+      now: new Date('2026-12-19T00:05:00Z'),
+      fetchImpl: async (url, init) => {
+        sent = { url, init };
+        return { status: 204 };
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.status, 204);
+    assert.match(sent.url, /\/repos\/nreffejzxc\/inventory-ai\/actions\/workflows\/backup-daily\.yml\/dispatches$/);
+    assert.equal(sent.init.method, 'POST');
+    assert.deepEqual(JSON.parse(sent.init.body), { ref: 'main', inputs: { dispatch_source: 'cloudflare-worker' } });
+    assert.equal(DISPATCH_SOURCE, 'cloudflare-worker');
+    // The token is sent as a header and never in the body or the result.
+    assert.equal(sent.init.headers.authorization, 'Bearer test-token-not-a-real-secret');
+    assert.ok(!JSON.stringify(result).includes('test-token-not-a-real-secret'));
+  });
+
+  it('keeps the hourly GitHub cron as the fallback and the 5-hour duplicate guard', () => {
+    const workflow = readFileSync(path.join(repoRoot, '.github', 'workflows', 'backup-daily.yml'), 'utf8');
+    assert.match(workflow, /\n\s{2}schedule:[\s\S]{0,900}?- cron: '5 \* \* \* \*'/);
+    assert.match(workflow, /--skip-if-recent=5/);
+    const wrangler = readFileSync(path.join(repoRoot, '.github', 'backup-trigger', 'wrangler.toml'), 'utf8');
+    assert.match(wrangler, /crons = \["5 \*\/6 \* \* \*"\]/);
+    // The token is a Worker secret, never a var in this file (only the comment may name it).
+    const wranglerSettings = wrangler
+      .split(/\r?\n/)
+      .filter((line) => !line.trimStart().startsWith('#'))
+      .join('\n');
+    assert.doesNotMatch(wranglerSettings, /GITHUB_TOKEN/);
   });
 });

@@ -128,6 +128,7 @@ but a lost or wiped laptop still takes the only copy of it.
 | Real restore / `backup:drill` | Documents, counts and (v2) indexes come back | That production can be restored — no supported path exists |
 | GitHub run record `offsite: verified` | The archive was re-downloaded from **every configured destination** and matched its sidecar | That the archive was decrypted or restored |
 | `scheduledAttested` | The newest `SCHEDULED` claim came from this workflow file on `main`, via a GitHub `schedule` event on Linux | That the backup content is good |
+| `dispatchedAttested` | The newest `DISPATCHED` claim came from this workflow file on `main`, via a `workflow_dispatch` marked `dispatch_source: cloudflare-worker` on Linux | That the Worker really made the call (the marker is a dispatch input; the GitHub event and workflow reference are checked) or that the backup content is good |
 | `lastAlertError` / `alertingHealthy` | The newest run that needed an alert had it rejected by the mail provider, and with what answer, clipped to 300 characters; the route answers 503 while that is true | That any alert reached the operator, or anything about the archive |
 | Healthchecks.io ping | A run reached the point after a verified archive and a written record | That the archive is restorable |
 

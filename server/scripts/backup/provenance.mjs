@@ -20,13 +20,14 @@ import os from 'node:os';
 // renamed workflow file could satisfy one half of the check while the other half kept
 // accepting the old name; a re-export cannot drift.
 import {
+  DISPATCH_SOURCE_WORKER,
   SCHEDULED_WORKFLOW_FILE,
   SCHEDULED_WORKFLOW_REF,
 } from '../../src/services/backupProvenance.service.ts';
 
-export { SCHEDULED_WORKFLOW_FILE, SCHEDULED_WORKFLOW_REF };
+export { DISPATCH_SOURCE_WORKER, SCHEDULED_WORKFLOW_FILE, SCHEDULED_WORKFLOW_REF };
 
-const TRIGGERS = new Set(['SCHEDULED', 'MANUAL', 'CONSOLE', 'UNKNOWN']);
+const TRIGGERS = new Set(['SCHEDULED', 'DISPATCHED', 'MANUAL', 'CONSOLE', 'UNKNOWN']);
 
 function text(value, max = 200) {
   const raw = String(value ?? '').trim();
@@ -78,6 +79,9 @@ export function readProvenance(env = process.env) {
     },
     host: hostname,
     platform: text(process.platform, 40),
+    // The marker the workflow copies from the `dispatch_source` dispatch input. Absent on a
+    // `schedule` event and on a hand-started dispatch, so it is null rather than guessed.
+    dispatchSource: text(env.BACKUP_DISPATCH_SOURCE, 40),
   };
 }
 
@@ -89,20 +93,32 @@ export function readProvenance(env = process.env) {
  * That closes the second route to a false claim — the workflow used to set
  * `BACKUP_TRIGGER: SCHEDULED` in the same step for both triggers.
  *
- * Everywhere else `SCHEDULED` is REFUSED, not merely unproved. Attestation requires the
- * GitHub run id, event, workflow reference and main ref, so no local process can ever
- * satisfy it: honouring `--trigger=SCHEDULED` or `BACKUP_TRIGGER=SCHEDULED` there would
- * only write a row that every reader has to reject. The run is recorded as `MANUAL` —
- * the same label a hand-started run gets — and the refusal is logged, so the outcome is
- * visible rather than silent. The backup itself is unaffected.
+ * A `workflow_dispatch` that carries the Worker's `dispatch_source` marker (copied from the
+ * dispatch input into provenance by the workflow) may claim DISPATCHED — the distinct label
+ * for a Worker-initiated dispatch. A hand-started dispatch has no marker and stays MANUAL;
+ * SCHEDULED remains exclusive to the GitHub `schedule` event.
+ *
+ * Everywhere else `SCHEDULED` and `DISPATCHED` are REFUSED, not merely unproved. Attestation
+ * requires the GitHub run id, event, workflow reference and main ref, so no local process can
+ * ever satisfy it: honouring `--trigger=SCHEDULED` or `BACKUP_TRIGGER=SCHEDULED` there would
+ * only write a row that every reader has to reject. The run is recorded as `MANUAL` — the
+ * same label a hand-started run gets — and the refusal is logged, so the outcome is visible
+ * rather than silent. The backup itself is unaffected.
  */
 export function deriveTrigger({ provenance, requested }) {
   if (provenance?.source === 'github-actions') {
-    return provenance.event === 'schedule' ? 'SCHEDULED' : 'MANUAL';
+    if (provenance.event === 'schedule') return 'SCHEDULED';
+    if (
+      provenance.event === 'workflow_dispatch' &&
+      provenance.dispatchSource === DISPATCH_SOURCE_WORKER
+    ) {
+      return 'DISPATCHED';
+    }
+    return 'MANUAL';
   }
   const wanted = String(requested ?? 'UNKNOWN').toUpperCase();
-  // The one trigger a local execution may not claim, whatever it asks for.
-  if (wanted === 'SCHEDULED') return 'MANUAL';
+  // The triggers a local execution may not claim, whatever it asks for.
+  if (wanted === 'SCHEDULED' || wanted === 'DISPATCHED') return 'MANUAL';
   return TRIGGERS.has(wanted) ? wanted : 'UNKNOWN';
 }
 
@@ -111,6 +127,8 @@ export function describeTrigger(trigger) {
   switch (trigger) {
     case 'SCHEDULED':
       return 'scheduled';
+    case 'DISPATCHED':
+      return 'dispatched';
     case 'MANUAL':
       return 'manual';
     case 'CONSOLE':
@@ -120,4 +138,11 @@ export function describeTrigger(trigger) {
   }
 }
 
-export default { SCHEDULED_WORKFLOW_FILE, SCHEDULED_WORKFLOW_REF, readProvenance, deriveTrigger, describeTrigger };
+export default {
+  DISPATCH_SOURCE_WORKER,
+  SCHEDULED_WORKFLOW_FILE,
+  SCHEDULED_WORKFLOW_REF,
+  readProvenance,
+  deriveTrigger,
+  describeTrigger,
+};
