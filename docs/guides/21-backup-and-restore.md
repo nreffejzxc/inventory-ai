@@ -618,7 +618,7 @@ Cloudflare R2, the only offsite destination since 2026-11-30.
 
 | What | How |
 | --- | --- |
-| When | `schedule: '5 */6 * * *'` — 00:05, 06:05, 12:05, 18:05 UTC, four runs a day — plus `workflow_dispatch` for a manual run |
+| When | **Cloudflare Worker** (`.github/backup-trigger/`, Cron Trigger `5 */6 * * *` — 00:05, 06:05, 12:05, 18:05 UTC) calls `workflow_dispatch` with the `dispatch_source: cloudflare-worker` marker → a `DISPATCHED` run. **GitHub `schedule: '5 * * * *'`** is the hourly fallback → a `SCHEDULED` run. A hand-started `workflow_dispatch` has no marker → `MANUAL`. The Worker section below names the owner-only token step |
 | Trigger delay | GitHub fires scheduled workflows late — measured **9.5–12 h** on this repository's own `typescript-7-watch`. A 30-hour freshness alarm tolerates that; a strict 03:00 promise would not. The lateness does not collapse the cadence, because the guard is an interval (below), not a day |
 | Dump | the existing `backup:db` (driver-based, no `mongodump`), verified against its manifest before encryption |
 | Encryption | `backup:db:encrypted`, public key only, to whatever fingerprint `BACKUP_GPG_RECIPIENT` holds |
@@ -634,6 +634,49 @@ Cloudflare R2, the only offsite destination since 2026-11-30.
 > The old `gdrive2:InventoryAI-Backups` folder still holds every archive written before 2026-11-30
 > and remains readable for those; nothing new is written to it.
 
+#### The Cloudflare Worker scheduler — `DISPATCHED` runs
+
+GitHub's `schedule` event is best effort: the hourly tick delivered 7 runs in the 48 hours measured
+2026-12-16 → 2026-12-18 against 8 expected, and the trailing-24-hour count fell below the floor
+between deliveries. A `workflow_dispatch` starts immediately, so `.github/backup-trigger/` holds a
+Cloudflare Worker with a Cron Trigger at `5 */6 * * *` that dispatches `backup-daily.yml` on `main`
+every six hours. The GitHub hourly cron stays in place as the fallback, and `--skip-if-recent=5`
+keeps the two from producing duplicate archives.
+
+| Piece | Value |
+| --- | --- |
+| `worker.js` | `POST /repos/nreffejzxc/inventory-ai/actions/workflows/backup-daily.yml/dispatches` with `{ref: 'main', inputs: {dispatch_source: 'cloudflare-worker'}}` |
+| `wrangler.toml` | `crons = ["5 */6 * * *"]` (UTC: 00:05, 06:05, 12:05, 18:05), the repository, workflow and ref as plain vars, and **no token** |
+| The only secret | `GITHUB_TOKEN` — a fine-grained token scoped to the single repository `nreffejzxc/inventory-ai` with **Actions: write** and no other permission, with an expiry date. Stored as a Worker secret (`wrangler secret put GITHUB_TOKEN`), never in a file, a commit, a repo secret or a log line |
+| Status | `GET /` answers `{"configured":true,"configured":…,"dispatchSource":"cloudflare-worker",…}`, or **503** when the token is not set. It reports configuration only, never the token |
+| Provenance | the workflow copies `github.event.inputs.dispatch_source` into `BACKUP_DISPATCH_SOURCE`; the runner derives `DISPATCHED` only when the event is `workflow_dispatch` and the marker is `cloudflare-worker`; `scheduledAttested` stays SCHEDULED-only, and `dispatchedAttested` proves the dispatched claim from the GitHub event, workflow reference on `main`, run id, SHA and Linux platform |
+
+**Activation needs owner-only steps** (a production credential is not the agent's to issue):
+
+0. **Owner only:** create a fine-grained token for `nreffejzxc/inventory-ai` with **Actions: write**
+   only and no other repository permission, with an expiry date. Authenticate Wrangler once as well:
+   `npx wrangler login`, or export a `CLOUDFLARE_API_TOKEN` holding **Workers Scripts: Edit**.
+1. **Deploy the Worker first** (the secret can only attach to an existing script):
+
+   ```sh
+   cd .github/backup-trigger && npx wrangler deploy
+   ```
+
+2. **Then store the token as a Worker secret** (the value is read from the prompt, never from a file
+   in the repository):
+
+   ```sh
+   npx wrangler secret put GITHUB_TOKEN
+   ```
+
+Between step 1 and step 2 the status endpoint answers HTTP 503 with `"configured": false` and the
+note `GITHUB_TOKEN is not set, so the Cron Trigger cannot dispatch.` The cron is registered, and
+each attempt logs `GITHUB_TOKEN is not set on this Worker`. The first `200` from `GET /` is the
+proof that the secret is in place. `npx wrangler tail` shows one `backup-trigger OK 204 dispatched
+main` line per delivery; the next `backup_runs` row carries `trigger: "DISPATCHED"` and
+`provenance.dispatchSource: "cloudflare-worker"`. **Until the token exists the Worker is deployed
+but not dispatching, and the cadence stays at whatever GitHub delivers.**
+
 #### What Backups & Restore shows
 
 Every figure on that page is read, not typed in. The cards come from the record the runner writes,
@@ -641,8 +684,9 @@ and the workflow panel comes from GitHub itself.
 
 | Card or panel | What it reads |
 | --- | --- |
-| Schedule (GitHub) and Next scheduled (UTC) | the cron in `.github/workflows/backup-daily.yml`, and the next minute it fires. This is the **intent**: GitHub delivers late or skips a delivery, so read it next to **Delivered (7d)** |
-| Delivered (7d) | the `SCHEDULED` rows in `backup_runs` for the last seven days, as a rate per day, beside the four a day the cron asks for |
+| Schedule (GitHub) and Next GitHub cron (UTC) | the hourly fallback cron in `.github/workflows/backup-daily.yml`, the next minute it fires (shown in UTC), and the Worker's six-hourly dispatch beside it. This is the **intent**: GitHub cron deliveries arrive late or are skipped, so read it next to **Delivered (7d)** and **Automated runs (24h)** |
+| Delivered (7d) | the `SCHEDULED` and `DISPATCHED` rows in `backup_runs` for the last seven days, as a rate per day with the two trigger types stated, beside the four a day the workflow asks for |
+| Automated runs (24h) | the automated deliveries in the trailing 24 hours (`SCHEDULED + DISPATCHED`) against the four-a-day floor, with the two counts stated; the alarm `/api/health/backup` answers 503 for the same condition |
 | Destination, Freshness, Alerts | the recorded R2 remote, the same verdict `/api/health/backup` answers, and whether the last alert was delivered |
 | Key expiry | the public key's own expiration date, read through a throwaway GnuPG home — never key material |
 | Restore drill | the newest `drill-report.json` in `docs/evidence`, with its archive, counts and duration |
@@ -787,11 +831,15 @@ overall:
 | `scheduledAttested` | `true` only when that claim is proved: `source: github-actions`, `event: schedule`, a numeric run id, a 40-character SHA, `workflowRef` naming `.github/workflows/backup-daily.yml` on `refs/heads/main`, and `platform: linux` |
 | `attestationReason` | Why it is `false` — no claim yet, no provenance recorded, not from GitHub Actions, the event was `workflow_dispatch`, a malformed run id or SHA, a different workflow file or branch, or a non-Linux platform. `null` when attested |
 | `scheduledRunId`, `attestedAt` | Which run was judged, and when it finished |
+| `dispatchedAttested` | The same proof for the newest run that claims `DISPATCHED` (a Cloudflare Worker `workflow_dispatch`): `source: github-actions`, `event: workflow_dispatch`, `provenance.dispatchSource: cloudflare-worker`, a numeric run id, a 40-character SHA, `workflowRef` naming `.github/workflows/backup-daily.yml` on `refs/heads/main`, and `platform: linux`. A `schedule` event can never satisfy it |
+| `dispatchedAttestationReason`, `dispatchedRunId`, `dispatchedAttestedAt` | Why the dispatched claim is not attested (or `null`), which run was judged, and when it finished |
+| `scheduledRunsLast24h`, `dispatchedRunsLast24h`, `automatedRunsLast24h`, `scheduledRunsRequired24h`, `missedScheduledRuns`, `scheduledCadenceDetail` | The missed-schedule alarm: `SCHEDULED + DISPATCHED` runs in the trailing 24 hours against the four-a-day floor; the route answers 503 when the automated total is short. `MANUAL` runs never count |
 
 Every older row has `attestationReason: "no provenance was recorded for this run …"` and cannot
-become attested retroactively. The laptop task deliberately records `MANUAL` for that reason; `SCHEDULED`
-is reserved for the GitHub schedule, and a local run that claimed it would also shadow the genuine
-GitHub run, because the newest claim is the one judged.
+become attested retroactively. The laptop task deliberately records `MANUAL` for that reason;
+`scheduledAttested` stays reserved for the GitHub schedule; `DISPATCHED` is reserved for the
+Cloudflare Worker's marked dispatch, and a local run that claimed either would also shadow the
+genuine automated row, because the newest claim is the one judged.
 
 ### Healthchecks.io — the dead-man switch
 

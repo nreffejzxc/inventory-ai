@@ -171,6 +171,15 @@
     });
   }
 
+  /** A UTC time for a card labelled (UTC): the browser's local zone must not relabel it. */
+  function formatUtcTime(value) {
+    if (!value) return '—';
+    var date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return '—';
+    var pad = function (part) { return part < 10 ? '0' + part : String(part); };
+    return pad(date.getUTCHours()) + ':' + pad(date.getUTCMinutes()) + ' UTC';
+  }
+
   function hasCapability(capability) {
     return !!(state.admin && Array.isArray(state.admin.capabilities) && state.admin.capabilities.indexOf(capability) >= 0);
   }
@@ -205,7 +214,7 @@
     var age = Number(health && health.ageHours);
     if (!Number.isFinite(skip) || skip <= 0) return '—';
     if (!Number.isFinite(age) || age < 0) return '—';
-    if (age >= skip) return 'Next hourly tick';
+    if (age >= skip) return 'Worker dispatch or hourly tick';
     return 'In ~' + (skip - age).toFixed(1) + ' h';
   }
 
@@ -1254,13 +1263,13 @@
     }
     text(status,
       (data.running ? 'A run is queued or in progress now' : 'No run is queued or in progress') +
-      ' · last scheduled delivery ' + formatTime(data.latestScheduledAt) +
+      ' · last GitHub schedule run ' + formatTime(data.latestScheduledAt) +
       ' · last conclusion ' + (data.latestConclusion || 'in progress') +
       (data.cached ? ' · cached' : ' · read now'));
     status.className = 'status-line ' + (data.running || data.latestConclusion === 'success' ? 'good' : 'bad');
     renderTable(host, [
       { label: 'Started', value: function (row) { return formatTime(row.createdAt); }, className: 'nowrap' },
-      { label: 'Event', value: function (row) { return row.event; } },
+      { label: 'Event', value: function (row) { return row.event === 'workflow_dispatch' ? 'workflow_dispatch (manual or Worker)' : row.event; } },
       { label: 'Status', value: function (row) { return row.conclusion ? row.status + ' · ' + row.conclusion : row.status; } },
       { label: 'Commit', value: function (row) { return row.headSha ? String(row.headSha).slice(0, 7) : '—'; }, className: 'mono' },
       { label: 'Duration', value: function (row) { return row.durationSeconds == null ? '—' : formatDuration(row.durationSeconds); } },
@@ -1346,10 +1355,10 @@
     renderCards(byId('backup-cards'), [
       { label: 'Archives on disk', value: formatNumber(archives.length), detail: host.available ? 'Encrypted, checksum re-read' : 'Not on this host', tone: host.available ? 'good' : 'warn' },
       { label: 'Newest archive', value: newest ? formatBytes(newest.sizeBytes) : '—', detail: newest ? formatTime(newest.createdAt) : 'None' },
-      { label: 'Schedule (GitHub)', value: workflow.cron || '—', detail: workflow.expectedPerDay ? workflow.expectedPerDay + '/day requested' + (workflow.skipHours ? ' · hourly tick, skipped while the newest archive is under ' + workflow.skipHours + ' h old' : '') : (workflow.reason || 'Not readable on this host') },
+      { label: 'Schedule (GitHub)', value: workflow.cron || '—', detail: (workflow.expectedPerDay ? workflow.expectedPerDay + '/day requested' + (workflow.skipHours ? ' · hourly tick, skipped while the newest archive is under ' + workflow.skipHours + ' h old' : '') : (workflow.reason || 'Not readable on this host')) + ' · Cloudflare Worker dispatches every 6 h; GitHub cron is the fallback' },
       { label: 'Next expected', value: nextExpectedLabel(workflow, health), detail: 'Five to six hours apart, from the skip window', tone: nextExpectedTone(workflow, health) },
       { label: 'Delivered (7d)', value: observed.perDay != null ? observed.perDay + '/day' : '—', detail: observed.detail || 'No scheduled run recorded', tone: observed.belowExpectation ? 'warn' : 'good' },
-      { label: 'Next scheduled (UTC)', value: workflow.nextScheduledAt ? formatTime(workflow.nextScheduledAt) : '—', detail: workflow.nextScheduledAt ? 'Cron intent · GitHub delivers late or skips a delivery' : (workflow.reason || 'Schedule not readable on this host'), tone: workflow.available ? '' : 'warn' },
+      { label: 'Next GitHub cron (UTC)', value: workflow.nextScheduledAt ? formatUtcTime(workflow.nextScheduledAt) : '—', detail: workflow.nextScheduledAt ? 'GitHub cron intent · Worker may dispatch earlier' : (workflow.reason || 'Schedule not readable on this host'), tone: workflow.available ? '' : 'warn' },
       { label: 'Destination', value: destination.kind ? destination.kind.toUpperCase() : '—', detail: destination.remote || 'Recorded by the runner' },
       { label: 'Freshness', value: health.state || '—', detail: health.ageHours != null ? health.ageHours + ' h old · limit ' + health.maxAgeHours + ' h' : (health.reason || 'No verdict'), tone: health.fresh ? 'good' : 'bad' },
       { label: 'Alerts', value: health.alertingHealthy === false ? 'Relay failing' : 'Relay healthy', detail: health.lastAlertError || 'No undelivered alert · app relay only, not the uptime monitor', tone: health.alertingHealthy === false ? 'bad' : 'good' },
@@ -1360,7 +1369,7 @@
       { label: 'Archives in R2', value: latestCleanup && latestCleanup.archivesAfter != null ? formatNumber(latestCleanup.archivesAfter) : '—', detail: latestCleanup && latestCleanup.archivesBefore != null ? formatNumber(latestCleanup.archivesBefore) + ' before cleanup' : 'No cleanup recorded yet' },
       { label: 'Expired identified', value: latestCleanup ? formatNumber((latestCleanup.expired || []).length) : '—', detail: latestCleanup ? formatTime(latestCleanup.executedAt) : 'Runs after a verified upload' },
       { label: 'Deleted / failed', value: latestCleanup ? formatNumber((latestCleanup.deleted || []).length) + ' / ' + formatNumber((latestCleanup.failed || []).length) : '—', detail: latestCleanup && latestCleanup.remote ? latestCleanup.remote : 'Nothing deleted unless confirmed', tone: latestCleanup && (latestCleanup.failed || []).length > 0 ? 'bad' : (latestCleanup ? 'good' : '') },
-      { label: 'Scheduled runs (24h)', value: formatNumber(cadence.scheduledRuns) + ' / ' + formatNumber(cadence.required), detail: cadence.missed ? 'Under the ' + formatNumber(cadence.required) + '/day the workflow promises' : 'At or above the ' + formatNumber(cadence.required) + '/day promise', tone: cadence.missed ? 'bad' : 'good' },
+      { label: 'Automated runs (24h)', value: formatNumber(cadence.automatedRuns != null ? cadence.automatedRuns : cadence.scheduledRuns) + ' / ' + formatNumber(cadence.required), detail: formatNumber(cadence.scheduledRuns) + ' scheduled · ' + formatNumber(cadence.dispatchedRuns || 0) + ' Worker-dispatched · ' + (cadence.missed ? 'under the ' + formatNumber(cadence.required) + '/day the workflow promises' : 'at or above the ' + formatNumber(cadence.required) + '/day promise'), tone: cadence.missed ? 'bad' : 'good' },
       { label: 'GPG key', value: keyLabel, detail: keyDetail, tone: keyTone }
     ]);
 
@@ -1378,7 +1387,7 @@
     lines.push('Archive directory on this host (local only, not the backup store): ' + (host.archiveDir || '—'));
     lines.push('Scheduler log: ' + (host.schedulerLog || '—'));
     lines.push('Run history: ' + (history.note || 'unavailable') + (history.source === 'durable' ? '' : ' (source: ' + (history.source || 'unknown') + ')'));
-    lines.push('Scheduled runs (last 24 h): ' + formatNumber(cadence.scheduledRuns) + ' of ' + formatNumber(cadence.required) + (cadence.missed ? ' — MISSED-RUN ALERT' : ''));
+    lines.push('Automated runs (last 24 h): ' + formatNumber(cadence.automatedRuns != null ? cadence.automatedRuns : cadence.scheduledRuns) + ' of ' + formatNumber(cadence.required) + ' (' + formatNumber(cadence.scheduledRuns) + ' scheduled, ' + formatNumber(cadence.dispatchedRuns || 0) + ' Worker-dispatched)' + (cadence.missed ? ' — MISSED-RUN ALERT' : ''));
     if (cadence.detail) lines.push('Cadence: ' + cadence.detail);
     // The key that makes every archive readable. The console shows its identity and expiry and
     // never the key itself: the private key and passphrase must not reach an API host at all.

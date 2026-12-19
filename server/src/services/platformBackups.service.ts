@@ -523,13 +523,16 @@ export type BackupReport = {
     }[];
   };
   /**
-   * How many SCHEDULED runs landed in the trailing 24 hours. `missed` is the same condition
-   * `/api/health/backup` answers 503 for, so the console and the alarm cannot disagree.
+   * How many automated (SCHEDULED + DISPATCHED) runs landed in the trailing 24 hours, with the
+   * two trigger types counted separately. `missed` is the same condition `/api/health/backup`
+   * answers 503 for, so the console and the alarm cannot disagree.
    */
   cadence: {
     windowHours: number;
     required: number;
     scheduledRuns: number;
+    dispatchedRuns: number;
+    automatedRuns: number;
     missed: boolean;
     detail: string;
   };
@@ -661,10 +664,10 @@ export async function getBackupReport(): Promise<BackupReport> {
   // evidence either way, and the detail says so rather than inventing a count.
   const cadence = scheduledCadence(durableRuns, new Date(), workflow.expectedPerDay ?? undefined);
   const cadenceDetail = durableError
-    ? `The durable run history could not be read (${durableError}), so scheduled runs cannot be counted.`
+    ? `The durable run history could not be read (${durableError}), so automated runs cannot be counted.`
     : cadence.missed
-      ? `${cadence.scheduledRuns} of ${cadence.required} scheduled runs landed in the last ${cadence.windowHours} hours; the workflow asks for ${workflow.expectedPerDay ?? cadence.required}/day.`
-      : `${cadence.scheduledRuns} scheduled runs landed in the last ${cadence.windowHours} hours (floor ${cadence.required}).`;
+      ? `${cadence.automatedRuns} of ${cadence.required} automated runs landed in the last ${cadence.windowHours} hours (${cadence.scheduledRuns} scheduled, ${cadence.dispatchedRuns} dispatched); the workflow asks for ${workflow.expectedPerDay ?? cadence.required}/day.`
+      : `${cadence.automatedRuns} automated runs landed in the last ${cadence.windowHours} hours (${cadence.scheduledRuns} scheduled, ${cadence.dispatchedRuns} dispatched; floor ${cadence.required}).`;
 
   const useDurable = durableRuns.length > 0;
   const runs = useDurable ? durableRuns : logRuns;

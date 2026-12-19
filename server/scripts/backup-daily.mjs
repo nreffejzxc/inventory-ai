@@ -279,11 +279,18 @@ async function main() {
   const requestedTrigger = argValue('--trigger') || process.env.BACKUP_TRIGGER || 'UNKNOWN';
   const trigger = deriveTrigger({ provenance: RUN_PROVENANCE, requested: requestedTrigger });
   // A refused claim is said out loud: the backup still runs, but the record no longer states
-  // something no reader would accept. Only a GitHub `schedule` event can produce SCHEDULED.
-  if (String(requestedTrigger).toUpperCase() === 'SCHEDULED' && trigger !== 'SCHEDULED') {
+  // something no reader would accept. Only a GitHub `schedule` event can produce SCHEDULED,
+  // and only a Worker-dispatched `workflow_dispatch` carrying its marker can produce DISPATCHED.
+  const requested = String(requestedTrigger).toUpperCase();
+  if (requested === 'SCHEDULED' && trigger !== 'SCHEDULED') {
     console.log(
       `[${COMMAND}] trigger  : SCHEDULED refused — only a GitHub schedule event can claim it; ` +
         `recording ${trigger}.`,
+    );
+  } else if (requested === 'DISPATCHED' && trigger !== 'DISPATCHED') {
+    console.log(
+      `[${COMMAND}] trigger  : DISPATCHED refused — only the Cloudflare Worker workflow_dispatch ` +
+        `can claim it; recording ${trigger}.`,
     );
   }
   const counts = {

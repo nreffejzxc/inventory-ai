@@ -124,13 +124,15 @@ export function backupAlertMessage(
     );
   }
   if (cadence) {
+    const automated = cadence.automatedRuns ?? cadence.scheduledRuns;
+    const dispatched = cadence.dispatchedRuns ?? 0;
     lines.push(
       '',
-      `Scheduled cadence: ${cadence.scheduledRuns} of ${cadence.required} scheduled runs in the last ${cadence.windowHours} hours.`,
+      `Automated cadence: ${automated} of ${cadence.required} runs in the last ${cadence.windowHours} hours (${cadence.scheduledRuns} scheduled, ${dispatched} dispatched).`,
     );
     if (cadence.missed) {
       lines.push(
-        'MISSED-RUN ALERT: the schedule intends four a day, and /api/health/backup answers 503 while this shortfall lasts.',
+        `MISSED-RUN ALERT: the schedule intends ${cadence.required} a day, and /api/health/backup answers 503 while this shortfall lasts.`,
       );
     }
   }

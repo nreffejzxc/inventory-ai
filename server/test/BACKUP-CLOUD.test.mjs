@@ -986,7 +986,7 @@ describe('workflow and runner guards', () => {
     // FAILED row and no alert.
     assert.match(runner, /beginRun: \(\) => beginRunRecord\(/);
 
-  it('schedules itself and needs no PAT or Worker', () => {
+  it('schedules itself, with the GitHub schedule as the fallback and no Actions token here', () => {
     // A comment sits between the key and the entry in this file, so the cron is
     // matched across the intervening lines rather than on the next one.
     // HOURLY TICK, FOUR DELIVERIES A DAY. The tick is matched through the comment
@@ -995,9 +995,12 @@ describe('workflow and runner guards', () => {
     assert.match(workflow, /\n\s{2}schedule:[\s\S]{0,900}?- cron: '\d+ \* \* \* \*'/);
     assert.match(workflow, /--skip-if-recent=5/);
     assert.match(workflow, /workflow_dispatch:/);
-    // The Worker design existed only to mint an Actions-write token; nothing here
-    // may reintroduce one.
+    // The Cloudflare Worker holds its own Actions token as a Worker secret and calls the API
+    // from there; this workflow and its repository secrets still carry no Actions token and
+    // never call the GitHub API. The Worker's marker arrives as an ordinary dispatch input.
     assert.doesNotMatch(workflow, /ACTIONS_TOKEN|WORKFLOW_DISPATCH_TOKEN|api\.github\.com\/repos/);
+    assert.match(workflow, /dispatch_source:/);
+    assert.match(workflow, /BACKUP_DISPATCH_SOURCE: \$\{\{ github\.event\.inputs\.dispatch_source \}\}/);
     assert.match(workflow, /permissions:\s*\n\s*contents: read/);
   });
 
@@ -1168,7 +1171,13 @@ describe('GET /api/health/backup', () => {
             // schedule, never which credential or connection produced the archive.
             'attestationReason',
             'attestedAt',
+            'automatedRunsLast24h',
             'detail',
+            'dispatchedAttestationReason',
+            'dispatchedAttested',
+            'dispatchedAttestedAt',
+            'dispatchedRunId',
+            'dispatchedRunsLast24h',
             'fresh',
             'lastAlertError',
             'lastOutcome',
@@ -1453,12 +1462,21 @@ describe('missed scheduled-run alert', () => {
     assert.equal(scheduledCadence([run(2)], NOW).required, DEFAULT_SCHEDULED_RUNS_REQUIRED_24H);
   });
 
-  it('flags fewer than four scheduled runs in the trailing 24 hours', () => {
+  it('flags fewer than four automated runs in the trailing 24 hours, counting SCHEDULED and DISPATCHED', () => {
     const cadence = scheduledCadence([run(2), run(8)], NOW, 4);
     assert.equal(cadence.windowHours, 24);
     assert.equal(cadence.scheduledRuns, 2);
+    assert.equal(cadence.dispatchedRuns, 0);
+    assert.equal(cadence.automatedRuns, 2);
     assert.equal(cadence.required, 4);
     assert.equal(cadence.missed, true);
+
+    // A Worker-dispatched run is an unattended delivery too: it stands in for the schedule.
+    const mixed = scheduledCadence([run(2), run(8, 'DISPATCHED'), run(14, 'DISPATCHED'), run(20)], NOW, 4);
+    assert.equal(mixed.scheduledRuns, 2);
+    assert.equal(mixed.dispatchedRuns, 2);
+    assert.equal(mixed.automatedRuns, 4);
+    assert.equal(mixed.missed, false);
   });
 
   it('does not flag four or more, and never counts manual or stale runs', () => {
@@ -1468,7 +1486,15 @@ describe('missed scheduled-run alert', () => {
 
     const manual = scheduledCadence([run(2), run(8), run(20), run(1, 'MANUAL')], NOW, 4);
     assert.equal(manual.scheduledRuns, 3, 'a manual run must not stand in for the schedule');
+    assert.equal(manual.automatedRuns, 3);
     assert.equal(manual.missed, true);
+
+    // Only the Worker's DISPATCHED trigger counts beside SCHEDULED — the same hold on
+    // MANUAL applies to a dispatch that is not marked as the Worker's.
+    const manualDispatch = scheduledCadence([run(2), run(8), run(20), run(1, 'MANUAL'), run(1, 'DISPATCHED')], NOW, 4);
+    assert.equal(manualDispatch.dispatchedRuns, 1);
+    assert.equal(manualDispatch.automatedRuns, 4);
+    assert.equal(manualDispatch.missed, false);
 
     const stale = scheduledCadence([run(25), run(30), run(40), run(41)], NOW, 4);
     assert.equal(stale.scheduledRuns, 0);
@@ -1496,10 +1522,12 @@ describe('missed scheduled-run alert', () => {
           attestedAt: NOW.toISOString(),
           scheduledRunId: 'run-1',
           scheduledRunsLast24h: missed ? 2 : 4,
+          dispatchedRunsLast24h: 0,
+          automatedRunsLast24h: missed ? 2 : 4,
           scheduledRunsRequired24h: 4,
           missedScheduledRuns: missed,
           scheduledCadenceDetail: missed
-            ? '2 of 4 scheduled runs landed in the last 24 hours; the workflow asks for 4/day.'
+            ? '2 of 4 automated runs landed in the last 24 hours (2 scheduled, 0 dispatched); the workflow asks for 4/day.'
             : null,
         }),
       });
@@ -1516,7 +1544,7 @@ describe('missed scheduled-run alert', () => {
         assert.equal(body.missedScheduledRuns, true);
         assert.equal(body.scheduledRunsLast24h, 2);
         assert.equal(body.scheduledRunsRequired24h, 4);
-        assert.match(body.scheduledCadenceDetail, /2 of 4 scheduled runs landed/);
+        assert.match(body.scheduledCadenceDetail, /2 of 4 automated runs landed/);
       } else {
         assert.equal(body.missedScheduledRuns, false);
       }

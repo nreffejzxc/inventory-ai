@@ -58,7 +58,12 @@ export type WorkflowSchedule = {
 
 export type ObservedCadence = {
   windowDays: number;
+  /** SCHEDULED runs (GitHub `schedule` event) in the window. */
   scheduledRuns: number;
+  /** DISPATCHED runs (Cloudflare Worker `workflow_dispatch`) in the window. */
+  dispatchedRuns: number;
+  /** SCHEDULED + DISPATCHED — the consumption the daily rate is computed from. */
+  automatedRuns: number;
   perDay: number | null;
   lastScheduledAt: string | null;
   /** True when the observed rate is below the expectation, with the shortfall stated. */
@@ -185,7 +190,7 @@ export function readWorkflowSchedule(repoRoot: string, now: Date = new Date()): 
   };
 }
 
-/** How many SCHEDULED runs landed in the trailing window, and what that averages per day. */
+/** How many automated (SCHEDULED + DISPATCHED) runs landed in the trailing window, and what that averages per day. */
 export function observedCadence(
   runs: { startedAt: string; trigger?: string }[],
   now: Date,
@@ -195,14 +200,20 @@ export function observedCadence(
 ): ObservedCadence {
   const windowMs = windowDays * 86_400_000;
   const from = now.getTime() - windowMs;
-  const scheduled = (runs ?? [])
-    .filter((run) => String(run.trigger ?? '').toUpperCase() === 'SCHEDULED')
-    .filter((run) => {
-      const at = Date.parse(run.startedAt);
-      return Number.isFinite(at) && at >= from && at <= now.getTime();
-    })
-    .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-  const perDay = scheduled.length === 0 ? null : Math.round((scheduled.length / windowDays) * 100) / 100;
+  const inWindow = (runs ?? []).filter((run) => {
+    const at = Date.parse(run.startedAt);
+    return Number.isFinite(at) && at >= from && at <= now.getTime();
+  });
+  const byTrigger = (trigger: string) =>
+    inWindow
+      .filter((run) => String(run.trigger ?? '').toUpperCase() === trigger)
+      .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+  const scheduled = byTrigger('SCHEDULED');
+  const dispatched = byTrigger('DISPATCHED');
+  const automated = [...scheduled, ...dispatched].sort(
+    (a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt),
+  );
+  const perDay = automated.length === 0 ? null : Math.round((automated.length / windowDays) * 100) / 100;
   // THE TARGET COMES FROM THE CRON, NOT FROM A NUMBER INVENTED HERE. This function counts what
   // landed; the caller passes what the workflow promises. The comparison is the one place a rate
   // becomes a verdict, so an unreadable cron yields no verdict rather than a silent "fine".
@@ -210,16 +221,20 @@ export function observedCadence(
   const target = Number.isFinite(expected) && expected > 0 ? expected : null;
   const belowExpectation = target !== null && (perDay ?? 0) < target;
   const asked = target === null ? '' : ` The cron asks for ${target}/day.`;
+  const breakdown = `${scheduled.length} scheduled, ${dispatched.length} dispatched`;
   return {
     windowDays,
     scheduledRuns: scheduled.length,
+    dispatchedRuns: dispatched.length,
+    automatedRuns: automated.length,
     perDay,
-    lastScheduledAt: scheduled[0]?.startedAt ?? null,
+    lastScheduledAt: automated[0]?.startedAt ?? null,
     belowExpectation,
     detail:
-      (scheduled.length === 0
+      (automated.length === 0
         ? `No scheduled run landed in the last ${windowDays} days.`
-        : `${scheduled.length} scheduled run(s) in the last ${windowDays} days (${perDay}/day).`) + asked,
+        : `${automated.length} automated run(s) in the last ${windowDays} days (${breakdown}; ${perDay}/day).`) +
+      asked,
   };
 }
 

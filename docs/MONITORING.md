@@ -132,6 +132,9 @@ value. The response is `Cache-Control: no-store`.
 | `scheduledAttested` | Whether the newest run that **claims** `SCHEDULED` can be proved to be this repository's GitHub schedule (`backup-daily.yml` on `refs/heads/main`, `event: schedule`, numeric run id, 40-character SHA, Linux runner). Independent of `fresh`: a manual recovery run satisfies `fresh` but cannot attest the schedule |
 | `attestationReason` | Why the claim is not attested, or `null` when it is. Every row written before provenance was captured reads `no provenance was recorded …` |
 | `attestedAt`, `scheduledRunId` | When that claiming run finished, and its id — so the operator knows which execution was judged |
+| `dispatchedAttested` | Whether the newest run that **claims** `DISPATCHED` can be proved to be the Cloudflare Worker's `workflow_dispatch`: `backup-daily.yml` on `refs/heads/main`, `event: workflow_dispatch`, `provenance.dispatchSource: cloudflare-worker`, numeric run id, 40-character SHA, Linux runner. A `schedule` event cannot satisfy it |
+| `dispatchedAttestationReason`, `dispatchedRunId`, `dispatchedAttestedAt` | Why the dispatched claim is not attested, and which run was judged |
+| `scheduledRunsLast24h`, `dispatchedRunsLast24h`, `automatedRunsLast24h`, `scheduledRunsRequired24h`, `missedScheduledRuns`, `scheduledCadenceDetail` | The missed-schedule alarm, counting automated deliveries (`SCHEDULED + DISPATCHED`) in the trailing 24 hours against the four-a-day floor; a `MANUAL` run never counts |
 
 **HTTP 200** means `state: "fresh"`: the newest qualifying run is inside the threshold. **HTTP 503**
 means the opposite, and the body separates the cases — `stale` (a verified archive exists but is
@@ -160,17 +163,21 @@ The endpoint reads the **20 newest** rows, so a fresh verified run can never be 
 history.
 
 **Missed-schedule alarm.** The workflow asks for four runs a day. The same endpoint counts
-`SCHEDULED` runs that landed in the preceding 24 hours and answers **503** when fewer than four
-did, publishing `scheduledRunsLast24h`, `scheduledRunsRequired24h`, `missedScheduledRuns` and
-`scheduledCadenceDetail` so the condition is identifiable without parsing a reason. The floor is
-`BACKUP_SCHEDULED_RUNS_REQUIRED_24H` (default 4). The floor is the promise, not the observed
-rate: GitHub's scheduler is best-effort and this workflow currently lands 1.4–1.7 deliveries a
-day, so the endpoint answers 503 until delivery improves. That is the intended reading — a
-schedule that promises four and delivers one has stalled, and a floor of one could not see it.
-The 30-hour archive freshness check remains the separate test of whether a restorable copy
-exists, so a short cadence reports fewer recovery points than promised without hiding a good
-archive. The console shows the 24-hour count against the same four-a-day number. A manual run
-never counts towards it: it proves the pipeline works, not that the schedule did.
+automated runs — `SCHEDULED` (GitHub `schedule` event) plus `DISPATCHED` (Cloudflare Worker
+`workflow_dispatch`) — that landed in the preceding 24 hours, and answers **503** when fewer than
+four did, publishing `scheduledRunsLast24h`, `dispatchedRunsLast24h`, `automatedRunsLast24h`,
+`scheduledRunsRequired24h`, `missedScheduledRuns` and `scheduledCadenceDetail` so the condition is
+identifiable without parsing a reason. The floor is `BACKUP_SCHEDULED_RUNS_REQUIRED_24H` (default 4).
+The floor is the promise, not the observed rate: before the Worker was deployed, GitHub's
+best-effort scheduler landed only 1.4–3.5 deliveries a day, so the endpoint answered 503 until
+delivery improved. That is the intended reading — a schedule that promises four and delivers one
+has stalled, and a floor of one could not see it. The 30-hour archive freshness check remains the
+separate test of whether a restorable copy exists, so a short cadence reports fewer recovery
+points than promised without hiding a good archive. The console shows the 24-hour automated
+count against the same four-a-day number. A manual run never counts towards it: it proves the
+pipeline works, not that the schedule did. The Cloudflare Worker scheduler that supplies the
+`DISPATCHED` runs is described in Guide 21 (`docs/guides/21-backup-and-restore.md`, "The
+Cloudflare Worker scheduler").
 
 **R2 inventory is deliberately not in the console.** The API host holds no R2 credentials: the
 only usable credential is the backup writer key, and mounting a key that can delete archives on

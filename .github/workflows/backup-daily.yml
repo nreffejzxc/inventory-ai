@@ -2,13 +2,14 @@ name: backup-daily
 
 # The unattended encrypted database backup, every six hours.
 #
-# WHY GITHUB SCHEDULE AND NOTHING ELSE. This repository's own record decided it:
-# `typescript-7-watch` has carried a `schedule:` since 2026-11-09 and fired on
-# three consecutive Mondays (11-09 16:17Z, 11-16 15:45Z, 11-23 18:06Z for a
-# 06:17Z cron) — so schedules DO fire here, 9.5–12 h late. The 30-hour freshness
-# alarm tolerates that delay, so no Cloudflare Worker and no Actions-write PAT are
-# required. The Worker design existed only to trigger this workflow; removing it
-# removes a credential and a deployment with it.
+# THE SCHEDULERS. A Cloudflare Worker (`.github/backup-trigger/`) runs on a
+# six-hourly Cron Trigger and calls `workflow_dispatch` with the `dispatch_source`
+# marker; that dispatch is recorded as the DISPATCHED trigger and attested from the
+# GitHub event, workflow reference and main ref. The GitHub `schedule:` below stays
+# as the fallback (the hourly tick), because GitHub's scheduler is best-effort: it
+# ran 7 ticks in 48 hours against 8 expected, and a broken Worker must not stop the
+# backups. The Worker holds its own Actions token as a Worker secret; this workflow
+# and its repository secrets hold NO Actions token and never call the GitHub API.
 #
 # WHY AN HOURLY TICK, AND FOUR DELIVERIES A DAY. The owner's cadence is four recovery
 # points a day (every six hours), set on 2026-11-30 and re-confirmed on 2026-12-14.
@@ -69,6 +70,12 @@ on:
         description: 'Run even if an archive newer than five hours already exists'
         type: boolean
         default: false
+      # The provenance marker the Cloudflare Worker sends: its dispatch is recorded as
+      # DISPATCHED instead of MANUAL. Empty for a hand-started dispatch, which stays MANUAL.
+      dispatch_source:
+        description: 'Scheduler that dispatched this run ("cloudflare-worker"); empty for a manual dispatch'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -143,6 +150,11 @@ jobs:
           # GITHUB_EVENT_NAME, so a workflow_dispatch can no longer record itself as
           # SCHEDULED the way this line used to make it do. A local run cannot claim
           # SCHEDULED at all: only this schedule event can, and only it is attested.
+          #
+          # The Worker's dispatch marker, copied from the dispatch input. Empty on the
+          # schedule event and on a hand-started dispatch, so only a Worker dispatch can
+          # claim DISPATCHED (and only it is attested as such).
+          BACKUP_DISPATCH_SOURCE: ${{ github.event.inputs.dispatch_source }}
           #
           # The dead-man heartbeat. A URL here is a write capability, so it is a secret; when
           # it is absent the runner stays silent instead of failing the backup.

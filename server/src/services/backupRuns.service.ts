@@ -33,7 +33,7 @@ export type BackupRunAlert = {
   error: string | null;
 };
 
-export type BackupRunTrigger = 'SCHEDULED' | 'MANUAL' | 'CONSOLE' | 'UNKNOWN';
+export type BackupRunTrigger = 'SCHEDULED' | 'DISPATCHED' | 'MANUAL' | 'CONSOLE' | 'UNKNOWN';
 export type BackupRunOffsite = 'verified' | 'copied' | 'present' | 'missing' | 'unknown';
 
 /**
