@@ -17,6 +17,15 @@
   // intervals are accepted, so a doctored storage value cannot change the rate.
   var AUTO_REFRESH_KEY = 'inventoryai.console.autoRefreshMs';
   var AUTO_REFRESH_CHOICES = [0, 15000, 30000, 60000, 300000];
+  // SESSION RENEWAL. The platform access token and its cookie live 15 minutes
+  // (PLATFORM_JWT_EXPIRES_IN / CONSOLE_TOKEN_TTL_SECONDS on the server). Renewing
+  // every 10 minutes left a window in which a tab whose timers were suspended
+  // (a background tab) hit the expired cookie and was sent back to the login
+  // screen with a 401. Renewing at one third of the TTL, and renewing before a
+  // refresh when the tab becomes visible again after a stale interval, keeps
+  // the cookie valid without changing the server's 15-minute token or 8-hour
+  // session cap.
+  var SESSION_RENEW_MS = 5 * 60 * 1000;
   var state = {
     csrf: '',
     admin: null,
@@ -39,6 +48,8 @@
     lastRefreshFailedAt: 0,
     autoRefreshMs: 0,
     autoRefreshTimer: 0,
+    lastRenewedAt: 0,
+    renewing: null,
     sessionEpoch: 0,
     stepUpToken: '',
     stepUpExpiresAt: 0,
@@ -402,7 +413,10 @@
       var stepUpCredentialFailure =
         path === '/auth/step-up' &&
         (data.code === 'PLATFORM_CURRENT_PASSWORD_INVALID' || data.code === 'PLATFORM_MFA_INVALID');
-      if (response.status === 401 && opts.auth !== false && path !== '/auth/me' && !stepUpCredentialFailure && epoch === state.sessionEpoch) {
+      // A failed renewal is NOT a dead session: the renewal route is how the
+      // console keeps one alive, and a 401 there must leave the decision to the
+      // next real API call instead of resetting the screen to the login form.
+      if (response.status === 401 && opts.auth !== false && path !== '/auth/me' && path !== '/auth/renew' && !stepUpCredentialFailure && epoch === state.sessionEpoch) {
         expiredSession();
       }
       throw error;
@@ -421,6 +435,7 @@
     forgetStepUp();
     state.csrf = data.csrfToken || '';
     state.admin = data.admin || null;
+    state.lastRenewedAt = Date.now();
     if (!state.admin) {
       throw new Error('The session response did not include a platform principal.');
     }
@@ -2955,14 +2970,45 @@
     resetToLogin();
   }
 
-  async function renewSession() {
-    if (!state.admin) return;
-    try {
-      var data = await request('/auth/renew', { method: 'POST', body: {} });
-      if (data.csrfToken) state.csrf = data.csrfToken;
-    } catch {
+  function renewSession() {
+    if (!state.admin) return Promise.resolve(false);
+    if (state.renewing) return state.renewing;
+    var epoch = state.sessionEpoch;
+    state.renewing = request('/auth/renew', { method: 'POST', body: {} }).then(function (data) {
+      // A renewal that lands after a sign-out or a new sign-in belongs to the
+      // previous session and must not touch the current one.
+      if (epoch !== state.sessionEpoch) return false;
+      if (data && data.csrfToken) state.csrf = data.csrfToken;
+      state.lastRenewedAt = Date.now();
+      return true;
+    }).catch(function () {
       /* A failed renewal is not a sign-out; the next API call decides. */
+      return false;
+    }).then(function (ok) {
+      state.renewing = null;
+      return ok;
+    });
+    return state.renewing;
+  }
+
+  /** True when the session should be renewed before the next request. */
+  function renewIsStale(now) {
+    return !state.lastRenewedAt || (now == null ? Date.now() : now) - state.lastRenewedAt >= SESSION_RENEW_MS;
+  }
+
+  /**
+   * The tab became visible again. A background tab's timers are suspended, so
+   * the periodic renewal may not have run: renew first when stale, then do the
+   * normal immediate refresh. The refresh still runs when the renewal fails —
+   * a genuinely expired session is then reported by the request itself.
+   */
+  function onVisibilityChange() {
+    if (document.hidden || !state.admin) return;
+    if (!renewIsStale()) {
+      refreshCurrent('auto');
+      return;
     }
+    renewSession().then(function () { refreshCurrent('auto'); });
   }
 
   async function copySecret() {
@@ -3023,11 +3069,7 @@
     byId('logout-button').addEventListener('click', logout);
     byId('refresh-button').addEventListener('click', function () { refreshCurrent('manual'); });
     byId('auto-refresh').addEventListener('change', changeAutoRefresh);
-    document.addEventListener('visibilitychange', function () {
-      // Returning to a paused tab refreshes immediately instead of waiting out the interval.
-      if (document.hidden || !state.admin) return;
-      refreshCurrent('auto');
-    });
+    document.addEventListener('visibilitychange', onVisibilityChange);
     byId('audit-refresh').addEventListener('click', loadAudit);
     byId('backup-schedule-form').addEventListener('submit', saveBackupSchedule);
     byId('backup-run-now').addEventListener('click', runBackupNow);
@@ -3051,7 +3093,7 @@
       button.addEventListener('click', function () { switchView(button.dataset.view); });
     });
     window.addEventListener('hashchange', onHashChange);
-    setInterval(renewSession, 10 * 60 * 1000);
+    setInterval(renewSession, SESSION_RENEW_MS);
     state.autoRefreshMs = storedAutoRefreshMs();
     byId('auto-refresh').value = String(state.autoRefreshMs);
     renderLastUpdated();
@@ -3079,6 +3121,12 @@
     renderBackups: renderBackups,
     renderJobs: renderJobs,
     renderBackupActions: renderBackupActions,
+    sessionRenewMs: SESSION_RENEW_MS,
+    renewSession: renewSession,
+    renewIsStale: renewIsStale,
+    onVisibilityChange: onVisibilityChange,
+    request: request,
+    getState: function () { return state; },
     setState: function (patch) { Object.assign(state, patch); }
   });
 
