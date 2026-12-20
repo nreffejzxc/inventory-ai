@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 
 import {
   RenderAccessError,
+  classifyCliError,
   compareEnvNames,
   describeEnvDrift,
   fetchRenderEnvNames,
@@ -220,5 +221,51 @@ describe('access:check — Render service selection and the report line', () => 
     const many = Array.from({ length: 10 }, (_, index) => `EXTRA_${index}`);
     const line = describeEnvDrift(compareEnvNames([], many), 'svc', 3);
     assert.match(line, /EXTRA_0, EXTRA_1, EXTRA_2, \+7 more/);
+  });
+});
+
+describe('access:check — a missing CLI is SKIP, not a failed credential', () => {
+  it('reports an absent command (ENOENT, exit 127 or "not found") as SKIP', () => {
+    assert.deepEqual(classifyCliError({ code: 'ENOENT' }), {
+      status: 'SKIP',
+      detail: 'CLI not installed on this machine',
+    });
+    assert.deepEqual(classifyCliError({ code: 127 }), {
+      status: 'SKIP',
+      detail: 'CLI not installed on this machine',
+    });
+    assert.deepEqual(classifyCliError({ code: 1, stderr: '/bin/sh: 1: render: not found\n' }), {
+      status: 'SKIP',
+      detail: 'CLI not installed on this machine',
+    });
+    assert.deepEqual(classifyCliError({ code: 1, message: "'eas' is not recognized as an internal or external command" }), {
+      status: 'SKIP',
+      detail: 'CLI not installed on this machine',
+    });
+  });
+
+  it('keeps a real authentication refusal as FAIL', () => {
+    assert.deepEqual(classifyCliError({ code: 1, stderr: 'Not logged in. Please run auth login.' }), {
+      status: 'FAIL',
+      detail: 'CLI not authenticated',
+    });
+    assert.deepEqual(classifyCliError({ code: 1, stderr: 'Error: 401 Unauthorized' }), {
+      status: 'FAIL',
+      detail: 'CLI not authenticated',
+    });
+    assert.deepEqual(classifyCliError(new Error('Command failed: render whoami')), {
+      status: 'FAIL',
+      detail: 'CLI not authenticated',
+    });
+  });
+
+  it('does not read a missing CLI as an answered service: SKIP is excluded from configured', () => {
+    // The report counts every non-SKIP row as configured and only FAIL/DRIFT as exit 1.
+    const rows = [
+      { service: 'Render', ...classifyCliError({ code: 127 }) },
+      { service: 'GitHub', status: 'OK', detail: 'gh CLI session' },
+    ];
+    assert.equal(rows.filter((row) => row.status !== 'SKIP').length, 1);
+    assert.equal(rows.filter((row) => row.status === 'FAIL').length, 0);
   });
 });
