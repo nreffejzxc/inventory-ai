@@ -37,11 +37,11 @@ export const DEFAULT_BACKUP_MAX_AGE_HOURS = 30;
  * deliveries still answered 200, and the console showed "1 / 1" next to "the cron asks for
  * 4/day". The floor is now the promise itself.
  *
- * CADENCE COUNTS AUTOMATED DELIVERIES. The floor is judged against `SCHEDULED + DISPATCHED`
- * runs: both are unattended deliveries from the backup workflow (the GitHub `schedule` event
- * and the Cloudflare Worker's `workflow_dispatch`), and the two counts stay separately
- * reported so the reader can tell which scheduler produced them. A manual recovery run still
- * counts for neither.
+ * CADENCE COUNTS VERIFIED AUTOMATED DELIVERIES. The floor is judged against genuine
+ * `SCHEDULED + DISPATCHED` deliveries: the row must also be `SUCCESS`, record
+ * `offsite: 'verified'`, carry an archive name, a valid lowercase SHA-256 and a parseable
+ * completion time. The two trigger types stay separately reported so the reader can tell
+ * which scheduler produced them. A manual recovery run still counts for neither.
  *
  * Override with `BACKUP_SCHEDULED_RUNS_REQUIRED_24H` when the promise changes.
  */
@@ -101,14 +101,14 @@ export type BackupFreshnessView = {
   dispatchedAttestedAt: string | null;
   dispatchedRunId: string | null;
   /**
-   * SCHEDULED and DISPATCHED runs that landed in the trailing 24 hours, their total, and the
-   * floor: the alarm is judged on the automated total (SCHEDULED + DISPATCHED).
+   * Verified automated (SCHEDULED + DISPATCHED) deliveries in the trailing 24 hours, their total,
+   * and the floor: the alarm is judged on the verified automated total.
    */
   scheduledRunsLast24h: number;
   dispatchedRunsLast24h: number;
   automatedRunsLast24h: number;
   scheduledRunsRequired24h: number;
-  /** True when fewer than the floor of automated runs landed; the route answers 503 so the alarm fires. */
+  /** True when fewer than the floor of verified automated deliveries landed; the route answers 503 so the alarm fires. */
   missedScheduledRuns: boolean;
   /** A sentence naming the shortfall, or null when the cadence is healthy. */
   scheduledCadenceDetail: string | null;
@@ -125,21 +125,48 @@ function positiveInteger(value: unknown, fallback: number): number {
 }
 
 /**
- * How many automated executions landed in the trailing window.
+ * How many verified automated deliveries landed in the trailing window.
  *
- * `SCHEDULED` (GitHub `schedule` event) and `DISPATCHED` (Cloudflare Worker `workflow_dispatch`)
- * rows both count; they are reported separately and summed into `automatedRuns`. Any other
- * trigger — a manual recovery run, a console run, an unknown legacy label — does not count: it
- * proves the pipeline works but says nothing about the automated schedule, and counting it
- * would hide a schedule that stopped landing. A run is placed by its completion time (or its
- * start when it never finished), because that is when its archive became available to a restore.
+ * Only rows that satisfy `isVerifiedAutomatedDelivery()` count. `SCHEDULED` (GitHub `schedule`
+ * event) and `DISPATCHED` (Cloudflare Worker `workflow_dispatch`) rows are reported separately
+ * and summed into `automatedRuns`. Any other trigger — a manual recovery run, a console run, an
+ * unknown legacy label — does not count: it proves the pipeline works but says nothing about the
+ * automated schedule, and counting it would hide a schedule that stopped landing. A run is placed
+ * by its completion time, because that is when its verified archive became available to a restore.
  */
-/** The fields the cadence needs; a console row may leave the trigger unset. */
-export type CadenceRun = {
+/** The fields the shared delivery predicate reads; a console row may leave them unset. */
+export type DeliveryCandidate = {
   trigger?: string | null;
-  startedAt: string;
+  outcome?: string | null;
+  offsite?: string | null;
+  archive?: string | null;
+  sha256?: string | null;
   finishedAt?: string | null;
+  startedAt?: string | null;
 };
+
+/** The fields the cadence needs; a console row may leave optional fields unset. */
+export type CadenceRun = DeliveryCandidate & {
+  startedAt: string;
+};
+
+/**
+ * Whether a run is a genuinely successful, verified automated offsite delivery.
+ *
+ * This is deliberately stricter than the freshness `isVerified()` predicate: it also requires a
+ * non-empty archive name and a parseable `finishedAt`, because a delivery metric must be placed
+ * in a window and traced to a named archive. The freshness verdict is left unchanged.
+ */
+export function isVerifiedAutomatedDelivery(run: DeliveryCandidate | null | undefined): boolean {
+  if (!run || typeof run !== 'object') return false;
+  if (run.trigger !== 'SCHEDULED' && run.trigger !== 'DISPATCHED') return false;
+  if (run.outcome !== 'SUCCESS') return false;
+  if (run.offsite !== 'verified') return false;
+  if (typeof run.archive !== 'string' || run.archive.trim().length === 0) return false;
+  if (typeof run.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(run.sha256)) return false;
+  if (typeof run.finishedAt !== 'string' || run.finishedAt.trim().length === 0) return false;
+  return Number.isFinite(Date.parse(run.finishedAt));
+}
 
 export function scheduledCadence(
   runs: CadenceRun[],
@@ -147,10 +174,12 @@ export function scheduledCadence(
   required = positiveInteger(process.env.BACKUP_SCHEDULED_RUNS_REQUIRED_24H, DEFAULT_SCHEDULED_RUNS_REQUIRED_24H),
 ): ScheduledCadence {
   const windowStart = now.getTime() - SCHEDULED_CADENCE_WINDOW_HOURS * 3_600_000;
-  const inWindow = (runs ?? []).filter((run) => {
-    const at = Date.parse(run.finishedAt ?? run.startedAt);
-    return Number.isFinite(at) && at >= windowStart && at <= now.getTime();
-  });
+  const inWindow = (runs ?? [])
+    .filter(isVerifiedAutomatedDelivery)
+    .filter((run) => {
+      const at = Date.parse(run.finishedAt as string);
+      return at >= windowStart && at <= now.getTime();
+    });
   const scheduledRuns = inWindow.filter((run) => run.trigger === 'SCHEDULED').length;
   const dispatchedRuns = inWindow.filter((run) => run.trigger === 'DISPATCHED').length;
   const automatedRuns = scheduledRuns + dispatchedRuns;
@@ -235,7 +264,7 @@ export async function readBackupFreshness({
       ),
       missedScheduledRuns: true,
       scheduledCadenceDetail:
-        'the backup run history could not be read, so the automated cadence cannot be counted',
+        'the backup run history could not be read, so the verified automated delivery cadence cannot be counted',
     };
   }
 
@@ -291,7 +320,7 @@ export async function readBackupFreshness({
     scheduledRunsRequired24h: cadence.required,
     missedScheduledRuns: cadence.missed,
     scheduledCadenceDetail: cadence.missed
-      ? `${cadence.automatedRuns} of ${cadence.required} automated runs landed in the last ` +
+      ? `${cadence.automatedRuns} of ${cadence.required} verified automated deliveries landed in the last ` +
         `${cadence.windowHours} hours (${cadence.scheduledRuns} scheduled, ${cadence.dispatchedRuns} dispatched); ` +
         `the schedule promises ${cadence.required} a day.`
       : null,

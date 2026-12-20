@@ -128,7 +128,7 @@ export function backupAlertMessage(
     const dispatched = cadence.dispatchedRuns ?? 0;
     lines.push(
       '',
-      `Automated cadence: ${automated} of ${cadence.required} runs in the last ${cadence.windowHours} hours (${cadence.scheduledRuns} scheduled, ${dispatched} dispatched).`,
+      `Verified automated cadence: ${automated} of ${cadence.required} deliveries in the last ${cadence.windowHours} hours (${cadence.scheduledRuns} scheduled, ${dispatched} dispatched).`,
     );
     if (cadence.missed) {
       lines.push(

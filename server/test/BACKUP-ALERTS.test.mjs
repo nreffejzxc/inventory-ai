@@ -63,7 +63,15 @@ function deps(overrides = {}) {
       calls.undelivered.push({ runId, detail });
       return true;
     },
-    loadCadenceRuns: async () => [{ trigger: 'SCHEDULED', startedAt: new Date().toISOString() }],
+    loadCadenceRuns: async () => [{
+      trigger: 'SCHEDULED',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      outcome: 'SUCCESS',
+      offsite: 'verified',
+      archive: 'inventoryai_prod_db-20261127T190000Z.tar.gz.gpg',
+      sha256: 'a'.repeat(64),
+    }],
     log: (line) => calls.log.push(line),
   };
   return { value: { ...base, ...overrides }, calls };
@@ -92,21 +100,21 @@ it('says an interrupted run has no result rather than calling it a failure', () 
   assert.ok(text.includes('the runner recorded no failure text'));
 });
 
-it('carries the automated cadence, and marks a short one', () => {
+it('carries the verified automated cadence, and marks a short one', () => {
   const cadence = { windowHours: 36, required: 4, scheduledRuns: 1, dispatchedRuns: 0, automatedRuns: 1, missed: true };
   const { subject, text } = backupAlertMessage(RUN, 'FAILED', 120, cadence);
-  assert.ok(text.includes('Automated cadence: 1 of 4'));
+  assert.ok(text.includes('Verified automated cadence: 1 of 4 deliveries'));
   assert.ok(text.includes('(1 scheduled, 0 dispatched)'));
   assert.ok(text.includes('MISSED-RUN ALERT'));
   assert.ok(text.includes('/api/health/backup answers 503'));
   assert.match(subject, /scheduled cadence short/);
 });
 
-it('counts Worker-dispatched runs toward the cadence in the alert', () => {
+it('counts verified Worker-dispatched deliveries toward the cadence in the alert', () => {
   // Two scheduled and two Worker-dispatched: the floor is met and there is no missed-run alarm.
   const cadence = { windowHours: 24, required: 4, scheduledRuns: 2, dispatchedRuns: 2, automatedRuns: 4, missed: false };
   const { subject, text } = backupAlertMessage(RUN, 'FAILED', 120, cadence);
-  assert.ok(text.includes('Automated cadence: 4 of 4'));
+  assert.ok(text.includes('Verified automated cadence: 4 of 4 deliveries'));
   assert.ok(text.includes('(2 scheduled, 2 dispatched)'));
   assert.doesNotMatch(text, /MISSED-RUN ALERT/);
   assert.doesNotMatch(subject, /scheduled cadence short/);
@@ -115,7 +123,7 @@ it('counts Worker-dispatched runs toward the cadence in the alert', () => {
 it('says the cadence is healthy without an alarm', () => {
   const cadence = { windowHours: 36, required: 1, scheduledRuns: 2, dispatchedRuns: 0, automatedRuns: 2, missed: false };
   const { subject, text } = backupAlertMessage(RUN, 'FAILED', 120, cadence);
-  assert.ok(text.includes('Automated cadence: 2 of 1'));
+  assert.ok(text.includes('Verified automated cadence: 2 of 1 deliveries'));
   assert.doesNotMatch(text, /MISSED-RUN ALERT/);
   assert.doesNotMatch(subject, /scheduled cadence short/);
 });
@@ -125,6 +133,11 @@ it('sends the successful-run email when the offsite archive is not verified', as
   const healthy = Array.from({ length: 20 }, () => ({
     trigger: 'SCHEDULED',
     startedAt: new Date().toISOString(),
+    finishedAt: new Date().toISOString(),
+    outcome: 'SUCCESS',
+    offsite: 'verified',
+    archive: 'inventoryai_prod_db-20261127T190000Z.tar.gz.gpg',
+    sha256: 'a'.repeat(64),
   }));
   const { value, calls } = deps({
     loadRun: async () => ({ ...RUN, outcome: 'SUCCESS', offsite: 'copied' }),
@@ -148,6 +161,11 @@ it('stays silent when the successful run is verified and the cadence is healthy'
   const healthy = Array.from({ length: 20 }, () => ({
     trigger: 'SCHEDULED',
     startedAt: new Date().toISOString(),
+    finishedAt: new Date().toISOString(),
+    outcome: 'SUCCESS',
+    offsite: 'verified',
+    archive: 'inventoryai_prod_db-20261127T190000Z.tar.gz.gpg',
+    sha256: 'a'.repeat(64),
   }));
   const { value, calls } = deps({
     loadRun: async () => ({ ...RUN, outcome: 'SUCCESS', offsite: 'verified' }),
@@ -157,6 +175,51 @@ it('stays silent when the successful run is verified and the cadence is healthy'
   assert.deepEqual(result, { sent: false, reason: 'cadence-ok' });
   assert.equal(calls.claim, 0);
   assert.equal(calls.send, 0);
+});
+
+it('does not count unverified or failed rows toward the cadence in the alert', async () => {
+  let sent = null;
+  const rows = [
+    ...Array.from({ length: 3 }, () => ({
+      trigger: 'SCHEDULED',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      outcome: 'SUCCESS',
+      offsite: 'verified',
+      archive: 'inventoryai_prod_db-20261127T190000Z.tar.gz.gpg',
+      sha256: 'a'.repeat(64),
+    })),
+    {
+      trigger: 'SCHEDULED',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      outcome: 'SUCCESS',
+      offsite: 'copied',
+      archive: 'inventoryai_prod_db-20261127T200000Z.tar.gz.gpg',
+      sha256: 'b'.repeat(64),
+    },
+    {
+      trigger: 'SCHEDULED',
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      outcome: 'FAILED',
+      offsite: 'unknown',
+      archive: null,
+      sha256: null,
+    },
+  ];
+  const { value } = deps({
+    loadCadenceRuns: async () => rows,
+    loadRun: async () => ({ ...RUN, outcome: 'SUCCESS', offsite: 'verified' }),
+    send: async (input) => {
+      sent = input;
+      return { id: 'msg' };
+    },
+  });
+  const result = await deliverBackupAlert(RUN.runId, 'CADENCE', value);
+  assert.equal(result.sent, true);
+  assert.ok(sent.text.includes('Verified automated cadence: 3 of 4 deliveries'));
+  assert.match(sent.text, /MISSED-RUN ALERT/);
 });
 
 it('delivers the cadence read from the run history', async () => {
@@ -170,7 +233,7 @@ it('delivers the cadence read from the run history', async () => {
   });
   const result = await deliverBackupAlert(RUN.runId, 'FAILED', value);
   assert.equal(result.sent, true);
-  assert.match(sent.text, /Automated cadence: 0 of \d+/);
+  assert.match(sent.text, /Verified automated cadence: 0 of \d+ deliveries/);
   assert.match(sent.text, /MISSED-RUN ALERT/);
 });
 

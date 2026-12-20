@@ -26,6 +26,14 @@ import {
 const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(serverRoot, '..');
 
+const verified = (overrides = {}) => ({
+  outcome: 'SUCCESS',
+  offsite: 'verified',
+  archive: 'inventoryai_prod_db-20261209T030000Z.tar.gz.gpg',
+  sha256: 'b'.repeat(64),
+  ...overrides,
+});
+
 describe('cron parsing', () => {
   it('reads a six-hourly cron as four fires a day', () => {
     const parsed = parseCron('5 */6 * * *');
@@ -61,14 +69,14 @@ describe('the workflow schedule', () => {
     assert.match(schedule.reason ?? '', /No workflow file/);
   });
 
-  it('counts SCHEDULED and DISPATCHED runs inside the window as automated deliveries', () => {
+  it('counts verified SCHEDULED and DISPATCHED deliveries inside the window', () => {
     const now = new Date('2026-12-09T18:00:00Z');
     const runs = [
-      { startedAt: '2026-12-09T03:30:00Z', trigger: 'SCHEDULED' },
-      { startedAt: '2026-12-08T17:56:00Z', trigger: 'SCHEDULED' },
-      { startedAt: '2026-12-09T09:05:00Z', trigger: 'DISPATCHED' },
-      { startedAt: '2026-12-09T17:51:00Z', trigger: 'MANUAL' },
-      { startedAt: '2026-11-01T00:00:00Z', trigger: 'SCHEDULED' },
+      { startedAt: '2026-12-09T03:30:00Z', finishedAt: '2026-12-09T04:00:00Z', trigger: 'SCHEDULED', ...verified() },
+      { startedAt: '2026-12-08T17:56:00Z', finishedAt: '2026-12-08T18:30:00Z', trigger: 'SCHEDULED', ...verified() },
+      { startedAt: '2026-12-09T09:05:00Z', finishedAt: '2026-12-09T09:40:00Z', trigger: 'DISPATCHED', ...verified() },
+      { startedAt: '2026-12-09T17:51:00Z', finishedAt: '2026-12-09T18:00:00Z', trigger: 'MANUAL', ...verified() },
+      { startedAt: '2026-11-01T00:00:00Z', finishedAt: '2026-11-01T00:30:00Z', trigger: 'SCHEDULED', ...verified() },
     ];
     const observed = observedCadence(runs, now, 7);
     assert.equal(observed.scheduledRuns, 2);
@@ -76,21 +84,93 @@ describe('the workflow schedule', () => {
     assert.equal(observed.automatedRuns, 3);
     assert.equal(observed.perDay, 0.43);
     assert.equal(observed.lastScheduledAt, '2026-12-09T09:05:00Z');
-    assert.match(observed.detail, /3 automated run\(s\) in the last 7 days \(2 scheduled, 1 dispatched; 0\.43\/day\)/);
+    assert.match(observed.detail, /3 verified automated deliveries in the last 7 days \(2 scheduled, 1 dispatched; 0\.43\/day\)/);
   });
 
-  it('says so when no scheduled run landed in the window', () => {
+  it('excludes failed, incomplete, unverified and malformed deliveries, and counts verified dispatched deliveries', () => {
+    const now = new Date('2026-12-09T18:00:00Z');
+    const at = (trigger = 'SCHEDULED', overrides = {}) => ({
+      startedAt: '2026-12-09T03:30:00Z',
+      finishedAt: '2026-12-09T04:00:00Z',
+      trigger,
+      ...verified(overrides),
+    });
+    const runs = [
+      at('SCHEDULED', { outcome: 'FAILED' }),
+      at('SCHEDULED', { outcome: 'RUNNING' }),
+      at('SCHEDULED', { outcome: 'INTERRUPTED' }),
+      at('SCHEDULED', { outcome: 'UNKNOWN' }),
+      at('CONSOLE'),
+      at('UNKNOWN'),
+      at('WORKER'),
+      at('SCHEDULED', { offsite: 'copied' }),
+      at('SCHEDULED', { offsite: 'present' }),
+      at('SCHEDULED', { offsite: 'missing' }),
+      at('SCHEDULED', { offsite: 'unknown' }),
+      at('SCHEDULED', { offsite: undefined }),
+      at('SCHEDULED', { archive: '' }),
+      at('SCHEDULED', { archive: '   ' }),
+      at('SCHEDULED', { archive: null }),
+      at('SCHEDULED', { archive: 42 }),
+      at('SCHEDULED', { sha256: null }),
+      at('SCHEDULED', { sha256: 'b'.repeat(63) }),
+      at('SCHEDULED', { sha256: 'b'.repeat(65) }),
+      at('SCHEDULED', { sha256: 'B'.repeat(64) }),
+      at('SCHEDULED', { sha256: 'z'.repeat(64) }),
+      at('SCHEDULED', { finishedAt: null }),
+      at('SCHEDULED', { finishedAt: '' }),
+      at('SCHEDULED', { finishedAt: 'not-a-date' }),
+      at('SCHEDULED', { finishedAt: 1720000000000 }),
+      at('DISPATCHED'),
+    ];
+    const observed = observedCadence(runs, now, 7);
+    assert.equal(observed.scheduledRuns, 0);
+    assert.equal(observed.dispatchedRuns, 1);
+    assert.equal(observed.automatedRuns, 1);
+    assert.equal(observed.perDay, 0.14);
+  });
+
+  it('places and orders verified deliveries by finishedAt, while keeping lastScheduledAt as startedAt', () => {
+    const now = new Date('2026-12-09T18:00:00Z');
+    const withTimes = (startedAt, finishedAt) => ({
+      startedAt,
+      finishedAt,
+      trigger: 'SCHEDULED',
+      ...verified(),
+    });
+    const runs = [
+      // Started inside the window but finished outside it: excluded.
+      withTimes('2026-12-09T16:00:00Z', '2026-12-02T16:00:00Z'),
+      // Started outside the window but finished inside it: included.
+      withTimes('2026-12-01T00:00:00Z', '2026-12-09T10:00:00Z'),
+    ];
+    const observed = observedCadence(runs, now, 7);
+    assert.equal(observed.scheduledRuns, 1);
+    assert.equal(observed.lastScheduledAt, '2026-12-01T00:00:00Z');
+
+    const ordered = observedCadence(
+      [
+        withTimes('2026-12-09T03:00:00Z', '2026-12-09T03:10:00Z'),
+        withTimes('2026-12-09T09:00:00Z', '2026-12-09T09:05:00Z'),
+      ],
+      now,
+      7,
+    );
+    assert.equal(ordered.lastScheduledAt, '2026-12-09T09:00:00Z');
+  });
+
+  it('says so when no verified automated delivery landed in the window', () => {
     const observed = observedCadence([], new Date('2026-12-09T18:00:00Z'), 7);
     assert.equal(observed.scheduledRuns, 0);
     assert.equal(observed.perDay, null);
-    assert.match(observed.detail, /No scheduled run/);
+    assert.match(observed.detail, /No verified automated delivery/);
   });
 
   it('warns when the observed rate is below what the cron asks for', () => {
-    // The measured shape: two scheduled deliveries in seven days, against a four-a-day cron.
+    // The measured shape: two verified scheduled deliveries in seven days, against a four-a-day cron.
     const runs = [
-      { startedAt: '2026-12-13T12:42:00Z', trigger: 'SCHEDULED' },
-      { startedAt: '2026-12-12T21:52:00Z', trigger: 'SCHEDULED' },
+      { startedAt: '2026-12-13T12:42:00Z', finishedAt: '2026-12-13T12:43:00Z', trigger: 'SCHEDULED', ...verified() },
+      { startedAt: '2026-12-12T21:52:00Z', finishedAt: '2026-12-12T21:53:00Z', trigger: 'SCHEDULED', ...verified() },
     ];
     const observed = observedCadence(runs, new Date('2026-12-14T00:00:00Z'), 7, 4);
     assert.equal(observed.perDay, 0.29);
@@ -100,10 +180,15 @@ describe('the workflow schedule', () => {
 
   it('does not warn when the observed rate meets the cron', () => {
     const now = new Date('2026-12-14T00:00:00Z');
-    const runs = Array.from({ length: 28 }, (_, index) => ({
-      startedAt: new Date(now.getTime() - (index + 1) * 6 * 3_600_000).toISOString(),
-      trigger: 'SCHEDULED',
-    }));
+    const runs = Array.from({ length: 28 }, (_, index) => {
+      const startedAt = new Date(now.getTime() - (index + 1) * 6 * 3_600_000).toISOString();
+      return {
+        startedAt,
+        finishedAt: new Date(Date.parse(startedAt) + 60_000).toISOString(),
+        trigger: 'SCHEDULED',
+        ...verified(),
+      };
+    });
     const observed = observedCadence(runs, now, 7, 4);
     assert.equal(observed.perDay, 4);
     assert.equal(observed.belowExpectation, false);
@@ -111,7 +196,7 @@ describe('the workflow schedule', () => {
   });
 
   it('gives no verdict when the cron cannot be read', () => {
-    const runs = [{ startedAt: '2026-12-13T12:42:00Z', trigger: 'SCHEDULED' }];
+    const runs = [{ startedAt: '2026-12-13T12:42:00Z', finishedAt: '2026-12-13T12:43:00Z', trigger: 'SCHEDULED', ...verified() }];
     const observed = observedCadence(runs, new Date('2026-12-14T00:00:00Z'), 7, null);
     assert.equal(observed.belowExpectation, false);
     assert.doesNotMatch(observed.detail, /cron asks/);
@@ -144,7 +229,7 @@ describe('the next scheduled run', () => {
     const schedule = readWorkflowSchedule(repoRoot);
     assert.equal(schedule.expectedPerDay, 4);
     const observed = observedCadence(
-      [{ startedAt: '2026-12-13T12:42:00Z', trigger: 'SCHEDULED' }],
+      [{ startedAt: '2026-12-13T12:42:00Z', finishedAt: '2026-12-13T12:43:00Z', trigger: 'SCHEDULED', ...verified() }],
       new Date('2026-12-14T00:00:00Z'),
       7,
       schedule.expectedPerDay,
