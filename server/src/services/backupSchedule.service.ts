@@ -18,6 +18,11 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
+import {
+  isVerifiedAutomatedDelivery,
+  type CadenceRun,
+} from './backupFreshness.service.ts';
+
 /**
  * The run step's `--skip-if-recent=<hours>` guard, read from the same workflow file.
  *
@@ -58,11 +63,11 @@ export type WorkflowSchedule = {
 
 export type ObservedCadence = {
   windowDays: number;
-  /** SCHEDULED runs (GitHub `schedule` event) in the window. */
+  /** Verified SCHEDULED deliveries (GitHub `schedule` event) in the window. */
   scheduledRuns: number;
-  /** DISPATCHED runs (Cloudflare Worker `workflow_dispatch`) in the window. */
+  /** Verified DISPATCHED deliveries (Cloudflare Worker `workflow_dispatch`) in the window. */
   dispatchedRuns: number;
-  /** SCHEDULED + DISPATCHED — the consumption the daily rate is computed from. */
+  /** Verified SCHEDULED + DISPATCHED deliveries the daily rate is computed from. */
   automatedRuns: number;
   perDay: number | null;
   lastScheduledAt: string | null;
@@ -190,9 +195,9 @@ export function readWorkflowSchedule(repoRoot: string, now: Date = new Date()): 
   };
 }
 
-/** How many automated (SCHEDULED + DISPATCHED) runs landed in the trailing window, and what that averages per day. */
+/** How many verified automated (SCHEDULED + DISPATCHED) deliveries landed in the trailing window, and what that averages per day. */
 export function observedCadence(
-  runs: { startedAt: string; trigger?: string }[],
+  runs: CadenceRun[],
   now: Date,
   windowDays = 7,
   /** What the workflow asks for in a day, from its own cron. Null when it cannot be read. */
@@ -200,23 +205,21 @@ export function observedCadence(
 ): ObservedCadence {
   const windowMs = windowDays * 86_400_000;
   const from = now.getTime() - windowMs;
-  const inWindow = (runs ?? []).filter((run) => {
-    const at = Date.parse(run.startedAt);
-    return Number.isFinite(at) && at >= from && at <= now.getTime();
-  });
-  const byTrigger = (trigger: string) =>
-    inWindow
-      .filter((run) => String(run.trigger ?? '').toUpperCase() === trigger)
-      .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-  const scheduled = byTrigger('SCHEDULED');
-  const dispatched = byTrigger('DISPATCHED');
-  const automated = [...scheduled, ...dispatched].sort(
-    (a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt),
-  );
+  const inWindow = (runs ?? [])
+    .filter(isVerifiedAutomatedDelivery)
+    .filter((run) => {
+      const at = Date.parse(run.finishedAt as string);
+      return at >= from && at <= now.getTime();
+    });
+  const byFinishedDesc = (a: CadenceRun, b: CadenceRun) =>
+    Date.parse(b.finishedAt as string) - Date.parse(a.finishedAt as string);
+  const scheduled = inWindow.filter((run) => run.trigger === 'SCHEDULED').sort(byFinishedDesc);
+  const dispatched = inWindow.filter((run) => run.trigger === 'DISPATCHED').sort(byFinishedDesc);
+  const automated = [...scheduled, ...dispatched].sort(byFinishedDesc);
   const perDay = automated.length === 0 ? null : Math.round((automated.length / windowDays) * 100) / 100;
   // THE TARGET COMES FROM THE CRON, NOT FROM A NUMBER INVENTED HERE. This function counts what
-  // landed; the caller passes what the workflow promises. The comparison is the one place a rate
-  // becomes a verdict, so an unreadable cron yields no verdict rather than a silent "fine".
+  // was verified; the caller passes what the workflow promises. The comparison is the one place a
+  // rate becomes a verdict, so an unreadable cron yields no verdict rather than a silent "fine".
   const expected = Number(expectedPerDay);
   const target = Number.isFinite(expected) && expected > 0 ? expected : null;
   const belowExpectation = target !== null && (perDay ?? 0) < target;
@@ -232,8 +235,8 @@ export function observedCadence(
     belowExpectation,
     detail:
       (automated.length === 0
-        ? `No scheduled run landed in the last ${windowDays} days.`
-        : `${automated.length} automated run(s) in the last ${windowDays} days (${breakdown}; ${perDay}/day).`) +
+        ? `No verified automated delivery landed in the last ${windowDays} days.`
+        : `${automated.length} verified automated deliver${automated.length === 1 ? 'y' : 'ies'} in the last ${windowDays} days (${breakdown}; ${perDay}/day).`) +
       asked,
   };
 }

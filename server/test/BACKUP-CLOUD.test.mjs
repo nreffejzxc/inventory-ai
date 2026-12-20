@@ -1451,10 +1451,19 @@ describe('7-day age retention', () => {
 
 describe('missed scheduled-run alert', () => {
   const NOW = new Date('2026-12-06T12:00:00Z');
-  const run = (hoursAgo, trigger = 'SCHEDULED') => ({
+  const VALID_SHA = 'a'.repeat(64);
+  const verify = (overrides = {}) => ({
+    outcome: 'SUCCESS',
+    offsite: 'verified',
+    archive: 'inventoryai_prod_db-20261206T060000Z.tar.gz.gpg',
+    sha256: VALID_SHA,
+    ...overrides,
+  });
+  const run = (hoursAgo, trigger = 'SCHEDULED', overrides = {}) => ({
     trigger,
     startedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000).toISOString(),
     finishedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000 + 60_000).toISOString(),
+    ...verify(overrides),
   });
 
   it('the default floor is the four runs a day the workflow promises', () => {
@@ -1462,7 +1471,7 @@ describe('missed scheduled-run alert', () => {
     assert.equal(scheduledCadence([run(2)], NOW).required, DEFAULT_SCHEDULED_RUNS_REQUIRED_24H);
   });
 
-  it('flags fewer than four automated runs in the trailing 24 hours, counting SCHEDULED and DISPATCHED', () => {
+  it('flags fewer than four verified automated deliveries in the trailing 24 hours, counting SCHEDULED and DISPATCHED', () => {
     const cadence = scheduledCadence([run(2), run(8)], NOW, 4);
     assert.equal(cadence.windowHours, 24);
     assert.equal(cadence.scheduledRuns, 2);
@@ -1471,7 +1480,7 @@ describe('missed scheduled-run alert', () => {
     assert.equal(cadence.required, 4);
     assert.equal(cadence.missed, true);
 
-    // A Worker-dispatched run is an unattended delivery too: it stands in for the schedule.
+    // A verified Worker-dispatched delivery is an unattended delivery too: it stands in for the schedule.
     const mixed = scheduledCadence([run(2), run(8, 'DISPATCHED'), run(14, 'DISPATCHED'), run(20)], NOW, 4);
     assert.equal(mixed.scheduledRuns, 2);
     assert.equal(mixed.dispatchedRuns, 2);
@@ -1479,7 +1488,7 @@ describe('missed scheduled-run alert', () => {
     assert.equal(mixed.missed, false);
   });
 
-  it('does not flag four or more, and never counts manual or stale runs', () => {
+  it('does not flag four or more verified deliveries, and never counts manual, stale, failed, unverified or incomplete rows', () => {
     assert.equal(scheduledCadence([run(2), run(8), run(20), run(22)], NOW, 4).missed, false);
     // Exactly at the floor.
     assert.equal(scheduledCadence([run(2), run(8), run(20), run(23)], NOW, 4).scheduledRuns, 4);
@@ -1499,6 +1508,55 @@ describe('missed scheduled-run alert', () => {
     const stale = scheduledCadence([run(25), run(30), run(40), run(41)], NOW, 4);
     assert.equal(stale.scheduledRuns, 0);
     assert.equal(stale.missed, true);
+
+    const excluded = [
+      run(1, 'SCHEDULED', { outcome: 'FAILED' }),
+      run(2, 'SCHEDULED', { outcome: 'RUNNING' }),
+      run(3, 'SCHEDULED', { outcome: 'INTERRUPTED' }),
+      run(4, 'SCHEDULED', { outcome: 'UNKNOWN' }),
+      run(5, 'CONSOLE'),
+      run(6, 'UNKNOWN'),
+      run(7, 'WORKER'),
+      run(8, 'SCHEDULED', { offsite: 'copied' }),
+      run(9, 'SCHEDULED', { offsite: 'present' }),
+      run(10, 'SCHEDULED', { offsite: 'missing' }),
+      run(11, 'SCHEDULED', { offsite: 'unknown' }),
+      run(12, 'SCHEDULED', { offsite: undefined }),
+      run(13, 'SCHEDULED', { archive: '' }),
+      run(14, 'SCHEDULED', { archive: '   ' }),
+      run(15, 'SCHEDULED', { archive: null }),
+      run(16, 'SCHEDULED', { archive: 42 }),
+      run(17, 'SCHEDULED', { sha256: null }),
+      run(18, 'SCHEDULED', { sha256: 'a'.repeat(63) }),
+      run(19, 'SCHEDULED', { sha256: 'a'.repeat(65) }),
+      run(20, 'SCHEDULED', { sha256: 'A'.repeat(64) }),
+      run(21, 'SCHEDULED', { sha256: 'g'.repeat(64) }),
+      run(22, 'SCHEDULED', { finishedAt: null }),
+      run(23, 'SCHEDULED', { finishedAt: '' }),
+      run(24, 'SCHEDULED', { finishedAt: 'not-a-date' }),
+      run(25, 'SCHEDULED', { finishedAt: 1720000000000 }),
+    ];
+    const none = scheduledCadence(excluded, NOW, 4);
+    assert.equal(none.scheduledRuns, 0);
+    assert.equal(none.dispatchedRuns, 0);
+    assert.equal(none.automatedRuns, 0);
+    assert.equal(none.missed, true);
+  });
+
+  it('places verified deliveries by finishedAt, not by startedAt', () => {
+    // Started inside the window, finished outside it: excluded.
+    const staleFinish = run(2, 'SCHEDULED', {
+      startedAt: new Date(NOW.getTime() - 2 * 3_600_000).toISOString(),
+      finishedAt: new Date(NOW.getTime() - 25 * 3_600_000).toISOString(),
+    });
+    assert.equal(scheduledCadence([staleFinish], NOW, 4).automatedRuns, 0);
+
+    // Started outside the window, finished inside it: included.
+    const freshFinish = run(2, 'SCHEDULED', {
+      startedAt: new Date(NOW.getTime() - 30 * 3_600_000).toISOString(),
+      finishedAt: new Date(NOW.getTime() - 2 * 3_600_000).toISOString(),
+    });
+    assert.equal(scheduledCadence([freshFinish], NOW, 4).automatedRuns, 1);
   });
 
   it('answers 503 with the shortfall when the floor is missed, and 200 at four', async () => {
@@ -1527,7 +1585,7 @@ describe('missed scheduled-run alert', () => {
           scheduledRunsRequired24h: 4,
           missedScheduledRuns: missed,
           scheduledCadenceDetail: missed
-            ? '2 of 4 automated runs landed in the last 24 hours (2 scheduled, 0 dispatched); the workflow asks for 4/day.'
+            ? '2 of 4 verified automated deliveries landed in the last 24 hours (2 scheduled, 0 dispatched); the workflow asks for 4/day.'
             : null,
         }),
       });
@@ -1544,7 +1602,7 @@ describe('missed scheduled-run alert', () => {
         assert.equal(body.missedScheduledRuns, true);
         assert.equal(body.scheduledRunsLast24h, 2);
         assert.equal(body.scheduledRunsRequired24h, 4);
-        assert.match(body.scheduledCadenceDetail, /2 of 4 automated runs landed/);
+        assert.match(body.scheduledCadenceDetail, /2 of 4 verified automated deliveries landed/);
       } else {
         assert.equal(body.missedScheduledRuns, false);
       }

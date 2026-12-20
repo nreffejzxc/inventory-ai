@@ -417,7 +417,7 @@ unitSuite('P2 — Overview and Live backup summary strip', () => {
     const text = textOf(host);
     assert.match(text, /Backups fresh/);
     assert.match(text, /Age 1 h \/ 30 h/);
-    assert.match(text, /Automated runs \(24 h\) 4 \/ 4/);
+    assert.match(text, /Verified deliveries \(24 h\) 4 \/ 4/);
     assert.doesNotMatch(text, /missed-run alert/);
     assert.match(text, /Trigger split 3 scheduled · 1 Worker-dispatched/);
     assert.match(text, /Scheduled attestation verified/);
@@ -433,7 +433,7 @@ unitSuite('P2 — Overview and Live backup summary strip', () => {
       required: 4, scheduledAttested: true, dispatchedAttested: false, dispatchedRunId: 'r2',
     });
     const text = textOf(host);
-    assert.match(text, /Automated runs \(24 h\) 3 \/ 4 — missed-run alert/);
+    assert.match(text, /Verified deliveries \(24 h\) 3 \/ 4 — missed-run alert/);
     assert.match(text, /Worker attestation Worker dispatch UNATTESTED/);
     assert.match(text, /2 scheduled · 1 Worker-dispatched/);
     // A missed run and an unattested dispatch are toned as failures, not neutral.

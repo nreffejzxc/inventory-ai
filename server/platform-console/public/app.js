@@ -725,7 +725,7 @@
       parts = [
         ['Backups', String(backup.state || 'unknown').toLowerCase(), freshTone],
         ['Age', backup.ageHours != null ? backup.ageHours + ' h / ' + backup.maxAgeHours + ' h' : '—', false],
-        ['Automated runs (24 h)', formatNumber(backup.automatedRunsLast24h) + ' / ' + formatNumber(backup.required) + (missed ? ' — missed-run alert' : ''), missed],
+        ['Verified deliveries (24 h)', formatNumber(backup.automatedRunsLast24h) + ' / ' + formatNumber(backup.required) + (missed ? ' — missed-run alert' : ''), missed],
         ['Trigger split', formatNumber(backup.scheduledRunsLast24h) + ' scheduled · ' + formatNumber(backup.dispatchedRunsLast24h) + ' Worker-dispatched', false],
         ['Scheduled attestation', backup.scheduledAttested ? 'verified' : 'unattested', backup.scheduledAttested ? false : true],
         ['Worker attestation', attestation, backup.dispatchedRunId && !backup.dispatchedAttested]
@@ -1548,7 +1548,7 @@
       { label: 'Newest archive', value: newest ? formatBytes(newest.sizeBytes) : '—', detail: newest ? formatTime(newest.createdAt) : 'None' },
       { label: 'Schedule (GitHub)', value: workflow.cron || '—', detail: (workflow.expectedPerDay ? workflow.expectedPerDay + '/day requested' + (workflow.skipHours ? ' · hourly tick, skipped while the newest archive is under ' + workflow.skipHours + ' h old' : '') : (workflow.reason || 'Not readable on this host')) + ' · Cloudflare Worker dispatches every 6 h; GitHub cron is the fallback' },
       { label: 'Next expected', value: nextExpectedLabel(workflow, health), detail: 'Five to six hours apart, from the skip window', tone: nextExpectedTone(workflow, health) },
-      { label: 'Delivered (7d)', value: observed.perDay != null ? observed.perDay + '/day' : '—', detail: observed.detail || 'No scheduled run recorded', tone: observed.belowExpectation ? 'warn' : 'good' },
+      { label: 'Verified deliveries (7d)', value: observed.perDay != null ? observed.perDay + '/day' : '—', detail: observed.detail || 'No verified delivery recorded', tone: observed.belowExpectation ? 'warn' : 'good' },
       { label: 'Next GitHub cron (UTC)', value: workflow.nextScheduledAt ? formatUtcTime(workflow.nextScheduledAt) : '—', detail: workflow.nextScheduledAt ? 'GitHub cron intent · Worker may dispatch earlier' : (workflow.reason || 'Schedule not readable on this host'), tone: workflow.available ? '' : 'warn' },
       { label: 'Destination', value: destination.kind ? destination.kind.toUpperCase() : '—', detail: destination.remote || 'Recorded by the runner' },
       { label: 'Freshness', value: health.state || '—', detail: health.ageHours != null ? health.ageHours + ' h old · limit ' + health.maxAgeHours + ' h' : (health.reason || 'No verdict'), tone: health.fresh ? 'good' : 'bad' },
@@ -1564,7 +1564,7 @@
       { label: 'Archives in R2', value: latestCleanup && latestCleanup.archivesAfter != null ? formatNumber(latestCleanup.archivesAfter) : '—', detail: latestCleanup && latestCleanup.archivesBefore != null ? formatNumber(latestCleanup.archivesBefore) + ' before cleanup' : 'No cleanup recorded yet' },
       { label: 'Expired identified', value: latestCleanup ? formatNumber((latestCleanup.expired || []).length) : '—', detail: latestCleanup ? formatTime(latestCleanup.executedAt) : 'Runs after a verified upload' },
       { label: 'Deleted / failed', value: latestCleanup ? formatNumber((latestCleanup.deleted || []).length) + ' / ' + formatNumber((latestCleanup.failed || []).length) : '—', detail: latestCleanup && latestCleanup.remote ? latestCleanup.remote : 'Nothing deleted unless confirmed', tone: latestCleanup && (latestCleanup.failed || []).length > 0 ? 'bad' : (latestCleanup ? 'good' : '') },
-      { label: 'Automated runs (24h)', value: formatNumber(cadence.automatedRuns != null ? cadence.automatedRuns : cadence.scheduledRuns) + ' / ' + formatNumber(cadence.required), detail: formatNumber(cadence.scheduledRuns) + ' scheduled · ' + formatNumber(cadence.dispatchedRuns || 0) + ' Worker-dispatched · ' + (cadence.missed ? 'under the ' + formatNumber(cadence.required) + '/day the workflow promises' : 'at or above the ' + formatNumber(cadence.required) + '/day promise'), tone: cadence.missed ? 'bad' : 'good' },
+      { label: 'Verified deliveries (24h)', value: formatNumber(cadence.automatedRuns != null ? cadence.automatedRuns : cadence.scheduledRuns) + ' / ' + formatNumber(cadence.required), detail: formatNumber(cadence.scheduledRuns) + ' scheduled · ' + formatNumber(cadence.dispatchedRuns || 0) + ' Worker-dispatched · ' + (cadence.missed ? 'under the ' + formatNumber(cadence.required) + '/day the workflow promises' : 'at or above the ' + formatNumber(cadence.required) + '/day promise'), tone: cadence.missed ? 'bad' : 'good' },
       { label: 'Scheduled attestation', value: attestationLabel(health.scheduledAttested, health.scheduledRunId), detail: attestationDetail(health.scheduledAttested, health.attestationReason, health.attestedAt, health.scheduledRunId), tone: attestationTone(health.scheduledAttested, health.scheduledRunId) },
       { label: 'Worker dispatch attestation', value: attestationLabel(health.dispatchedAttested, health.dispatchedRunId), detail: attestationDetail(health.dispatchedAttested, health.dispatchedAttestationReason, health.dispatchedAttestedAt, health.dispatchedRunId), tone: attestationTone(health.dispatchedAttested, health.dispatchedRunId) },
       { label: 'GPG key', value: keyLabel, detail: keyDetail, tone: keyTone }
@@ -1588,7 +1588,7 @@
     }
     lines.push('Scheduler log: ' + (host.schedulerLog || '—'));
     lines.push('Run history: ' + (history.note || 'unavailable') + (history.source === 'durable' ? '' : ' (source: ' + (history.source || 'unknown') + ')'));
-    lines.push('Automated runs (last 24 h): ' + formatNumber(cadence.automatedRuns != null ? cadence.automatedRuns : cadence.scheduledRuns) + ' of ' + formatNumber(cadence.required) + ' (' + formatNumber(cadence.scheduledRuns) + ' scheduled, ' + formatNumber(cadence.dispatchedRuns || 0) + ' Worker-dispatched)' + (cadence.missed ? ' — MISSED-RUN ALERT' : ''));
+    lines.push('Verified deliveries (last 24 h): ' + formatNumber(cadence.automatedRuns != null ? cadence.automatedRuns : cadence.scheduledRuns) + ' of ' + formatNumber(cadence.required) + ' (' + formatNumber(cadence.scheduledRuns) + ' scheduled, ' + formatNumber(cadence.dispatchedRuns || 0) + ' Worker-dispatched)' + (cadence.missed ? ' — MISSED-RUN ALERT' : ''));
     if (cadence.detail) lines.push('Cadence: ' + cadence.detail);
     lines.push('Scheduled attestation: ' + attestationLabel(health.scheduledAttested, health.scheduledRunId) + ' · ' + attestationDetail(health.scheduledAttested, health.attestationReason, health.attestedAt, health.scheduledRunId));
     lines.push('Worker dispatch attestation: ' + attestationLabel(health.dispatchedAttested, health.dispatchedRunId) + ' · ' + attestationDetail(health.dispatchedAttested, health.dispatchedAttestationReason, health.dispatchedAttestedAt, health.dispatchedRunId));

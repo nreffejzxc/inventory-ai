@@ -453,8 +453,32 @@ it('judges the dispatched claim separately, and counts DISPATCHED beside SCHEDUL
   assert.equal(unattested.dispatchedRunsLast24h, 1);
   assert.equal(unattested.automatedRunsLast24h, 2);
   assert.equal(unattested.missedScheduledRuns, true);
-  assert.match(unattested.scheduledCadenceDetail, /2 of 4 automated runs landed/);
+  assert.match(unattested.scheduledCadenceDetail, /2 of 4 verified automated deliveries landed/);
   assert.match(unattested.scheduledCadenceDetail, /1 scheduled, 1 dispatched/);
+});
+
+it('does not count unverified or failed automated runs toward the 24 h cadence', async () => {
+  const at = (hoursAgo, rest) =>
+    row({
+      startedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000).toISOString(),
+      finishedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000 + 60_000).toISOString(),
+      ...rest,
+    });
+  const view = await readBackupFreshness({
+    now: NOW,
+    listRuns: async () => [
+      at(1, { offsite: 'verified', provenance: GITHUB_SCHEDULED_PROVENANCE }),
+      at(2, { offsite: 'copied', provenance: GITHUB_SCHEDULED_PROVENANCE }),
+      at(3, { outcome: 'FAILED', offsite: 'unknown', archive: null, sha256: null, provenance: GITHUB_SCHEDULED_PROVENANCE }),
+      at(4, { outcome: 'INTERRUPTED', provenance: GITHUB_SCHEDULED_PROVENANCE }),
+      at(5, { sha256: null, provenance: GITHUB_SCHEDULED_PROVENANCE }),
+      at(6, { archive: '', provenance: GITHUB_SCHEDULED_PROVENANCE }),
+    ],
+  });
+  assert.equal(view.scheduledRunsLast24h, 1);
+  assert.equal(view.dispatchedRunsLast24h, 0);
+  assert.equal(view.automatedRunsLast24h, 1);
+  assert.equal(view.missedScheduledRuns, true);
 });
 
 /** The smallest Express response the handlers touch. */
