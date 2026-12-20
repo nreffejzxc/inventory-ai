@@ -9,22 +9,30 @@ name: access-check
 # answering. Every row prints a status, never a value: the output is safe to attach to an issue.
 #
 # WHAT IT CAN AND CANNOT SEE, and why the rows differ here from a laptop.
-#   * Checked here: MongoDB Atlas (read-only ping), Brevo (account read, nothing sent), GitHub (the
-#     workflow token authenticates `gh auth status`), and the retired-Google-Drive guard.
+#   * Checked here: MongoDB Atlas (read-only ping), GitHub (the workflow token authenticates
+#     `gh auth status`), and the retired-Google-Drive guard.
 #   * SKIPPED here because no secret exists for them: OpenRouter, Firebase, UptimeRobot, Render's
 #     API rows, and the R2 probe. Add the matching repository secret and the row starts reporting.
 #     Render's ENVIRONMENT-NAME drift — the one this job would catch most often — needs
 #     RENDER_API_KEY; without it the Render rows read SKIP, which is accurate, not a pass.
+#   * SKIPPED here BY CHOICE: Brevo. The account's IP allowlist ("Blocking unauthorized IP
+#     addresses for API keys") is enabled, and GitHub-hosted runners use changing Microsoft/Azure
+#     addresses that are not on that list — so the account read from CI answers 401 even though the
+#     key is valid. The key is therefore NOT passed to this job and the row reads SKIP; the Brevo
+#     check still runs on the development machine in `npm run access:check`, from an authorized IP.
+#     Do not add BREVO_API_KEY back here without first solving the runner-IP problem.
 #   * SKIPPED because the runner has no such client: the `render` and `EAS` CLI-session rows. A
 #     missing binary is not a credential failure, and a check that is red on every run for a
 #     non-issue is useless, so `checkCli` reports SKIP when the command does not exist.
 #   * NOT MEANINGFUL here: the rclone Drive guard reads the RUNNER's rclone config, which has no
 #     sections. The same row on the development machine is where it does real work.
 #
-# SECRETS. Exactly two: MONGODB_URI (the least-privilege Atlas user the backup already uses) and
-# BREVO_API_KEY. The R2 credential is deliberately absent: the only one in this repository's secrets
-# is the delete-capable scheduled-writer token, which must never be mounted where a delete could be
-# attempted. GH_TOKEN is the ephemeral workflow token, not a stored secret.
+# SECRETS. Exactly one stored secret is passed: MONGODB_URI (the least-privilege Atlas user the
+# backup already uses). The R2 credential is deliberately absent: the only one in this repository's
+# secrets is the delete-capable scheduled-writer token, which must never be mounted where a delete
+# could be attempted. GH_TOKEN is the ephemeral workflow token, not a stored secret. BREVO_API_KEY
+# exists as a repository secret for other consumers but is deliberately not passed to this job
+# (see the IP-allowlist note above).
 #
 # WHY DAILY AT 04:23Z. The six-hourly backup owns 05:17 11,17,23; a credential problem is not an
 # hourly event, and one run a day keeps the Actions minutes trivial. Manual dispatch exists so a
@@ -62,6 +70,5 @@ jobs:
       - name: access:check
         env:
           MONGODB_URI: ${{ secrets.MONGODB_URI }}
-          BREVO_API_KEY: ${{ secrets.BREVO_API_KEY }}
           GH_TOKEN: ${{ github.token }}
         run: npm run access:check
