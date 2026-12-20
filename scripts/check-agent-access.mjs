@@ -141,6 +141,29 @@ export function describeEnvDrift(comparison, serviceName, limit = 6) {
 /** A configured value is present when the variable is set to something. Never printed. */
 const has = (name) => typeof process.env[name] === 'string' && process.env[name].trim() !== '';
 
+/**
+ * Classify a failed CLI invocation: was the command simply not INSTALLED on this machine, or was it
+ * installed and refused the session?
+ *
+ * WHY THIS IS SEPARATE. A CLI that is absent (the GitHub Ubuntu runner has neither `render` nor
+ * `eas`) is not a credential failure. With `shell: true` a missing command does not raise ENOENT on
+ * Linux — the shell exits 127 and prints "not found" — so the old check, which only looked for
+ * ENOENT and otherwise recorded FAIL, turned an absent CLI into a permanent red FAIL row on the
+ * daily workflow. That made the alarm permanently red and hid the real refusals it exists to catch.
+ * A missing CLI is now reported as SKIP ("CLI not installed"), never as a failed credential.
+ */
+export function classifyCliError(error) {
+  const code = error?.code;
+  const message = String(error?.stderr ?? '') + '\n' + String(error?.message ?? '');
+  const missing =
+    code === 'ENOENT' ||
+    code === 127 ||
+    /not found|not recognized/i.test(message);
+  return missing
+    ? { status: 'SKIP', detail: 'CLI not installed on this machine' }
+    : { status: 'FAIL', detail: 'CLI not authenticated' };
+}
+
 async function checkCli(service, command, args, okDetail) {
   try {
     // Windows installs global CLIs as .cmd shims that execFile cannot launch without a shell. The
@@ -153,8 +176,8 @@ async function checkCli(service, command, args, okDetail) {
     const first = String(stdout).trim().split(/\r?\n/).filter(Boolean)[0] ?? '';
     record(service, 'OK', okDetail(first));
   } catch (error) {
-    const hint = error?.code === 'ENOENT' ? 'CLI not installed' : 'CLI not authenticated';
-    record(service, 'FAIL', hint);
+    const verdict = classifyCliError(error);
+    record(service, verdict.status, verdict.detail);
   }
 }
 
