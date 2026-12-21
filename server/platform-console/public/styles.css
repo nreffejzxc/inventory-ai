@@ -305,6 +305,7 @@ input[inputmode="numeric"] { font-family: var(--mono); letter-spacing: 0.35em; f
 .service-strip strong { color: var(--text); font-weight: 650; }
 .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--good); margin-right: 5px; }
 .dot.bad { background: var(--bad); }
+.dot.warn { background: var(--warn); }
 
 .metric-grid {
   display: grid;

@@ -5,6 +5,8 @@ import { buildInfo } from '../config/deploymentReadiness.ts';
 import { getDatabaseState, isDatabaseReady } from '../config/db.ts';
 import { operationalCounters } from '../config/operationalCounters.ts';
 import {
+  DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS,
+  DEFAULT_BACKUP_CADENCE_WARNING_HOURS,
   DEFAULT_SCHEDULED_RUNS_REQUIRED_24H,
   readBackupFreshness,
 } from '../services/backupFreshness.service.ts';
@@ -229,6 +231,11 @@ export function createHealthHandlers({
     // on purpose — a monitor must treat it as an incident with no parsing.
     // Publishes freshness, the archive's name and its age: no credential, no
     // passphrase, no tenant data.
+    //
+    // FRESHNESS ONLY. A missed cadence is reported independently by
+    // `GET /api/health/backup-cadence` and in the additive `cadence` object below.
+    // `missedScheduledRuns` stays in the body for compatibility but no longer
+    // decides whether this endpoint answers 503.
     async backup(_req: Request, res: Response) {
       res.setHeader('Cache-Control', 'no-store');
       try {
@@ -240,14 +247,7 @@ export function createHealthHandlers({
         // half failed without parsing a reason out of the status code.
         // `!== false` keeps an injected stub that does not build the whole view from turning
         // a healthy answer into an outage.
-        // A MISSED SCHEDULE IS AN ALERT, NOT A FOOTNOTE. Fewer than the cadence floor (four
-        // runs a day by default) in the trailing 24 hours means the pipeline is not delivering
-        // what it promises even when the newest archive is still inside the freshness threshold,
-        // so the monitor is told.
-        const ok =
-          freshness.fresh &&
-          freshness.alertingHealthy !== false &&
-          freshness.missedScheduledRuns !== true;
+        const ok = freshness.fresh && freshness.alertingHealthy !== false;
         return res.status(ok ? 200 : 503).json({
           ...freshness,
           timestamp: timestamp(),
@@ -284,6 +284,59 @@ export function createHealthHandlers({
           scheduledRunsRequired24h: DEFAULT_SCHEDULED_RUNS_REQUIRED_24H,
           missedScheduledRuns: true,
           scheduledCadenceDetail: 'the backup freshness check could not run',
+          cadence: {
+            state: 'unreadable',
+            warning: false,
+            overdue: false,
+            lastVerifiedAt: null,
+            ageHours: null,
+            warningAfterHours: DEFAULT_BACKUP_CADENCE_WARNING_HOURS,
+            overdueAfterHours: DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS,
+            scheduledRunsLast24h: 0,
+            dispatchedRunsLast24h: 0,
+            automatedRunsLast24h: 0,
+            scheduledRunsRequired24h: DEFAULT_SCHEDULED_RUNS_REQUIRED_24H,
+            detail: 'the backup run history could not be read',
+          },
+          timestamp: timestamp(),
+        });
+      }
+    },
+
+    // Independent verified-automated-delivery cadence. 200 for `ok` and `warning`
+    // (the warning stays non-paging and is visible in `state`); 503 for `overdue`,
+    // `missing` and `unreadable`. Uses the same verified-delivery predicate as the
+    // freshness verdict, but a fresh archive never makes this endpoint answer 200 by
+    // itself, and a cadence shortfall never makes `/api/health/backup` answer 503.
+    async backupCadence(_req: Request, res: Response) {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        // The same read path and injection as `/api/health/backup`: one query, one cadence
+        // calculation, attached to every freshness response path.
+        const freshness = await readBackup();
+        const cadence = freshness?.cadence;
+        if (!cadence || typeof cadence.state !== 'string') {
+          throw new Error('the backup cadence verdict is missing');
+        }
+        const ok = cadence.state === 'ok' || cadence.state === 'warning';
+        return res.status(ok ? 200 : 503).json({
+          ...cadence,
+          timestamp: timestamp(),
+        });
+      } catch {
+        return res.status(503).json({
+          state: 'unreadable',
+          warning: false,
+          overdue: false,
+          lastVerifiedAt: null,
+          ageHours: null,
+          warningAfterHours: DEFAULT_BACKUP_CADENCE_WARNING_HOURS,
+          overdueAfterHours: DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS,
+          scheduledRunsLast24h: 0,
+          dispatchedRunsLast24h: 0,
+          automatedRunsLast24h: 0,
+          scheduledRunsRequired24h: DEFAULT_SCHEDULED_RUNS_REQUIRED_24H,
+          detail: 'the backup cadence check could not run',
           timestamp: timestamp(),
         });
       }
@@ -306,6 +359,7 @@ export function createHealthRouter(
   router.get('/ready', handlers.ready);
   router.get('/integrity', handlers.integrity);
   router.get('/backup', handlers.backup);
+  router.get('/backup-cadence', handlers.backupCadence);
   return router;
 }
 

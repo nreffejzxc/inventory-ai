@@ -18,6 +18,12 @@ import {
   readWorkflowSchedule,
 } from '../src/services/backupSchedule.service.ts';
 import {
+  DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS,
+  DEFAULT_BACKUP_CADENCE_WARNING_HOURS,
+  computeBackupCadence,
+  readBackupFreshness,
+} from '../src/services/backupFreshness.service.ts';
+import {
   RETENTION_MAX_AGE_DAYS,
   RETENTION_NOTE,
   RETENTION_RECENT,
@@ -200,6 +206,117 @@ describe('the workflow schedule', () => {
     const observed = observedCadence(runs, new Date('2026-12-14T00:00:00Z'), 7, null);
     assert.equal(observed.belowExpectation, false);
     assert.doesNotMatch(observed.detail, /cron asks/);
+  });
+});
+
+describe('verified automated delivery cadence', () => {
+  const NOW = new Date('2026-12-20T12:00:00.000Z');
+  const delivery = (hoursAgo, overrides = {}) => ({
+    runId: `run-${hoursAgo}`,
+    trigger: 'SCHEDULED',
+    startedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000 - 60_000).toISOString(),
+    finishedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000).toISOString(),
+    ...verified(overrides),
+  });
+
+  it('uses the exported 12-hour warning and 18-hour overdue defaults', () => {
+    assert.equal(DEFAULT_BACKUP_CADENCE_WARNING_HOURS, 12);
+    assert.equal(DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS, 18);
+    const view = computeBackupCadence([delivery(1)], NOW);
+    assert.equal(view.warningAfterHours, 12);
+    assert.equal(view.overdueAfterHours, 18);
+  });
+
+  it('pins the exact 12-hour and 18-hour boundaries from raw milliseconds', () => {
+    const at = (hours) => computeBackupCadence([delivery(hours)], NOW);
+    assert.equal(at(11.999).state, 'ok');
+    assert.equal(at(12).state, 'warning');
+    assert.equal(at(17.999).state, 'warning');
+    assert.equal(at(18).state, 'overdue');
+    // Sub-millisecond precision must not be lost to the one-decimal display rounding.
+    const justUnder = computeBackupCadence([delivery(12 - 1 / 3_600_000)], NOW);
+    assert.equal(justUnder.state, 'ok');
+    assert.equal(justUnder.warning, false);
+    const justUnderOverdue = computeBackupCadence([delivery(18 - 1 / 3_600_000)], NOW);
+    assert.equal(justUnderOverdue.state, 'warning');
+    assert.equal(justUnderOverdue.overdue, false);
+  });
+
+  it('measures age from finishedAt, not startedAt', () => {
+    const startedLate = delivery(1, {
+      startedAt: new Date(NOW.getTime() - 20 * 3_600_000).toISOString(),
+      finishedAt: new Date(NOW.getTime() - 1 * 3_600_000).toISOString(),
+    });
+    assert.equal(computeBackupCadence([startedLate], NOW).state, 'ok');
+    const finishedLate = delivery(1, {
+      startedAt: new Date(NOW.getTime() - 1 * 3_600_000).toISOString(),
+      finishedAt: new Date(NOW.getTime() - 20 * 3_600_000).toISOString(),
+    });
+    assert.equal(computeBackupCadence([finishedLate], NOW).state, 'overdue');
+  });
+
+  it('excludes manual, failed, running, interrupted, unverified and malformed rows', () => {
+    const excluded = [
+      delivery(0.5, { trigger: 'MANUAL' }),
+      delivery(0.5, { trigger: 'CONSOLE' }),
+      delivery(0.5, { trigger: 'UNKNOWN' }),
+      delivery(0.5, { outcome: 'FAILED' }),
+      delivery(0.5, { outcome: 'RUNNING' }),
+      delivery(0.5, { outcome: 'INTERRUPTED' }),
+      delivery(0.5, { outcome: 'UNKNOWN' }),
+      delivery(0.5, { offsite: 'copied' }),
+      delivery(0.5, { offsite: 'present' }),
+      delivery(0.5, { offsite: 'missing' }),
+      delivery(0.5, { offsite: 'unknown' }),
+      delivery(0.5, { archive: '' }),
+      delivery(0.5, { sha256: 'B'.repeat(64) }),
+      delivery(0.5, { sha256: 'b'.repeat(63) }),
+      delivery(0.5, { finishedAt: 'not-a-date' }),
+      delivery(0.5, { finishedAt: '' }),
+    ];
+    const view = computeBackupCadence(excluded, NOW);
+    assert.equal(view.state, 'missing');
+    assert.equal(view.automatedRunsLast24h, 0);
+    assert.equal(view.lastVerifiedAt, null);
+  });
+
+  it('counts scheduled and dispatched verified deliveries and picks the newest by finishedAt', () => {
+    const rows = [
+      delivery(8, { trigger: 'SCHEDULED' }),
+      delivery(3, { trigger: 'DISPATCHED', runId: 'worker-1' }),
+      delivery(14, { trigger: 'SCHEDULED' }),
+    ];
+    const view = computeBackupCadence(rows, NOW);
+    assert.equal(view.state, 'ok');
+    assert.equal(view.scheduledRunsLast24h, 2);
+    assert.equal(view.dispatchedRunsLast24h, 1);
+    assert.equal(view.automatedRunsLast24h, 3);
+    assert.equal(view.lastVerifiedAt, delivery(3).finishedAt);
+    assert.equal(view.ageHours, 3);
+  });
+
+  it('recovers to ok after a new verified automated delivery', () => {
+    const before = computeBackupCadence([delivery(19)], NOW);
+    assert.equal(before.state, 'overdue');
+    const after = computeBackupCadence([delivery(0.5), delivery(19)], NOW);
+    assert.equal(after.state, 'ok');
+    assert.equal(after.overdue, false);
+    assert.equal(after.lastVerifiedAt, delivery(0.5).finishedAt);
+  });
+
+  it('returns missing for an empty history and unreadable when the read fails', async () => {
+    const empty = await readBackupFreshness({ now: NOW, listRuns: async () => [] });
+    assert.equal(empty.cadence.state, 'missing');
+    assert.equal(empty.cadence.lastVerifiedAt, null);
+    const unreadable = await readBackupFreshness({
+      now: NOW,
+      listRuns: async () => {
+        throw new Error('database unavailable');
+      },
+    });
+    assert.equal(unreadable.cadence.state, 'unreadable');
+    assert.equal(unreadable.cadence.lastVerifiedAt, null);
+    assert.equal(unreadable.cadence.detail, 'the backup run history could not be read');
   });
 });
 

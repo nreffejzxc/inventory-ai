@@ -30,7 +30,12 @@ page to open next.
    verified.
 5. It records the run in the `backup_runs` MongoDB collection. The public
    endpoint `GET /api/health/backup` answers **200** only when the newest
-   verified archive is fresh (default maximum age **30 hours**).
+   verified archive is fresh (default maximum age **30 hours**) and the alert
+   channel is healthy. The separate public endpoint
+   `GET /api/health/backup-cadence` answers **200** for `ok` (under 12 h) and
+   non-paging `warning` (12–18 h), and **503** for `overdue` (18 h or more),
+   `missing` or `unreadable`, measured from the newest verified automated
+   delivery's `finishedAt`.
 6. A separate Windows Scheduled Task on your laptop writes a **local archive**
    at **03:00 Asia/Manila** in `C:\Users\jeffe\inventory-ai-backups\archives`. It is
    the **restore drill's source**, not an offsite copy: nothing is uploaded and no
@@ -71,6 +76,7 @@ Legend:
 | Retention — 7-day maximum age | **Operational** — after each verified R2 upload, archives older than 7 days are deleted with their `.sha256` sidecar; the newest archive and the newest eight are protected | `server/scripts/backup/retentionPolicy.mjs`, `server/scripts/backup/retention.mjs`, `.github/workflows/backup-daily.yml` |
 | Run history in MongoDB | **Operational** | `backup_runs`, `server/src/services/backupRuns.service.ts` |
 | Freshness endpoint | **Operational** | `GET /api/health/backup` |
+| Cadence endpoint | **Operational** | `GET /api/health/backup-cadence` |
 | Dead-man heartbeat | **Operational when the secret is set** | `server/scripts/backup/heartbeat.mjs` |
 | Failure email | **Operational when mail and recipient are set** | `server/src/services/backupAlerts.service.ts` |
 | Windows local archive (restore-drill source) | **Disabled 2026-11-30** — the task is kept but not running; last run 2026-11-30 14:17, result 0 | `scripts/run-db-backup.ps1`, `scripts/register-db-backup-scheduler.ps1` |

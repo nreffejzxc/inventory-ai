@@ -95,7 +95,8 @@ Two facts the diagram is meant to make obvious:
 | **Google Drive** | **Retired 2026-11-30.** No longer uploaded to; the workflow carries no Drive credential. | — |
 | **Cloudflare R2** | **The only offsite destination** (owner decision, 2026-11-30), reached through rclone's S3 backend with the Cloudflare provider. | `BACKUP_CLOUD_REMOTE`, default `r2:inventoryai-backups/backups`; `RCLONE_CONFIG_R2_*` |
 | **`backup_runs`** | Durable per-execution history: `runId`, trigger, timestamps, outcome, archive, digest, per-destination status, pruned names, failure text, provenance. | `server/src/models/backupRun.model.ts` |
-| **`/api/health/backup`** | Public freshness signal. 200 only when a recent archive is **verified** and the alert channel is believed; 503 otherwise. | `server/src/routes/health.routes.ts`, `backupFreshness.service.ts` |
+| **`/api/health/backup`** | Public freshness and alert-delivery signal. 200 only when a recent archive is **verified** and the alert channel is believed; 503 otherwise. Carries an additive `cadence` object; a 24-hour cadence shortfall no longer controls its HTTP status. | `server/src/routes/health.routes.ts`, `backupFreshness.service.ts` |
+| **`/api/health/backup-cadence`** | Public verified-automated-delivery cadence signal. 200 for `ok` (under 12 h) and non-paging `warning` (12–18 h); 503 for `overdue` (18 h or more), `missing` or `unreadable`. | `server/src/routes/health.routes.ts`, `backupFreshness.service.ts` |
 | **healthchecks.io** | Dead-man switch. The runner pings only after the archive and its record exist; the service alerts on absence. | `backup/heartbeat.mjs` |
 | **Brevo mail** | Sends one failure/interrupted email per run when configured. | `backupAlerts.service.ts`, `backup/alerts.mjs` |
 | **Windows Task Scheduler** | The laptop's **local archive** at 03:00 Asia/Manila — the restore drill's source, not an offsite copy. Depends on the user being signed in. | `scripts/register-db-backup-scheduler.ps1`, `scripts/run-db-backup.ps1` |
@@ -324,8 +325,21 @@ with the provider's message instead of being reported as done.
   `dispatchedAttested` is the same proof for the newest `DISPATCHED` claim — a
   Cloudflare Worker `workflow_dispatch` that carries the `dispatch_source:
   cloudflare-worker` marker, recorded from the event, workflow reference and main ref.
-- The missed-schedule alarm counts `SCHEDULED + DISPATCHED` runs in the trailing 24
-  hours; a `MANUAL` run never counts.
+- The 24-hour verified automated delivery counts (`SCHEDULED + DISPATCHED`; a
+  `MANUAL` run never counts) remain in the body for compatibility but are
+  informational only: they no longer change `/api/health/backup`'s HTTP status.
+- `GET /api/health/backup-cadence` reports the independent verified automated
+  delivery cadence, using `isVerifiedAutomatedDelivery()` exclusively. Age is
+  measured from the newest qualifying `finishedAt` in raw milliseconds; below
+  12 h is `ok` (200), 12–18 h is `warning` (200, non-paging), 18 h or more is
+  `overdue` (503), no qualifying delivery is `missing` (503), and an unreadable
+  history is `unreadable` (503). The 12-hour and 18-hour defaults are exported
+  constants (`DEFAULT_BACKUP_CADENCE_WARNING_HOURS`,
+  `DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS`).
+- The completed-gap cadence email compares a just-finished verified automated
+  delivery with the previous verified automated delivery's `finishedAt`: below
+  12 h sends nothing, 12 h or more sends one email on the run's existing
+  `CADENCE` claim, and 18 h or more uses overdue wording.
 - `lastAlertError` explains a silent alert: the **newest run that needed one** (the
   newest non-`SUCCESS` row) had its alert rejected, with the provider's own answer
   clipped to 300 characters. An older rejection stops counting as soon as a later

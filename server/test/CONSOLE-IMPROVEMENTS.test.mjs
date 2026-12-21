@@ -183,6 +183,7 @@ function backupReport(overrides = {}) {
       state: 'fresh', fresh: true, ageHours: 5.2, maxAgeHours: 30, alertingHealthy: true, lastAlertError: null,
       scheduledAttested: true, attestationReason: null, attestedAt: '2026-12-19T01:57:41.383Z', scheduledRunId: 'b84b9a18-5e18-490e-87fe-514da6a3e6bd',
       dispatchedAttested: false, dispatchedAttestationReason: 'no run has claimed a dispatched execution', dispatchedAttestedAt: null, dispatchedRunId: null,
+      cadence: { state: 'ok', warning: false, overdue: false, lastVerifiedAt: '2026-12-19T01:57:41.383Z', ageHours: 5.2, warningAfterHours: 12, overdueAfterHours: 18 },
     },
     restore: {
       available: false, date: null, archive: null, result: null, collections: null, documents: null, indexes: null,
@@ -192,7 +193,10 @@ function backupReport(overrides = {}) {
     runs: [],
     history: { source: 'durable', note: 'Durable records' },
     cleanup: { policy: { maxAgeDays: 7 }, latest: null, history: [] },
-    cadence: { windowHours: 24, required: 4, scheduledRuns: 3, dispatchedRuns: 1, automatedRuns: 4, missed: false, detail: '4 automated runs landed' },
+    cadence: {
+      windowHours: 24, required: 4, scheduledRuns: 3, dispatchedRuns: 1, automatedRuns: 4, missed: false, detail: '4 automated runs landed',
+      state: 'ok', warning: false, overdue: false, lastVerifiedAt: '2026-12-19T01:57:41.383Z', ageHours: 5.2, warningAfterHours: 12, overdueAfterHours: 18,
+    },
     key: { available: true, expiresAt: '2028-12-03T03:20:00Z', status: 'ok', daysRemaining: 714, uid: 'Inventory AI', fingerprint: 'E8990DA9908758B5898CA80EC73A87C7B922757C' },
     asOf: '2026-12-19T08:14:00Z',
   };
@@ -406,17 +410,19 @@ unitSuite('P4 — backup alert state and provenance mapping', () => {
 });
 
 unitSuite('P2 — Overview and Live backup summary strip', () => {
-  it('shows freshness, cadence, trigger split and attestation for a healthy backup state', () => {
+  it('shows freshness, independent cadence, trigger split and attestation for a healthy backup state', () => {
     const { api } = loadConsole();
     const host = makeNode('div');
     api.renderBackupStrip(host, {
       available: true, state: 'fresh', fresh: true, ageHours: 1, maxAgeHours: 30,
       missedScheduledRuns: false, automatedRunsLast24h: 4, dispatchedRunsLast24h: 1, scheduledRunsLast24h: 3,
       required: 4, scheduledAttested: true, dispatchedAttested: true, dispatchedRunId: 'r1',
+      cadence: { state: 'ok', warning: false, overdue: false, lastVerifiedAt: '2026-12-19T01:57:41.383Z', ageHours: 1, warningAfterHours: 12, overdueAfterHours: 18 },
     });
     const text = textOf(host);
     assert.match(text, /Backups fresh/);
     assert.match(text, /Age 1 h \/ 30 h/);
+    assert.match(text, /Cadence OK/);
     assert.match(text, /Verified deliveries \(24 h\) 4 \/ 4/);
     assert.doesNotMatch(text, /missed-run alert/);
     assert.match(text, /Trigger split 3 scheduled · 1 Worker-dispatched/);
@@ -424,22 +430,59 @@ unitSuite('P2 — Overview and Live backup summary strip', () => {
     assert.match(text, /Worker attestation Worker dispatch verified/);
   });
 
-  it('marks a missed run and an unattested Worker dispatch', () => {
+  it('marks an independent cadence warning/overdue and an unattested Worker dispatch without a legacy missed-run alarm', () => {
     const { api } = loadConsole();
-    const host = makeNode('div');
-    api.renderBackupStrip(host, {
-      available: true, state: 'fresh', fresh: true, ageHours: 5.2, maxAgeHours: 30,
-      missedScheduledRuns: true, automatedRunsLast24h: 3, dispatchedRunsLast24h: 1, scheduledRunsLast24h: 2,
-      required: 4, scheduledAttested: true, dispatchedAttested: false, dispatchedRunId: 'r2',
-    });
-    const text = textOf(host);
-    assert.match(text, /Verified deliveries \(24 h\) 3 \/ 4 — missed-run alert/);
-    assert.match(text, /Worker attestation Worker dispatch UNATTESTED/);
-    assert.match(text, /2 scheduled · 1 Worker-dispatched/);
-    // A missed run and an unattested dispatch are toned as failures, not neutral.
-    const dots = host.children.map((item) => item.children[0].className);
-    assert.ok(dots.some((name) => name.includes('bad')));
-    assert.equal(dots.filter((name) => name.includes('bad')).length, 2);
+    for (const [state, tone] of [['warning', 'warn'], ['overdue', 'bad'], ['missing', 'bad'], ['unreadable', 'bad']]) {
+      const host = makeNode('div');
+      api.renderBackupStrip(host, {
+        available: true, state: 'fresh', fresh: true, ageHours: 5.2, maxAgeHours: 30,
+        missedScheduledRuns: true, automatedRunsLast24h: 3, dispatchedRunsLast24h: 1, scheduledRunsLast24h: 2,
+        required: 4, scheduledAttested: true, dispatchedAttested: false, dispatchedRunId: 'r2',
+        cadence: { state, warning: state === 'warning', overdue: state === 'overdue', lastVerifiedAt: null, ageHours: null, warningAfterHours: 12, overdueAfterHours: 18 },
+      });
+      const text = textOf(host);
+      assert.match(text, new RegExp('Cadence ' + state.toUpperCase()));
+      assert.match(text, /Verified deliveries \(24 h\) 3 \/ 4/);
+      assert.doesNotMatch(text, /missed-run alert/);
+      assert.match(text, /Worker attestation Worker dispatch UNATTESTED/);
+      const dots = host.children.map((item) => item.children[0].className);
+      // Freshness is fresh (no bad dot), the cadence dot carries its tone, and the unattested Worker is bad.
+      const cadenceItem = host.children.find((item) => textOf(item).includes('Cadence '));
+      assert.ok(cadenceItem.children[0].className.includes(tone));
+      assert.equal(dots.filter((name) => name.includes('bad')).length, state === 'overdue' || state === 'missing' || state === 'unreadable' ? 2 : 1);
+    }
+  });
+
+  it('renders an independent Cadence card and host line on the Backups page', () => {
+    const { api, nodes } = loadConsole();
+    for (const [state, label, detail] of [
+      ['ok', 'OK', /newest verified delivery 5\.2 h ago/],
+      ['warning', 'WARNING', /warning 12 h · overdue 18 h/],
+      ['overdue', 'OVERDUE', /warning 12 h · overdue 18 h/],
+      ['missing', 'MISSING', /No verified automated delivery has been recorded/],
+      ['unreadable', 'UNREADABLE', /The cadence history could not be read/],
+    ]) {
+      const view = { state, warning: state === 'warning', overdue: state === 'overdue', lastVerifiedAt: null, ageHours: state === 'ok' || state === 'warning' || state === 'overdue' ? 5.2 : null, warningAfterHours: 12, overdueAfterHours: 18 };
+      const base = backupReport();
+      api.renderBackups({
+        ...base,
+        health: { ...base.health, cadence: view },
+        cadence: { ...base.cadence, ...view },
+      });
+      const cardList = cardsOf(nodes.get('backup-cards'));
+      const cadenceCard = cardList.find((card) => card.label === 'Cadence');
+      assert.ok(cadenceCard, 'Cadence card is present');
+      assert.equal(cadenceCard.value, label);
+      assert.match(cadenceCard.detail, detail);
+      const verifiedCard = cardList.find((card) => card.label === 'Verified deliveries (24h)');
+      assert.ok(verifiedCard, 'Verified deliveries card is present');
+      assert.equal(verifiedCard.value, '4 / 4');
+      assert.match(verifiedCard.detail, new RegExp('cadence ' + label));
+      const host = textOf(nodes.get('backup-host'));
+      assert.match(host, new RegExp('Cadence: ' + label));
+      assert.doesNotMatch(host, /MISSED-RUN ALERT/);
+      assert.ok(host.includes('Cadence detail: 4 automated runs landed'));
+    }
   });
 
   it('shows unavailable and missing summaries as unavailable rather than healthy', () => {

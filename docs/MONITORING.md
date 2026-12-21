@@ -17,7 +17,8 @@ prints a secret, a token, a prompt, an answer, a tenant id or a member's identit
 | `GET /api/health` | Which process is answering, in which posture, with what response counters | Always `200` while the process is up | Reported, not required |
 | `GET /api/health/live` | Is the process alive? | Always `200` | Never consulted |
 | `GET /api/health/ready` | Can MongoDB be reached right now? | `200` ready, `503` not ready | Checked |
-| Backup freshness | `GET /api/health/backup` | Was a verified off-machine backup made recently? | `200` fresh, `503` stale/missing/unreadable | Read (`backup_runs`) |
+| Backup freshness | `GET /api/health/backup` | Was a verified off-machine backup made recently, and is the alert channel healthy? | `200` fresh and alerting healthy, `503` stale/missing/unreadable or alert-delivery failure | Read (`backup_runs`) |
+| Backup cadence | `GET /api/health/backup-cadence` | When did a verified automated delivery last complete? | `200` ok/warning, `503` overdue/missing/unreadable | Read (`backup_runs`) |
 
 `GET /health` and `GET /ready` are backward-compatible aliases of the two `api` paths. They run
 the **same handlers** and return the same bodies and status codes; they are not a second
@@ -77,9 +78,14 @@ error messages, integration configuration and credentials. Findings stay in the 
 hosting account.
 
 **Monitoring-only 5xx.** `GET /api/health/integrity` answers `503` when the laptop heartbeat is
-missing or stale. That is a monitoring state, not an API failure: the response is still counted in
-`responses` and `byStatusClass['5xx']`, but it is excluded from `serverErrors` and
-`lastServerErrorAt`, so a stopped laptop audit cannot look like a server incident in the OPS-2 pulse.
+missing or stale, and `GET /api/health/backup` answers `503` when the backup freshness or alerting
+verdict is failing. Those are monitoring states, not API failures: the responses are still counted
+in `responses` and `byStatusClass['5xx']`, but they are excluded from `serverErrors` and
+`lastServerErrorAt`, so a stopped laptop audit or an unhealthy backup verdict cannot look like a
+server incident in the OPS-2 pulse. A genuine `500` on either route still counts. The exclusion set
+is `MONITORING_ONLY_5XX_PATHS` in `server/src/config/operationalCounters.ts` and contains exactly
+`/api/health/integrity` and `/api/health/backup`; `/api/health/backup-cadence` is **not** in that
+set, so its intentional `503` is counted in `serverErrors`.
 `/api/health/ready` is deliberately **not** excluded — a readiness `503` means the API cannot reach
 MongoDB, which is a real availability failure. Durable `ops_error_events` is written by the error
 handler, so a database-down readiness `503` cannot be stored while the database is unreachable; the
@@ -115,6 +121,30 @@ value. The response is `Cache-Control: no-store`.
   "attestationReason": "no provenance was recorded for this run — the SCHEDULED label is unproved",
   "attestedAt": "2026-11-27T19:00:11.402Z",
   "scheduledRunId": "c23524d5-010d-44a9-b56d-136d22edbd18",
+  "dispatchedAttested": false,
+  "dispatchedAttestationReason": "no run has claimed a dispatched execution",
+  "dispatchedAttestedAt": null,
+  "dispatchedRunId": null,
+  "scheduledRunsLast24h": 4,
+  "dispatchedRunsLast24h": 0,
+  "automatedRunsLast24h": 4,
+  "scheduledRunsRequired24h": 4,
+  "missedScheduledRuns": false,
+  "scheduledCadenceDetail": null,
+  "cadence": {
+    "state": "ok",
+    "warning": false,
+    "overdue": false,
+    "lastVerifiedAt": "2026-11-27T18:24:23.114Z",
+    "ageHours": 0,
+    "warningAfterHours": 12,
+    "overdueAfterHours": 18,
+    "scheduledRunsLast24h": 4,
+    "dispatchedRunsLast24h": 0,
+    "automatedRunsLast24h": 4,
+    "scheduledRunsRequired24h": 4,
+    "detail": null
+  },
   "timestamp": "2026-11-27T18:24:43.295Z"
 }
 ```
@@ -134,15 +164,19 @@ value. The response is `Cache-Control: no-store`.
 | `attestedAt`, `scheduledRunId` | When that claiming run finished, and its id — so the operator knows which execution was judged |
 | `dispatchedAttested` | Whether the newest run that **claims** `DISPATCHED` can be proved to be the Cloudflare Worker's `workflow_dispatch`: `backup-daily.yml` on `refs/heads/main`, `event: workflow_dispatch`, `provenance.dispatchSource: cloudflare-worker`, numeric run id, 40-character SHA, Linux runner. A `schedule` event cannot satisfy it |
 | `dispatchedAttestationReason`, `dispatchedRunId`, `dispatchedAttestedAt` | Why the dispatched claim is not attested, and which run was judged |
-| `scheduledRunsLast24h`, `dispatchedRunsLast24h`, `automatedRunsLast24h`, `scheduledRunsRequired24h`, `missedScheduledRuns`, `scheduledCadenceDetail` | The missed-schedule alarm, counting automated deliveries (`SCHEDULED + DISPATCHED`) in the trailing 24 hours against the four-a-day floor; a `MANUAL` run never counts |
+| `scheduledRunsLast24h`, `dispatchedRunsLast24h`, `automatedRunsLast24h`, `scheduledRunsRequired24h`, `missedScheduledRuns`, `scheduledCadenceDetail` | The verified automated delivery counts in the trailing 24 hours (`SCHEDULED + DISPATCHED`) against the four-a-day floor; a `MANUAL` run never counts. These fields are **informational only** and no longer control the HTTP status |
+| `cadence` | The independent verified-delivery cadence verdict, identical in shape to the body of `GET /api/health/backup-cadence` without `timestamp`. See the cadence section below |
 
-**HTTP 200** means `state: "fresh"`: the newest qualifying run is inside the threshold. **HTTP 503**
-means the opposite, and the body separates the cases — `stale` (a verified archive exists but is
-older than the threshold), `missing` (no run has ever recorded a verified archive, including a
-history of runs that were `copied` locally, failed, or never written), and `unreadable` (the run
-history could not be read at all). Unlike the integrity probe, a `503` here is **not** excluded from
-`serverErrors`: a deployment with no recoverable backup is an operational failure, not a state
-report.
+**HTTP 200** means `state: "fresh"` and `alertingHealthy !== false`: the newest qualifying run is
+inside the threshold and the alert channel is believed. **HTTP 503** means the opposite, and the
+body separates the cases — `stale` (a verified archive exists but is older than the threshold),
+`missing` (no run has ever recorded a verified archive, including a history of runs that were
+`copied` locally, failed, or never written), `unreadable` (the run history could not be read at
+all), or `alertingHealthy: false` (a fresh archive whose newest failure alert was not delivered).
+A cadence shortfall no longer turns this endpoint into `503`; that signal lives on
+`GET /api/health/backup-cadence`. The intentional `503` from `/api/health/backup` is
+**monitoring-only**: it is excluded from `serverErrors` and `lastServerErrorAt` (see
+"Monitoring-only 5xx" above), while a `500` on the same route still counts.
 
 **The threshold is 30 hours.** `BACKUP_MAX_AGE_HOURS` overrides it; the default
 (`DEFAULT_BACKUP_MAX_AGE_HOURS`) is one daily schedule plus slack, so one late or skipped run alarms
@@ -162,22 +196,77 @@ that finished without a parsable timestamp fail closed.
 The endpoint reads the **20 newest** rows, so a fresh verified run can never be masked by older
 history.
 
-**Missed-schedule alarm.** The workflow asks for four runs a day. The same endpoint counts
-automated runs — `SCHEDULED` (GitHub `schedule` event) plus `DISPATCHED` (Cloudflare Worker
-`workflow_dispatch`) — that landed in the preceding 24 hours, and answers **503** when fewer than
-four did, publishing `scheduledRunsLast24h`, `dispatchedRunsLast24h`, `automatedRunsLast24h`,
-`scheduledRunsRequired24h`, `missedScheduledRuns` and `scheduledCadenceDetail` so the condition is
-identifiable without parsing a reason. The floor is `BACKUP_SCHEDULED_RUNS_REQUIRED_24H` (default 4).
-The floor is the promise, not the observed rate: before the Worker was deployed, GitHub's
-best-effort scheduler landed only 1.4–3.5 deliveries a day, so the endpoint answered 503 until
-delivery improved. That is the intended reading — a schedule that promises four and delivers one
-has stalled, and a floor of one could not see it. The 30-hour archive freshness check remains the
-separate test of whether a restorable copy exists, so a short cadence reports fewer recovery
-points than promised without hiding a good archive. The console shows the 24-hour automated
-count against the same four-a-day number. A manual run never counts towards it: it proves the
-pipeline works, not that the schedule did. The Cloudflare Worker scheduler that supplies the
-`DISPATCHED` runs is described in Guide 21 (`docs/guides/21-backup-and-restore.md`, "The
-Cloudflare Worker scheduler").
+**Cadence counts are informational here.** The workflow asks for four runs a day. The endpoint
+still counts automated runs — `SCHEDULED` (GitHub `schedule` event) plus `DISPATCHED` (Cloudflare
+Worker `workflow_dispatch`) — that landed in the preceding 24 hours and publishes
+`scheduledRunsLast24h`, `dispatchedRunsLast24h`, `automatedRunsLast24h`,
+`scheduledRunsRequired24h`, `missedScheduledRuns` and `scheduledCadenceDetail` for backward
+compatibility. The floor is `BACKUP_SCHEDULED_RUNS_REQUIRED_24H` (default 4). Unlike before Phase 2,
+a shortfall in this 24-hour count does **not** make `/api/health/backup` answer `503`; the
+independent cadence verdict is reported by `GET /api/health/backup-cadence` and in the additive
+`cadence` object. The console shows the 24-hour automated count against the four-a-day number and
+separately shows the cadence state. A manual run never counts towards it: it proves the pipeline
+works, not that the schedule did. The Cloudflare Worker scheduler that supplies the `DISPATCHED`
+runs is described in Guide 21 (`docs/guides/21-backup-and-restore.md`, "The Cloudflare Worker
+scheduler").
+
+### Verified automated delivery cadence — `GET /api/health/backup-cadence`
+
+This endpoint answers a different question from freshness: **when did the newest verified automated
+delivery finish?** It reads the same 20 newest `backup_runs` rows and uses the Phase 1
+`isVerifiedAutomatedDelivery()` predicate exclusively: `trigger` exactly `SCHEDULED` or
+`DISPATCHED`, `outcome: "SUCCESS"`, `offsite: "verified"`, a non-empty archive name, a 64-character
+lowercase hexadecimal SHA-256, and a non-empty parseable `finishedAt`. Manual, failed, running,
+interrupted, unverified (`copied`/`present`/`missing`/`unknown`), missing-archive, invalid-SHA and
+invalid-`finishedAt` rows are excluded and never reset the cadence age.
+
+The cadence age is measured from the newest qualifying delivery's `finishedAt` in raw milliseconds;
+`ageHours` is rounded to one decimal only for display. The response is public, read-only,
+`Cache-Control: no-store`, and has the same exposure class as `/api/health/backup` — no tenant data,
+credential, key or run-record detail.
+
+```json
+{
+  "state": "ok",
+  "warning": false,
+  "overdue": false,
+  "lastVerifiedAt": "2026-12-20T17:01:02.368Z",
+  "ageHours": 2.5,
+  "warningAfterHours": 12,
+  "overdueAfterHours": 18,
+  "scheduledRunsLast24h": 4,
+  "dispatchedRunsLast24h": 0,
+  "automatedRunsLast24h": 4,
+  "scheduledRunsRequired24h": 4,
+  "detail": null,
+  "timestamp": "2026-12-20T19:31:57.706Z"
+}
+```
+
+| `state` | Condition | HTTP | `warning` | `overdue` | `lastVerifiedAt` / `ageHours` | `detail` |
+|---|---|---|---|---|---|---|
+| `ok` | Raw age below 12 h | `200` | `false` | `false` | newest verified automated delivery | `null` |
+| `warning` | Raw age at least 12 h and below 18 h | `200` (non-paging) | `true` | `false` | newest verified automated delivery | sentence naming age and thresholds |
+| `overdue` | Raw age at least 18 h | `503` | `false` | `true` | newest verified automated delivery | sentence naming age and thresholds |
+| `missing` | History readable, but no verified automated delivery exists | `503` | `false` | `false` | `null` / `null` | `no verified automated delivery has been recorded` |
+| `unreadable` | `backup_runs` could not be read | `503` | `false` | `false` | `null` / `null` | `the backup run history could not be read` |
+
+- Exact boundaries, computed from unrounded milliseconds: 11.999 h → `ok`, 12.000 h → `warning`,
+  17.999 h → `warning`, 18.000 h → `overdue`.
+- Thresholds are exported constants `DEFAULT_BACKUP_CADENCE_WARNING_HOURS = 12` and
+  `DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS = 18` in `backupFreshness.service.ts`. No environment
+  variable configures them. The 30-hour freshness ceiling is unchanged.
+- All counts are verified automated only (`SCHEDULED` + `DISPATCHED`); there is no legacy
+  `missedScheduledRuns` field on this endpoint.
+- Freshness and cadence are independent by design. A fresh archive with only three verified
+  deliveries in 24 h returns freshness `200` and cadence `200 ok`; a fresh archive whose newest
+  verified automated delivery is 19 h old returns freshness `200` and cadence `503 overdue`; a
+  fresh manual archive with no verified automated delivery returns freshness `200` and cadence
+  `503 missing`; a stale archive returns freshness `503 stale` and cadence `503 overdue` when no
+  newer verified automated delivery exists.
+- The warning state is deliberately non-paging: UptimeRobot treats `200` as healthy, so a warning
+  is visible in the body and console without paging. The thresholds are provisional monitoring
+  settings to review after more delivery history.
 
 **R2 inventory is deliberately not in the console.** The API host holds no R2 credentials: the
 only usable credential is the backup writer key, and mounting a key that can delete archives on
@@ -228,7 +317,7 @@ The console groups its read-only and operational views as follows:
 | Security & audit | `/api/platform/audit`, lifecycle routes | Sign-in/MFA/refusal/read events; SECURITY and SUPERADMIN only for the trail |
 | Team management | `/api/platform/admins` | SUPERADMIN lifecycle: list, disable/enable, delete, remove WebAuthn key; no self-disable or last-SUPERADMIN removal |
 | Deployments & releases | `/api/platform/deployments` | Boot-observed commit/environment/Node/start history; failed builds that never boot are not observable |
-| Backups & restore | `/api/platform/backups` | Encrypted archives, their SHA-256 and off-machine copies, the daily schedule and the last recorded runs — read from the machine running the API, with run history from the durable `backup_runs` collection. Rescheduling and run-now are SUPERADMIN; deleting an archive also needs a step-up proof |
+| Backups & restore | `/api/platform/backups` | Encrypted archives, their SHA-256 and off-machine copies, the daily schedule, the last recorded runs and the independent verified-delivery cadence verdict (`OK`/`WARNING`/`OVERDUE`/`MISSING`/`UNREADABLE`) — read from the machine running the API, with run history from the durable `backup_runs` collection. The page and the Overview/Live strip show Freshness and Cadence as separate indicators, keep the `Verified deliveries (24h)` and `Verified deliveries (7d)` counts and the scheduled/Worker attestation cards, and no longer show the old `MISSED-RUN ALERT` label driven solely by the 4-in-24-hour count. Rescheduling and run-now are SUPERADMIN; deleting an archive also needs a step-up proof |
 | System checks | `/api/platform/status` | Real configuration predicates and the list of sources that are unavailable |
 
 **Request budget.** The whole console router answers under one limiter keyed on the client address — 120 requests a minute, `429 PLATFORM_RATE_LIMITED` beyond it. It is mounted before the routes, so the polling views and the operations that re-run a backup, reschedule a task or delete a recovery point share it. It adds to the guards rather than replacing them: a request still needs a valid admin session, the capability, and a step-up proof where the action is destructive.
@@ -243,6 +332,18 @@ is swallowed: the backup's exit status and the row are unaffected. One alert per
 an atomic claim on `backup_runs.alert.sentAt`. An `INTERRUPTED` alert is raised by the *next* run,
 because the process that would have written the result is gone — so a host that stops running
 backups altogether is still only visible through the external probes below.
+
+**Cadence gap email.** After a successful verified automated delivery, the runner checks the gap
+between that delivery's `finishedAt` and the previous verified automated delivery's `finishedAt`
+(using the same predicate as `/api/health/backup-cadence`). A gap below 12 hours sends no email; a
+gap of at least 12 hours sends one completed-gap email on the existing per-run `CADENCE` claim; a
+gap of at least 18 hours uses overdue wording. A first-ever delivery with no earlier verified
+automated row sends no gap email, an unverified successful run keeps the existing
+offsite-not-verified email, and an unreadable history keeps the existing `cadence-unreadable`
+behavior without fabricating a gap. The email reports the completed gap and states that live
+overdue monitoring is `/api/health/backup-cadence`; it no longer claims that
+`/api/health/backup` answers `503` for a cadence shortfall. The external cadence monitor remains
+the live overdue detector when no new run completes at all.
 
 **Alerting.** The console is an investigation surface, not a pager. The external UptimeRobot and
 GitHub probes in §2 remain the automatic alert path. Alert on repeated `/api/health/ready` failure,
@@ -272,10 +373,13 @@ evaluation.
 
 These are the rules worth waking someone for. They are written for an outside uptime watcher
 (UptimeRobot, Better Stack, a scheduled `curl`, or the hosting provider's own check). Production is
-now watched by **UptimeRobot** with two five-minute monitors: readiness requires
-`/api/health/ready` to return `200`, and the health keyword monitor alerts when `"db":"connected"` is
-absent from `/api/health`. Both were **Up** after creation, and UptimeRobot accepted a test alert to
-the account's email contact. The repository also ships a GitHub-hosted probe:
+now watched by **UptimeRobot** with five-minute checks: readiness requires
+`/api/health/ready` to return `200`, the health keyword monitor alerts when `"db":"connected"` is
+absent from `/api/health`, integrity freshness watches `/api/health/integrity`, backup freshness
+watches `/api/health/backup` (freshness and alert-delivery health only), and backup cadence watches
+`/api/health/backup-cadence` (200 for `ok`/non-paging `warning`, 503 for `overdue`/`missing`/
+`unreadable`). The readiness and health keyword monitors were **Up** after creation, and UptimeRobot
+accepted a test alert to the account's email contact. The repository also ships a GitHub-hosted probe:
 `.github/workflows/production-health-watch-v2.yml` runs the read-only
 `scripts/check-production-health.mjs`; GitHub still has not emitted a `schedule` event, so its manual
 dispatch and the GitHub issue path remain a fallback. The Windows task is disabled.
@@ -283,7 +387,9 @@ dispatch and the GitHub issue path remain a fallback. The Windows task is disabl
 | Signal | Rule | Why it matters |
 | --- | --- | --- |
 | Readiness | `/api/health/ready` returns `503` twice, 20 s apart | The API cannot reach MongoDB, or one of the six required indexes is missing/incorrect; either way the process must not take traffic |
-| Server errors | `counters.serverErrors` increases by 2 or more within 5 minutes | Two consecutive 5xx answers are a failure, not a blip; the monitoring-only integrity `503` is excluded |
+| Server errors | `counters.serverErrors` increases by 2 or more within 5 minutes | Two consecutive 5xx answers are a failure, not a blip; the monitoring-only integrity and backup-freshness `503`s are excluded |
+| Backup freshness | `GET /api/health/backup` returns `503` | No fresh verified archive within `BACKUP_MAX_AGE_HOURS` (default 30 h), or the newest failure alert was not delivered |
+| Backup cadence | `GET /api/health/backup-cadence` returns `503` | No verified automated delivery completed within 18 h (`overdue`), none exists (`missing`), or the run history is unreadable. A `200` with `state: "warning"` (12–18 h) is non-paging |
 | Posture | `environment` is not `production` on the production host | A deployment booted into the wrong posture and is probably using the wrong database |
 | Build | `commit` is not the commit that was merged | A stale build or a failed deploy is serving traffic |
 | AI failures | `failedTurns / turns > 0.10` over 15 minutes, with at least 5 turns | The assistant is failing more often than it answers |
@@ -506,12 +612,23 @@ ledger index and quantity-anchored recovery still keep inventory safe.
 
 ### Hosted scheduler: UptimeRobot
 
-UptimeRobot provides the five-minute automatic checks. The two monitors are:
+UptimeRobot provides the five-minute automatic checks. The base monitors are:
 
 | Check | Target | Rule | Interval | State at cutover |
 | --- | --- | --- | --- | --- |
 | Readiness | `https://ai-inventory-l1mi.onrender.com/api/health/ready` | HTTP `200` | 5 minutes | **Up** |
 | Health keyword | `https://ai-inventory-l1mi.onrender.com/api/health` | incident when `"db":"connected"` is absent | 5 minutes | **Up** |
+| Backup freshness | `https://ai-inventory-l1mi.onrender.com/api/health/backup` (monitor `804833140`) | HTTP `200` — freshness and alert-delivery health only | 5 minutes | **Up** |
+| Backup cadence | `https://ai-inventory-l1mi.onrender.com/api/health/backup-cadence` (`Inventory AI backup cadence`, id `805103696`) | HTTP `200` — `ok` or non-paging `warning`; `503` for `overdue`/`missing`/`unreadable` alerts DOWN | 5 minutes | **Configured 2026-12-21; awaits the Phase 2 deploy** |
+
+The backup freshness monitor (`804833140`) no longer flaps on a cadence shortfall: after Phase 2 it
+watches freshness and alert-delivery health only. The second free HTTP monitor (`Inventory AI backup
+cadence`, monitor id `805103696`) was created on 2026-12-21 as a 5-minute HTTP monitor on
+`/api/health/backup-cadence` using the existing approved UptimeRobot email contact; no plan upgrade
+was needed. It treats a `200` warning as healthy and pages only on `503`. The alert contact is the
+same UptimeRobot email contact as the other uptime checks. The new monitor will report healthy only
+once the Phase 2 server change is deployed, because the endpoint does not exist on the current
+production build and answers `404`.
 
 The UptimeRobot email contact was verified during onboarding; the account inbox received both the
 built-in DOWN and UP test messages. The monitor IDs are `804639237` (readiness) and `804639270`
@@ -770,8 +887,8 @@ grep "AI turn" <log> | grep -oE "model=[^ ]+ tier=[^ ]+" | sort | uniq -c
   `/platform` and the platform API is an operator read, not a cluster-wide counter. The console and
   the platform audit trail are live at `74e4b87` behind the application outer gate and the separate
   platform login; PR-03 network isolation remains open. UptimeRobot's email contact
-  remains the automatic delivery channel: two five-minute
-  checks cover readiness and the `db: connected` keyword. The Windows fallback is disabled, and the
+  remains the automatic delivery channel: five-minute checks cover readiness, the `db: connected`
+  keyword, integrity freshness, backup freshness and backup cadence. The Windows fallback is disabled, and the
   GitHub workflow is a manual/fallback path. A dedicated pager or hosted dashboard is still absent;
   record the integration here if one is added.
 - **`/api/health` is public.** It publishes a commit id, a posture name, counts and the aggregate
@@ -813,7 +930,7 @@ grep "AI turn" <log> | grep -oE "model=[^ ]+ tier=[^ ]+" | sort | uniq -c
 | External watch workflow | `.github/workflows/production-health-watch-v2.yml` |
 | External scheduler wrapper | `scripts/trigger-production-health-watch.ps1` |
 | External scheduler registration | `scripts/register-production-health-scheduler.ps1` |
-| Hosted uptime monitor | UptimeRobot, two five-minute checks (monitor IDs `804639237`, `804639270`) |
+| Hosted uptime monitor | UptimeRobot, five-minute checks: readiness `804639237`, health keyword `804639270`, integrity freshness `804681164`, backup freshness `804833140`, and backup cadence `805103696` on `/api/health/backup-cadence` |
 | Archived scheduling experiments | Dispatcher removed; private watch repository archived; TypeScript watch weekly-only; v2 manual-only |
 | Scheduler evidence | `docs/evidence/production-health-scheduler-2026-11-11/README.md` |
 | Hosted scheduler evidence | `docs/evidence/production-health-scheduler-hosted-2026-11-12/README.md` |

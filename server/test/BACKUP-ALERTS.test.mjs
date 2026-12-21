@@ -20,7 +20,11 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { backupAlertMessage, deliverBackupAlert } from '../src/services/backupAlerts.service.ts';
+import {
+  backupAlertMessage,
+  completedDeliveryGap,
+  deliverBackupAlert,
+} from '../src/services/backupAlerts.service.ts';
 import { requestAlert } from '../scripts/backup/alerts.mjs';
 import express from 'express';
 import { createServer } from 'node:http';
@@ -105,19 +109,23 @@ it('carries the verified automated cadence, and marks a short one', () => {
   const { subject, text } = backupAlertMessage(RUN, 'FAILED', 120, cadence);
   assert.ok(text.includes('Verified automated cadence: 1 of 4 deliveries'));
   assert.ok(text.includes('(1 scheduled, 0 dispatched)'));
-  assert.ok(text.includes('MISSED-RUN ALERT'));
-  assert.ok(text.includes('/api/health/backup answers 503'));
-  assert.match(subject, /scheduled cadence short/);
+  assert.ok(text.includes('Delivery count is below the 4/day target.'));
+  assert.ok(text.includes('Live overdue monitoring is /api/health/backup-cadence (warning 12 h, overdue 18 h).'));
+  assert.doesNotMatch(text, /MISSED-RUN ALERT/);
+  assert.doesNotMatch(text, /\/api\/health\/backup answers 503/);
+  assert.match(subject, /delivery count below target/);
+  assert.doesNotMatch(subject, /scheduled cadence short/);
 });
 
 it('counts verified Worker-dispatched deliveries toward the cadence in the alert', () => {
-  // Two scheduled and two Worker-dispatched: the floor is met and there is no missed-run alarm.
+  // Two scheduled and two Worker-dispatched: the floor is met and there is no shortfall line.
   const cadence = { windowHours: 24, required: 4, scheduledRuns: 2, dispatchedRuns: 2, automatedRuns: 4, missed: false };
   const { subject, text } = backupAlertMessage(RUN, 'FAILED', 120, cadence);
   assert.ok(text.includes('Verified automated cadence: 4 of 4 deliveries'));
   assert.ok(text.includes('(2 scheduled, 2 dispatched)'));
   assert.doesNotMatch(text, /MISSED-RUN ALERT/);
-  assert.doesNotMatch(subject, /scheduled cadence short/);
+  assert.doesNotMatch(text, /Delivery count is below/);
+  assert.doesNotMatch(subject, /delivery count below target/);
 });
 
 it('says the cadence is healthy without an alarm', () => {
@@ -125,7 +133,7 @@ it('says the cadence is healthy without an alarm', () => {
   const { subject, text } = backupAlertMessage(RUN, 'FAILED', 120, cadence);
   assert.ok(text.includes('Verified automated cadence: 2 of 1 deliveries'));
   assert.doesNotMatch(text, /MISSED-RUN ALERT/);
-  assert.doesNotMatch(subject, /scheduled cadence short/);
+  assert.doesNotMatch(subject, /delivery count below target/);
 });
 
 it('sends the successful-run email when the offsite archive is not verified', async () => {
@@ -177,51 +185,6 @@ it('stays silent when the successful run is verified and the cadence is healthy'
   assert.equal(calls.send, 0);
 });
 
-it('does not count unverified or failed rows toward the cadence in the alert', async () => {
-  let sent = null;
-  const rows = [
-    ...Array.from({ length: 3 }, () => ({
-      trigger: 'SCHEDULED',
-      startedAt: new Date().toISOString(),
-      finishedAt: new Date().toISOString(),
-      outcome: 'SUCCESS',
-      offsite: 'verified',
-      archive: 'inventoryai_prod_db-20261127T190000Z.tar.gz.gpg',
-      sha256: 'a'.repeat(64),
-    })),
-    {
-      trigger: 'SCHEDULED',
-      startedAt: new Date().toISOString(),
-      finishedAt: new Date().toISOString(),
-      outcome: 'SUCCESS',
-      offsite: 'copied',
-      archive: 'inventoryai_prod_db-20261127T200000Z.tar.gz.gpg',
-      sha256: 'b'.repeat(64),
-    },
-    {
-      trigger: 'SCHEDULED',
-      startedAt: new Date().toISOString(),
-      finishedAt: new Date().toISOString(),
-      outcome: 'FAILED',
-      offsite: 'unknown',
-      archive: null,
-      sha256: null,
-    },
-  ];
-  const { value } = deps({
-    loadCadenceRuns: async () => rows,
-    loadRun: async () => ({ ...RUN, outcome: 'SUCCESS', offsite: 'verified' }),
-    send: async (input) => {
-      sent = input;
-      return { id: 'msg' };
-    },
-  });
-  const result = await deliverBackupAlert(RUN.runId, 'CADENCE', value);
-  assert.equal(result.sent, true);
-  assert.ok(sent.text.includes('Verified automated cadence: 3 of 4 deliveries'));
-  assert.match(sent.text, /MISSED-RUN ALERT/);
-});
-
 it('delivers the cadence read from the run history', async () => {
   let sent = null;
   const { value } = deps({
@@ -234,7 +197,8 @@ it('delivers the cadence read from the run history', async () => {
   const result = await deliverBackupAlert(RUN.runId, 'FAILED', value);
   assert.equal(result.sent, true);
   assert.match(sent.text, /Verified automated cadence: 0 of \d+ deliveries/);
-  assert.match(sent.text, /MISSED-RUN ALERT/);
+  assert.match(sent.text, /Delivery count is below the \d+\/day target/);
+  assert.doesNotMatch(sent.text, /MISSED-RUN ALERT/);
 });
 
 it('still sends when the cadence cannot be read', async () => {
@@ -471,6 +435,167 @@ it('the runner checks the successful-run alert after a SUCCESS record is written
   assert.equal((source.match(/await notifySuccessfulRun\(/g) || []).length, 1);
 });
 
+
+// ---------------------------------------------------------------------------
+// Completed-delivery gap detection for the CADENCE email.
+//
+// The runner calls the cadence alert after writing the just-finished SUCCESS row, so the live
+// age of that row is ~0 and a live age check can never fire. The email therefore compares the
+// just-finished verified automated delivery with the previous verified automated delivery.
+
+describe('completed-delivery gap', () => {
+  const NOW = new Date('2026-12-06T12:00:00.000Z');
+  const verified = (id, hoursAgo, overrides = {}) => ({
+    runId: id,
+    trigger: 'SCHEDULED',
+    startedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000 - 60_000).toISOString(),
+    finishedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000).toISOString(),
+    outcome: 'SUCCESS',
+    offsite: 'verified',
+    archive: `inventoryai_prod_db-20261206T${String(12 - Math.round(hoursAgo)).padStart(2, '0')}0000Z.tar.gz.gpg`,
+    sha256: 'a'.repeat(64),
+    ...overrides,
+  });
+  const current = verified('current', 0);
+  const rowsFor = (previous) => [current, previous].filter(Boolean);
+
+  it('returns null below the 12 h warning threshold, and the gap at 12 h', () => {
+    assert.equal(completedDeliveryGap(rowsFor(verified('prev', 11.999)), current), null);
+    const warning = completedDeliveryGap(rowsFor(verified('prev', 12)), current);
+    assert.ok(warning);
+    assert.equal(warning.overdue, false);
+    assert.equal(warning.gapHours, 12);
+    assert.equal(warning.warningAfterHours, 12);
+    assert.equal(warning.overdueAfterHours, 18);
+    assert.equal(warning.previousFinishedAt, verified('prev', 12).finishedAt);
+    assert.equal(warning.currentFinishedAt, current.finishedAt);
+  });
+
+  it('marks 17.999 h late and 18 h overdue', () => {
+    const late = completedDeliveryGap(rowsFor(verified('prev', 17.999)), current);
+    assert.equal(late.overdue, false);
+    const overdue = completedDeliveryGap(rowsFor(verified('prev', 18)), current);
+    assert.equal(overdue.overdue, true);
+    assert.equal(overdue.gapHours, 18);
+  });
+
+  it('uses the previous verified automated delivery and ignores newer non-deliveries', () => {
+    const rows = [
+      current,
+      verified('prev', 13),
+      verified('manual', 1, { trigger: 'MANUAL' }),
+      verified('unverified', 2, { offsite: 'copied' }),
+      verified('failed', 3, { outcome: 'FAILED' }),
+      verified('older', 20),
+    ];
+    const gap = completedDeliveryGap(rows, current);
+    assert.equal(gap.gapHours, 13);
+    assert.equal(gap.previousFinishedAt, verified('prev', 13).finishedAt);
+  });
+
+  it('returns null when there is no previous delivery or the current run is not a verified automated delivery', () => {
+    assert.equal(completedDeliveryGap([current], current), null);
+    assert.equal(completedDeliveryGap([], current), null);
+    assert.equal(completedDeliveryGap(rowsFor(verified('prev', 13)), { ...current, offsite: 'copied' }), null);
+    assert.equal(completedDeliveryGap(rowsFor(verified('prev', 13)), { ...current, trigger: 'MANUAL' }), null);
+  });
+
+  it('emails once for a late gap with the completed-gap fields', async () => {
+    let sent = null;
+    const rows = [current, verified('prev', 13)];
+    const { value, calls } = deps({
+      loadRun: async () => current,
+      loadCadenceRuns: async () => rows,
+      send: async (input) => {
+        sent = input;
+        return { id: 'msg' };
+      },
+    });
+    const result = await deliverBackupAlert('current', 'CADENCE', value);
+    assert.deepEqual(result, { sent: true, reason: 'sent' });
+    assert.match(sent.subject, /Backup delivery late — current/);
+    assert.match(sent.text, /A backup run completed after a late delivery gap\./);
+    assert.match(sent.text, /Completed gap {6}: 13 h \(warning 12 h, overdue 18 h\)/);
+    assert.match(sent.text, /Status {13}: WARNING/);
+    assert.match(sent.text, /Previous verified {2}: /);
+    assert.match(sent.text, /This verified run {2}: /);
+    assert.equal(calls.claim, 1);
+  });
+
+  it('uses overdue wording at 18 h and above', async () => {
+    let sent = null;
+    const rows = [current, verified('prev', 18)];
+    const { value } = deps({
+      loadRun: async () => current,
+      loadCadenceRuns: async () => rows,
+      send: async (input) => {
+        sent = input;
+        return { id: 'msg' };
+      },
+    });
+    const result = await deliverBackupAlert('current', 'CADENCE', value);
+    assert.equal(result.sent, true);
+    assert.match(sent.subject, /Backup delivery overdue — current/);
+    assert.match(sent.text, /A backup run completed after an overdue delivery gap\./);
+    assert.match(sent.text, /Status {13}: OVERDUE/);
+  });
+
+  it('stays silent for a gap below 12 h and for a first-ever delivery', async () => {
+    for (const rows of [[current, verified('prev', 11.999)], [current]]) {
+      const { value, calls } = deps({
+        loadRun: async () => current,
+        loadCadenceRuns: async () => rows,
+      });
+      const result = await deliverBackupAlert('current', 'CADENCE', value);
+      assert.deepEqual(result, { sent: false, reason: 'cadence-ok' });
+      assert.equal(calls.claim, 0);
+      assert.equal(calls.send, 0);
+    }
+  });
+
+  it('preserves the unverified-success email when the archive is not verified', async () => {
+    let sent = null;
+    const unverified = { ...current, offsite: 'copied' };
+    const { value, calls } = deps({
+      loadRun: async () => unverified,
+      loadCadenceRuns: async () => [unverified, verified('prev', 20)],
+      send: async (input) => {
+        sent = input;
+        return { id: 'msg' };
+      },
+    });
+    const result = await deliverBackupAlert('current', 'CADENCE', value);
+    assert.equal(result.sent, true);
+    assert.match(sent.subject, /not verified/);
+    assert.match(sent.text, /OFFSITE ARCHIVE NOT VERIFIED/);
+    assert.equal(calls.claim, 1);
+  });
+
+  it('does not fabricate a gap email when the cadence history is unreadable', async () => {
+    const { value, calls } = deps({
+      loadRun: async () => current,
+      loadCadenceRuns: async () => {
+        throw new Error('database unavailable');
+      },
+    });
+    const result = await deliverBackupAlert('current', 'CADENCE', value);
+    assert.deepEqual(result, { sent: false, reason: 'cadence-unreadable' });
+    assert.equal(calls.claim, 0);
+    assert.equal(calls.send, 0);
+  });
+
+  it('keeps the per-run CADENCE claim dedup', async () => {
+    const rows = [current, verified('prev', 20)];
+    const { value, calls } = deps({
+      loadRun: async () => current,
+      loadCadenceRuns: async () => rows,
+      claim: async () => false,
+    });
+    const result = await deliverBackupAlert('current', 'CADENCE', value);
+    assert.deepEqual(result, { sent: false, reason: 'duplicate' });
+    assert.equal(calls.send, 0);
+  });
+});
 
 // ---------------------------------------------------------------------------
 // The relay's HTTP contract, over a real Express app and a real socket.

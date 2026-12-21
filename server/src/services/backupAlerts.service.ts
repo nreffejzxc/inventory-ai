@@ -31,13 +31,28 @@ import {
   type BackupRunRecord,
 } from './backupRuns.service.ts';
 import {
+  DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS,
+  DEFAULT_BACKUP_CADENCE_WARNING_HOURS,
+  isVerifiedAutomatedDelivery,
   scheduledCadence,
   type CadenceRun,
+  type DeliveryCandidate,
   type ScheduledCadence,
 } from './backupFreshness.service.ts';
 import { isMailConfigured, sendOperationalAlertEmail } from './mail/index.ts';
 
 export type BackupAlertMessage = { subject: string; text: string };
+
+/** A completed verified automated delivery that arrived after a long gap from the previous one. */
+export type DeliveryGap = {
+  gapHours: number;
+  rawGapHours: number;
+  overdue: boolean;
+  warningAfterHours: number;
+  overdueAfterHours: number;
+  previousFinishedAt: string;
+  currentFinishedAt: string;
+};
 
 export type DeliverBackupAlertResult = {
   sent: boolean;
@@ -74,6 +89,52 @@ function unverifiedSuccess(run: Pick<BackupRunRecord, 'outcome' | 'offsite'>): b
   return run.outcome === 'SUCCESS' && run.offsite !== 'verified';
 }
 
+type GapRun = DeliveryCandidate & { runId?: string | null; startedAt: string };
+
+/**
+ * The completed gap for a just-completed verified automated delivery.
+ *
+ * The runner calls the cadence alert after writing the newest run, so the current age is ~0 and
+ * a live age check could never fire. Instead this compares the just-finished delivery with the
+ * previous verified automated delivery (an earlier `finishedAt`), using the same Phase 1
+ * predicate. Returns null when the current run is not a verified automated delivery, when there
+ * is no earlier verified automated delivery, or when the gap is below the warning threshold.
+ */
+export function completedDeliveryGap(
+  runs: GapRun[] | null | undefined,
+  run: Pick<BackupRunRecord, 'runId' | 'trigger' | 'outcome' | 'offsite' | 'archive' | 'sha256' | 'finishedAt' | 'startedAt'>,
+  warningAfterHours = DEFAULT_BACKUP_CADENCE_WARNING_HOURS,
+  overdueAfterHours = DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS,
+): DeliveryGap | null {
+  if (!isVerifiedAutomatedDelivery(run)) return null;
+  const currentAt = Date.parse(run.finishedAt as string);
+  if (!Number.isFinite(currentAt)) return null;
+  const candidates = (runs ?? [])
+    .filter(isVerifiedAutomatedDelivery)
+    .map((candidate) => ({ candidate, at: Date.parse(candidate.finishedAt as string) }))
+    .filter((entry) => Number.isFinite(entry.at) && entry.at < currentAt)
+    .filter((entry) => {
+      const id = entry.candidate.runId;
+      if (run.runId && typeof id === 'string' && id) return id !== run.runId;
+      return true;
+    });
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.at - a.at);
+  const previous = candidates[0]!;
+  const gapMs = currentAt - previous.at;
+  const rawGapHours = gapMs / 3_600_000;
+  if (gapMs < warningAfterHours * 3_600_000) return null;
+  return {
+    gapHours: Math.round(rawGapHours * 10) / 10,
+    rawGapHours,
+    overdue: gapMs >= overdueAfterHours * 3_600_000,
+    warningAfterHours,
+    overdueAfterHours,
+    previousFinishedAt: new Date(previous.at).toISOString(),
+    currentFinishedAt: new Date(currentAt).toISOString(),
+  };
+}
+
 /**
  * The alert body. Deliberately plain text with the identifiers a person needs to
  * find the run again — the console row, the archive and the failure text.
@@ -86,17 +147,21 @@ export function backupAlertMessage(
   kind: BackupAlertKind,
   interruptedAfterMinutes: number,
   cadence: ScheduledCadence | null = null,
+  gap: DeliveryGap | null = null,
 ): BackupAlertMessage {
   const unverified = kind === 'CADENCE' && unverifiedSuccess(run);
-  const short = kind === 'CADENCE' && cadence?.missed === true;
+  const late = kind === 'CADENCE' && gap !== null;
+  const overdue = late && gap!.overdue;
   const headline = kind === 'CADENCE'
-    ? unverified && short
-      ? 'A backup run completed, but its offsite archive is not verified and the schedule is short.'
+    ? unverified && late
+      ? `A backup run completed, but its offsite archive is not verified and the delivery gap was ${overdue ? 'overdue' : 'late'}.`
       : unverified
         ? 'A backup run completed, but its offsite archive is not verified.'
-        : short
-          ? 'A backup run completed, but the backup schedule is short.'
-          : 'A backup run completed.'
+        : overdue
+          ? 'A backup run completed after an overdue delivery gap.'
+          : late
+            ? 'A backup run completed after a late delivery gap.'
+            : 'A backup run completed.'
     : `A backup run ${label(kind)}.`;
   const lines = [
     headline,
@@ -123,6 +188,15 @@ export function backupAlertMessage(
       'A freshness 503 can follow while no verified archive is fresh.',
     );
   }
+  if (gap) {
+    lines.push(
+      '',
+      `Previous verified  : ${gap.previousFinishedAt}`,
+      `This verified run  : ${gap.currentFinishedAt}`,
+      `Completed gap      : ${gap.gapHours} h (warning ${gap.warningAfterHours} h, overdue ${gap.overdueAfterHours} h)`,
+      `Status             : ${gap.overdue ? 'OVERDUE' : 'WARNING'}`,
+    );
+  }
   if (cadence) {
     const automated = cadence.automatedRuns ?? cadence.scheduledRuns;
     const dispatched = cadence.dispatchedRuns ?? 0;
@@ -132,7 +206,7 @@ export function backupAlertMessage(
     );
     if (cadence.missed) {
       lines.push(
-        `MISSED-RUN ALERT: the schedule intends ${cadence.required} a day, and /api/health/backup answers 503 while this shortfall lasts.`,
+        `Delivery count is below the ${cadence.required}/day target. Live overdue monitoring is /api/health/backup-cadence (warning ${DEFAULT_BACKUP_CADENCE_WARNING_HOURS} h, overdue ${DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS} h).`,
       );
     }
   }
@@ -147,12 +221,12 @@ export function backupAlertMessage(
   const subject =
     kind === 'CADENCE'
       ? unverified
-        ? `Backup archive not verified${short ? '; schedule short' : ''} — ${run.runId}`
-        : short
-          ? `Backup schedule short — ${run.runId}`
+        ? `Backup archive not verified${late ? `; delivery ${overdue ? 'overdue' : 'late'}` : ''} — ${run.runId}`
+        : late
+          ? `Backup delivery ${overdue ? 'overdue' : 'late'} — ${run.runId}`
           : `Backup run completed — ${run.runId}`
       : cadence?.missed
-        ? `Backup run ${kind} — ${run.runId} (scheduled cadence short)`
+        ? `Backup run ${kind} — ${run.runId} (delivery count below target)`
         : `Backup run ${kind} — ${run.runId}`;
   return { subject, text: lines.join('\n') };
 }
@@ -222,15 +296,18 @@ export async function deliverBackupAlert(
       return { sent: false, reason: 'not-configured', detail };
     }
 
-    // A SUCCESSFUL RUN CAN NEED AN EMAIL FOR TWO REASONS: the schedule is short,
-    // or the run did not leave a verified offsite archive. The runner asks after
-    // every successful run; neither a healthy cadence nor a verified run may
-    // consume the run's one alert claim or send mail.
+    // A SUCCESSFUL RUN CAN NEED AN EMAIL FOR TWO REASONS: the backup delivery arrived after a
+    // completed gap of at least the warning threshold, or the run did not leave a verified
+    // offsite archive. The runner asks after every successful run; neither a healthy gap nor a
+    // verified run may consume the run's one alert claim or send mail.
     let cadence: ScheduledCadence | null = null;
+    let cadenceRuns: GapRun[] | null = null;
     if (kind === 'CADENCE') {
       try {
-        cadence = scheduledCadence(await deps.loadCadenceRuns(20));
+        cadenceRuns = await deps.loadCadenceRuns(20);
+        cadence = scheduledCadence(cadenceRuns);
       } catch {
+        cadenceRuns = null;
         deps.log(
           `[backup:alert] ${kind} run ${runId}: the scheduled cadence could not be read; the alert is decided without it.`,
         );
@@ -243,12 +320,14 @@ export async function deliverBackupAlert(
       return { sent: false, reason: 'missing-run' };
     }
 
+    let gap: DeliveryGap | null = null;
     if (kind === 'CADENCE') {
       const unverified = unverifiedSuccess(run);
-      if (!unverified && cadence === null) {
+      if (!unverified && cadenceRuns === null) {
         return { sent: false, reason: 'cadence-unreadable' };
       }
-      if (!unverified && !cadence?.missed) {
+      gap = cadenceRuns === null ? null : completedDeliveryGap(cadenceRuns, run);
+      if (!unverified && gap === null) {
         return { sent: false, reason: 'cadence-ok' };
       }
     }
@@ -275,6 +354,7 @@ export async function deliverBackupAlert(
       kind,
       Math.round(BACKUP_RUN_INTERRUPTED_AFTER_MS / 60_000),
       cadence,
+      gap,
     );
     try {
       await deps.send({ to, subject, text });
@@ -293,4 +373,4 @@ export async function deliverBackupAlert(
   }
 }
 
-export default { backupAlertMessage, deliverBackupAlert };
+export default { backupAlertMessage, completedDeliveryGap, deliverBackupAlert };
