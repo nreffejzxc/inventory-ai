@@ -816,9 +816,14 @@ aborts incomplete multipart uploads after 7 days.
 > re-downloaded it from both and matched each copy to its sidecar, recorded `verified` for the
 > the `r2` destination (plus any second remote, if one is ever configured) with the aggregate
 > `offsite: 'verified'`, and
-> `GET /api/health/backup` answered 200 with `state: fresh`. One thing that is still not proven: a
-> restore performed **from the R2 copy itself** — the recovery rehearsal in §4 and §7A has only
-> been done from local and Drive copies.
+> `GET /api/health/backup` answered 200 with `state: fresh`. A restore performed **from the R2
+> copy itself** was verified on 2026-12-13: the newest R2 archive
+> (`inventoryai_prod_db-20261213T124222Z.tar.gz.gpg`) was downloaded with the read-only R2
+> credential and restored into a disposable scratch database, with 37 collections, 47,401 documents
+> and 145 indexes matching the manifest (`problems: []`; see
+> [`docs/evidence/restore-drill-2026-12-13/README.md`](../evidence/restore-drill-2026-12-13/README.md)).
+> That proves that archive restores; it did not run the application against the restored data,
+> compare full index definitions, cover other R2 objects or prove separate-machine recovery.
 
 The GPG **private** key and its passphrase are not in Actions, in Drive, or in any secret: the job
 holds only the public key, so it can encrypt but never decrypt. A decryption still happens on this

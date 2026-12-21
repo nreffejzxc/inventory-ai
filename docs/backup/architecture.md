@@ -475,12 +475,17 @@ connection is opened.
 - 7-day age retention in every destination, applied only after a verified upload.
 - `backup_runs` history, freshness endpoint, failure alerts, heartbeat.
 - `--verify`, `restore:db`, `backup:drill`.
+- Restore from the R2 copy for the 2026-12-13 archive: a full restore drill downloaded
+  the newest R2 archive with the read-only credential and restored it into a disposable
+  scratch database (37 collections, 47,401 documents, 145 indexes;
+  [evidence](../evidence/restore-drill-2026-12-13/README.md)).
 - Windows local archive task scripts (no offsite copy since 2026-11-30).
 
 ### Implemented but not fully verified in this documentation pass
 
-- Restore **from the R2 copy** (the code supports `--cloud=r2:...`; no recorded
-  run).
+- Restore from the R2 copy for **other archives**, application-level recovery against
+  restored data, and full index-definition comparison: the 2026-12-13 drill restored
+  one archive into a local scratch database and compared index names only.
 - Recovery on a **separate machine** (not tested; the export was only imported
   into a throwaway keyring on this laptop).
 

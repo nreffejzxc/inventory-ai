@@ -1,0 +1,14 @@
+{
+  "tool": "inventory-ai-restore-drill",
+  "runId": "inventory-ai-drill-EV2eHM",
+  "archive": "inventoryai_prod_db-20261213T124222Z.tar.gz.gpg",
+  "archiveAgeHours": 5.2,
+  "format": "inventory-ai-backup/2",
+  "collections": 37,
+  "documents": 47401,
+  "indexes": 145,
+  "options": 0,
+  "result": "pass",
+  "problems": [],
+  "durationMs": 10900
+}
