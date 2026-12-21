@@ -708,33 +708,68 @@
   /**
    * A compact backup strip for the landing views, from the small `backup` summary the
    * status/operations response carries (readBackupFreshness only — no GPG, no filesystem).
+   * Freshness and cadence are shown as independent indicators: freshness tone follows the
+   * archive verdict only, cadence tone follows the verified-delivery cadence state only.
    */
+  function cadenceStateLabel(cadence) {
+    var state = cadence && cadence.state ? String(cadence.state).toLowerCase() : '';
+    if (state === 'ok' || state === 'warning' || state === 'overdue' || state === 'missing' || state === 'unreadable') {
+      return state.toUpperCase();
+    }
+    return '—';
+  }
+
+  function cadenceTone(cadence) {
+    var state = cadence && cadence.state ? String(cadence.state).toLowerCase() : '';
+    if (state === 'warning') return 'warn';
+    if (state === 'overdue' || state === 'missing' || state === 'unreadable') return 'bad';
+    if (state === 'ok') return 'good';
+    return '';
+  }
+
+  function cadenceDetailText(cadence) {
+    if (!cadence || !cadence.state) return 'Cadence verdict not reported';
+    var state = String(cadence.state).toLowerCase();
+    if (state === 'missing') return 'No verified automated delivery has been recorded';
+    if (state === 'unreadable') return 'The cadence history could not be read';
+    var parts = [];
+    if (cadence.ageHours != null) parts.push('newest verified delivery ' + cadence.ageHours + ' h ago');
+    if (cadence.warningAfterHours != null && cadence.overdueAfterHours != null) {
+      parts.push('warning ' + cadence.warningAfterHours + ' h · overdue ' + cadence.overdueAfterHours + ' h');
+    }
+    return parts.join(' · ') || 'Verified automated delivery cadence';
+  }
+
   function renderBackupStrip(host, backup) {
     if (!host) return;
     clear(host);
     var parts;
     if (!backup || backup.available === false) {
       parts = [
-        ['Backups', 'unavailable', true],
-        ['Detail', (backup && backup.reason) || 'No backup summary returned', false]
+        ['Backups', 'unavailable', 'bad'],
+        ['Detail', (backup && backup.reason) || 'No backup summary returned', '']
       ];
     } else {
-      var freshTone = backup.fresh ? '' : true;
-      var missed = backup.missedScheduledRuns === true;
+      var freshTone = backup.fresh ? '' : 'bad';
+      var cadence = backup.cadence || {};
+      var cadenceLabel = cadenceStateLabel(cadence);
+      var cadenceColor = cadenceTone(cadence);
       var attestation = backup.dispatchedAttested ? 'Worker dispatch verified' : (backup.dispatchedRunId ? 'Worker dispatch UNATTESTED' : 'no dispatched claim yet');
       parts = [
         ['Backups', String(backup.state || 'unknown').toLowerCase(), freshTone],
-        ['Age', backup.ageHours != null ? backup.ageHours + ' h / ' + backup.maxAgeHours + ' h' : '—', false],
-        ['Verified deliveries (24 h)', formatNumber(backup.automatedRunsLast24h) + ' / ' + formatNumber(backup.required) + (missed ? ' — missed-run alert' : ''), missed],
-        ['Trigger split', formatNumber(backup.scheduledRunsLast24h) + ' scheduled · ' + formatNumber(backup.dispatchedRunsLast24h) + ' Worker-dispatched', false],
-        ['Scheduled attestation', backup.scheduledAttested ? 'verified' : 'unattested', backup.scheduledAttested ? false : true],
-        ['Worker attestation', attestation, backup.dispatchedRunId && !backup.dispatchedAttested]
+        ['Age', backup.ageHours != null ? backup.ageHours + ' h / ' + backup.maxAgeHours + ' h' : '—', ''],
+        ['Cadence', cadenceLabel, cadenceColor],
+        ['Verified deliveries (24 h)', formatNumber(backup.automatedRunsLast24h) + ' / ' + formatNumber(backup.required), ''],
+        ['Trigger split', formatNumber(backup.scheduledRunsLast24h) + ' scheduled · ' + formatNumber(backup.dispatchedRunsLast24h) + ' Worker-dispatched', ''],
+        ['Scheduled attestation', backup.scheduledAttested ? 'verified' : 'unattested', backup.scheduledAttested ? '' : 'bad'],
+        ['Worker attestation', attestation, backup.dispatchedRunId && !backup.dispatchedAttested ? 'bad' : '']
       ];
     }
     parts.forEach(function (part) {
       var item = document.createElement('span');
       var dot = document.createElement('span');
-      dot.className = 'dot' + (part[2] ? ' bad' : '');
+      var tone = part[2] === true ? 'bad' : (part[2] === 'warn' || part[2] === 'bad' || part[2] === 'good' ? part[2] : '');
+      dot.className = 'dot' + (tone ? ' ' + tone : '');
       var strong = document.createElement('strong');
       text(strong, part[1]);
       item.appendChild(dot);
@@ -1552,6 +1587,7 @@
       { label: 'Next GitHub cron (UTC)', value: workflow.nextScheduledAt ? formatUtcTime(workflow.nextScheduledAt) : '—', detail: workflow.nextScheduledAt ? 'GitHub cron intent · Worker may dispatch earlier' : (workflow.reason || 'Schedule not readable on this host'), tone: workflow.available ? '' : 'warn' },
       { label: 'Destination', value: destination.kind ? destination.kind.toUpperCase() : '—', detail: destination.remote || 'Recorded by the runner' },
       { label: 'Freshness', value: health.state || '—', detail: health.ageHours != null ? health.ageHours + ' h old · limit ' + health.maxAgeHours + ' h' : (health.reason || 'No verdict'), tone: health.fresh ? 'good' : 'bad' },
+      { label: 'Cadence', value: cadenceStateLabel(cadence.state ? cadence : (health.cadence || {})), detail: cadenceDetailText(cadence.state ? cadence : (health.cadence || {})), tone: cadenceTone(cadence.state ? cadence : (health.cadence || {})) },
       { label: 'Alerts', value: health.alertingHealthy === false ? 'Relay failing' : 'Relay healthy', detail: health.lastAlertError || 'No undelivered alert · app relay only, not the uptime monitor', tone: health.alertingHealthy === false ? 'bad' : 'good' },
       { label: 'Restore drill', value: !restore.available ? '—' : (restore.verificationOnly ? 'VERIFICATION' : (restore.result === 'pass' ? 'PASS' : String(restore.result || '—').toUpperCase())), detail: !restore.available ? restore.note : (restore.verificationOnly
         ? 'dry-run only; no database restore performed · ' + restore.date + ' · archive ' + (restore.archive || 'not named') + (restore.collections != null ? ' · ' + formatNumber(restore.collections) + ' collections · ' + formatNumber(restore.documents) + ' documents · ' + formatNumber(restore.indexes) + ' indexes' : '') + ((restore.checks || []).length ? ' · checks: ' + restore.checks.join('; ') : '')
@@ -1564,7 +1600,7 @@
       { label: 'Archives in R2', value: latestCleanup && latestCleanup.archivesAfter != null ? formatNumber(latestCleanup.archivesAfter) : '—', detail: latestCleanup && latestCleanup.archivesBefore != null ? formatNumber(latestCleanup.archivesBefore) + ' before cleanup' : 'No cleanup recorded yet' },
       { label: 'Expired identified', value: latestCleanup ? formatNumber((latestCleanup.expired || []).length) : '—', detail: latestCleanup ? formatTime(latestCleanup.executedAt) : 'Runs after a verified upload' },
       { label: 'Deleted / failed', value: latestCleanup ? formatNumber((latestCleanup.deleted || []).length) + ' / ' + formatNumber((latestCleanup.failed || []).length) : '—', detail: latestCleanup && latestCleanup.remote ? latestCleanup.remote : 'Nothing deleted unless confirmed', tone: latestCleanup && (latestCleanup.failed || []).length > 0 ? 'bad' : (latestCleanup ? 'good' : '') },
-      { label: 'Verified deliveries (24h)', value: formatNumber(cadence.automatedRuns != null ? cadence.automatedRuns : cadence.scheduledRuns) + ' / ' + formatNumber(cadence.required), detail: formatNumber(cadence.scheduledRuns) + ' scheduled · ' + formatNumber(cadence.dispatchedRuns || 0) + ' Worker-dispatched · ' + (cadence.missed ? 'under the ' + formatNumber(cadence.required) + '/day the workflow promises' : 'at or above the ' + formatNumber(cadence.required) + '/day promise'), tone: cadence.missed ? 'bad' : 'good' },
+      { label: 'Verified deliveries (24h)', value: formatNumber(cadence.automatedRuns != null ? cadence.automatedRuns : cadence.scheduledRuns) + ' / ' + formatNumber(cadence.required), detail: formatNumber(cadence.scheduledRuns) + ' scheduled · ' + formatNumber(cadence.dispatchedRuns || 0) + ' Worker-dispatched · cadence ' + cadenceStateLabel(cadence.state ? cadence : (health.cadence || {})), tone: cadenceTone(cadence.state ? cadence : (health.cadence || {})) },
       { label: 'Scheduled attestation', value: attestationLabel(health.scheduledAttested, health.scheduledRunId), detail: attestationDetail(health.scheduledAttested, health.attestationReason, health.attestedAt, health.scheduledRunId), tone: attestationTone(health.scheduledAttested, health.scheduledRunId) },
       { label: 'Worker dispatch attestation', value: attestationLabel(health.dispatchedAttested, health.dispatchedRunId), detail: attestationDetail(health.dispatchedAttested, health.dispatchedAttestationReason, health.dispatchedAttestedAt, health.dispatchedRunId), tone: attestationTone(health.dispatchedAttested, health.dispatchedRunId) },
       { label: 'GPG key', value: keyLabel, detail: keyDetail, tone: keyTone }
@@ -1588,8 +1624,9 @@
     }
     lines.push('Scheduler log: ' + (host.schedulerLog || '—'));
     lines.push('Run history: ' + (history.note || 'unavailable') + (history.source === 'durable' ? '' : ' (source: ' + (history.source || 'unknown') + ')'));
-    lines.push('Verified deliveries (last 24 h): ' + formatNumber(cadence.automatedRuns != null ? cadence.automatedRuns : cadence.scheduledRuns) + ' of ' + formatNumber(cadence.required) + ' (' + formatNumber(cadence.scheduledRuns) + ' scheduled, ' + formatNumber(cadence.dispatchedRuns || 0) + ' Worker-dispatched)' + (cadence.missed ? ' — MISSED-RUN ALERT' : ''));
-    if (cadence.detail) lines.push('Cadence: ' + cadence.detail);
+    lines.push('Verified deliveries (last 24 h): ' + formatNumber(cadence.automatedRuns != null ? cadence.automatedRuns : cadence.scheduledRuns) + ' of ' + formatNumber(cadence.required) + ' (' + formatNumber(cadence.scheduledRuns) + ' scheduled, ' + formatNumber(cadence.dispatchedRuns || 0) + ' Worker-dispatched)');
+    lines.push('Cadence: ' + cadenceStateLabel(cadence.state ? cadence : (health.cadence || {})) + ' · ' + cadenceDetailText(cadence.state ? cadence : (health.cadence || {})));
+    if (cadence.detail) lines.push('Cadence detail: ' + cadence.detail);
     lines.push('Scheduled attestation: ' + attestationLabel(health.scheduledAttested, health.scheduledRunId) + ' · ' + attestationDetail(health.scheduledAttested, health.attestationReason, health.attestedAt, health.scheduledRunId));
     lines.push('Worker dispatch attestation: ' + attestationLabel(health.dispatchedAttested, health.dispatchedRunId) + ' · ' + attestationDetail(health.dispatchedAttested, health.dispatchedAttestationReason, health.dispatchedAttestedAt, health.dispatchedRunId));
     if (restore.available) {

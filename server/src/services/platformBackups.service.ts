@@ -28,8 +28,12 @@ import path from 'node:path';
 
 import { listBackupRunRecords, type BackupRunRecord } from './backupRuns.service.ts';
 import {
+  computeBackupCadence,
+  DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS,
+  DEFAULT_BACKUP_CADENCE_WARNING_HOURS,
   readBackupFreshness,
   scheduledCadence,
+  type BackupCadenceState,
   type BackupFreshnessView,
 } from './backupFreshness.service.ts';
 import { readConfiguredKeyStatus, type BackupKeyView } from './backupKeyStatus.service.ts';
@@ -580,8 +584,10 @@ export type BackupReport = {
   };
   /**
    * How many verified automated (SCHEDULED + DISPATCHED) deliveries landed in the trailing 24 hours,
-   * with the two trigger types counted separately. `missed` is the same condition `/api/health/backup`
-   * answers 503 for, so the console and the alarm cannot disagree.
+   * with the two trigger types counted separately, plus the independent verified-delivery cadence
+   * verdict used by the console's Cadence card. `/api/health/backup` answers 503 for freshness and
+   * alerting health only; the separate `/api/health/backup-cadence` endpoint answers 503 for
+   * `overdue`/`missing`/`unreadable`.
    */
   cadence: {
     windowHours: number;
@@ -591,6 +597,13 @@ export type BackupReport = {
     automatedRuns: number;
     missed: boolean;
     detail: string;
+    state: BackupCadenceState;
+    warning: boolean;
+    overdue: boolean;
+    lastVerifiedAt: string | null;
+    ageHours: number | null;
+    warningAfterHours: number;
+    overdueAfterHours: number;
   };
   /**
    * The encryption key's own expiry. A verdict and a date, never key material: the public
@@ -799,13 +812,20 @@ export async function getBackupReport(): Promise<BackupReport> {
   // The cadence alarm reads the same durable rows as the freshness endpoint, against the cron's
   // own promise (four a day) rather than a lower floor that could read green while delivery
   // stalled. When the history itself is unreadable, no shortfall is claimed — there is no
-  // evidence either way, and the detail says so rather than inventing a count.
-  const cadence = scheduledCadence(durableRuns, new Date(), workflow.expectedPerDay ?? undefined);
+  // evidence either way, and the detail says so rather than inventing a count. The independent
+  // cadence verdict (age of the newest verified automated delivery) drives the console state
+  // and the heartbeat/cadence monitor, not the freshness endpoint's HTTP status.
+  const now = new Date();
+  const cadence = scheduledCadence(durableRuns, now, workflow.expectedPerDay ?? undefined);
+  const cadenceView = computeBackupCadence(durableRuns, now, { required: cadence.required, counts: cadence });
+  const cadenceState: BackupCadenceState = durableError === null ? cadenceView.state : 'unreadable';
   const cadenceDetail = durableError
     ? `The durable run history could not be read (${durableError}), so verified automated deliveries cannot be counted.`
-    : cadence.missed
-      ? `${cadence.automatedRuns} of ${cadence.required} verified automated deliveries landed in the last ${cadence.windowHours} hours (${cadence.scheduledRuns} scheduled, ${cadence.dispatchedRuns} dispatched); the workflow asks for ${workflow.expectedPerDay ?? cadence.required}/day.`
-      : `${cadence.automatedRuns} verified automated deliveries landed in the last ${cadence.windowHours} hours (${cadence.scheduledRuns} scheduled, ${cadence.dispatchedRuns} dispatched; floor ${cadence.required}).`;
+    : cadenceView.state === 'overdue' || cadenceView.state === 'warning'
+      ? cadenceView.detail ?? `the newest verified automated delivery is ${cadenceView.ageHours} h old`
+      : cadence.missed
+        ? `${cadence.automatedRuns} of ${cadence.required} verified automated deliveries landed in the last ${cadence.windowHours} hours (${cadence.scheduledRuns} scheduled, ${cadence.dispatchedRuns} dispatched); the workflow asks for ${workflow.expectedPerDay ?? cadence.required}/day.`
+        : `${cadence.automatedRuns} verified automated deliveries landed in the last ${cadence.windowHours} hours (${cadence.scheduledRuns} scheduled, ${cadence.dispatchedRuns} dispatched; floor ${cadence.required}).`;
 
   const useDurable = durableRuns.length > 0;
   const runs = useDurable ? durableRuns : logRuns;
@@ -921,6 +941,13 @@ export async function getBackupReport(): Promise<BackupReport> {
       ...cadence,
       missed: durableError === null ? cadence.missed : false,
       detail: cadenceDetail,
+      state: cadenceState,
+      warning: cadenceState === 'warning',
+      overdue: cadenceState === 'overdue',
+      lastVerifiedAt: cadenceView.lastVerifiedAt,
+      ageHours: cadenceView.ageHours,
+      warningAfterHours: cadenceView.warningAfterHours || DEFAULT_BACKUP_CADENCE_WARNING_HOURS,
+      overdueAfterHours: cadenceView.overdueAfterHours || DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS,
     },
     // Read here rather than in the browser: the console is served by the API and must not
     // learn anything about a key beyond this verdict. `readConfiguredKeyStatus` never throws

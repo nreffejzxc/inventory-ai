@@ -28,6 +28,12 @@ import { attestDispatchedRun, attestScheduledRun } from './backupProvenance.serv
 /** One missed daily run plus slack: the schedule is daily, the alarm is not. */
 export const DEFAULT_BACKUP_MAX_AGE_HOURS = 30;
 
+/** Cadence warning: a verified automated delivery has not completed for this many hours. */
+export const DEFAULT_BACKUP_CADENCE_WARNING_HOURS = 12;
+
+/** Cadence hard overdue: a verified automated delivery has not completed for this many hours. */
+export const DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS = 18;
+
 /**
  * The fewest scheduled deliveries in 24 h that still means "the schedule is working".
  *
@@ -60,6 +66,29 @@ export type ScheduledCadence = {
   /** `SCHEDULED + DISPATCHED`: the unattended deliveries judged against `required`. */
   automatedRuns: number;
   missed: boolean;
+};
+
+export type BackupCadenceState = 'ok' | 'warning' | 'overdue' | 'missing' | 'unreadable';
+
+/**
+ * The independent verified-automated-delivery cadence verdict.
+ *
+ * Age is measured from the newest verified automated delivery's `finishedAt`; raw milliseconds
+ * decide the threshold boundaries and `ageHours` is rounded only for display.
+ */
+export type BackupCadenceView = {
+  state: BackupCadenceState;
+  warning: boolean;
+  overdue: boolean;
+  lastVerifiedAt: string | null;
+  ageHours: number | null;
+  warningAfterHours: number;
+  overdueAfterHours: number;
+  scheduledRunsLast24h: number;
+  dispatchedRunsLast24h: number;
+  automatedRunsLast24h: number;
+  scheduledRunsRequired24h: number;
+  detail: string | null;
 };
 
 export type BackupFreshnessView = {
@@ -108,10 +137,12 @@ export type BackupFreshnessView = {
   dispatchedRunsLast24h: number;
   automatedRunsLast24h: number;
   scheduledRunsRequired24h: number;
-  /** True when fewer than the floor of verified automated deliveries landed; the route answers 503 so the alarm fires. */
+  /** True when fewer than the floor of verified automated deliveries landed; informational only (it no longer controls HTTP status). */
   missedScheduledRuns: boolean;
   /** A sentence naming the shortfall, or null when the cadence is healthy. */
   scheduledCadenceDetail: string | null;
+  /** The independent verified-delivery cadence verdict. Additive; freshness status does not depend on it. */
+  cadence: BackupCadenceView;
 };
 
 function positiveHours(value: unknown, fallback: number): number {
@@ -136,6 +167,7 @@ function positiveInteger(value: unknown, fallback: number): number {
  */
 /** The fields the shared delivery predicate reads; a console row may leave them unset. */
 export type DeliveryCandidate = {
+  runId?: string | null;
   trigger?: string | null;
   outcome?: string | null;
   offsite?: string | null;
@@ -203,6 +235,97 @@ function isVerified(record: BackupRunRecord): boolean {
   );
 }
 
+/**
+ * Compute the independent verified-delivery cadence verdict from already-loaded rows.
+ *
+ * Every count uses the Phase 1 `isVerifiedAutomatedDelivery()` predicate; age is measured from
+ * the newest such row's `finishedAt` in raw milliseconds and rounded only for display.
+ */
+export function computeBackupCadence(
+  runs: DeliveryCandidate[] | null | undefined,
+  now: Date = new Date(),
+  opts: {
+    warningAfterHours?: number;
+    overdueAfterHours?: number;
+    required?: number;
+    /** Reuse an already-computed 24 h cadence count so the same rows are not counted twice. */
+    counts?: ScheduledCadence;
+  } = {},
+): BackupCadenceView {
+  const warningAfterHours = positiveHours(opts.warningAfterHours, DEFAULT_BACKUP_CADENCE_WARNING_HOURS);
+  const overdueAfterHours = positiveHours(opts.overdueAfterHours, DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS);
+  const counts = opts.counts ?? scheduledCadence((runs ?? []) as CadenceRun[], now, opts.required);
+  const base = {
+    warning: false,
+    overdue: false,
+    lastVerifiedAt: null as string | null,
+    ageHours: null as number | null,
+    warningAfterHours,
+    overdueAfterHours,
+    scheduledRunsLast24h: counts.scheduledRuns,
+    dispatchedRunsLast24h: counts.dispatchedRuns,
+    automatedRunsLast24h: counts.automatedRuns,
+    scheduledRunsRequired24h: counts.required,
+  };
+
+  let newestFinishedMs = -Infinity;
+  let newestFinishedAt: string | null = null;
+  for (const run of runs ?? []) {
+    if (!isVerifiedAutomatedDelivery(run)) continue;
+    const at = Date.parse(run.finishedAt as string);
+    if (at > newestFinishedMs) {
+      newestFinishedMs = at;
+      newestFinishedAt = new Date(at).toISOString();
+    }
+  }
+  if (newestFinishedAt === null) {
+    return {
+      ...base,
+      state: 'missing',
+      detail: 'no verified automated delivery has been recorded',
+    };
+  }
+  const ageMs = Math.max(0, now.getTime() - newestFinishedMs);
+  const ageHours = ageMs / 3_600_000;
+  const warningMs = warningAfterHours * 3_600_000;
+  const overdueMs = overdueAfterHours * 3_600_000;
+  const state: BackupCadenceState =
+    ageMs >= overdueMs ? 'overdue' : ageMs >= warningMs ? 'warning' : 'ok';
+  const rounded = Math.round(ageHours * 10) / 10;
+  const detail =
+    state === 'overdue'
+      ? `the newest verified automated delivery is ${rounded} h old (overdue at ${overdueAfterHours} h)`
+      : state === 'warning'
+        ? `the newest verified automated delivery is ${rounded} h old (warning at ${warningAfterHours} h, overdue at ${overdueAfterHours} h)`
+        : null;
+  return {
+    ...base,
+    state,
+    warning: state === 'warning',
+    overdue: state === 'overdue',
+    lastVerifiedAt: newestFinishedAt,
+    ageHours: rounded,
+    detail,
+  };
+}
+
+function unreadableCadence(required = DEFAULT_SCHEDULED_RUNS_REQUIRED_24H): BackupCadenceView {
+  return {
+    state: 'unreadable',
+    warning: false,
+    overdue: false,
+    lastVerifiedAt: null,
+    ageHours: null,
+    warningAfterHours: DEFAULT_BACKUP_CADENCE_WARNING_HOURS,
+    overdueAfterHours: DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS,
+    scheduledRunsLast24h: 0,
+    dispatchedRunsLast24h: 0,
+    automatedRunsLast24h: 0,
+    scheduledRunsRequired24h: required,
+    detail: 'the backup run history could not be read',
+  };
+}
+
 export type ReadBackupFreshnessOptions = {
   maxAgeHours?: number;
   now?: Date;
@@ -240,12 +363,17 @@ export async function readBackupFreshness({
     scheduledRunsRequired24h: DEFAULT_SCHEDULED_RUNS_REQUIRED_24H,
     missedScheduledRuns: false,
     scheduledCadenceDetail: null,
+    cadence: unreadableCadence(),
   };
 
   let runs: BackupRunRecord[];
   try {
     runs = await listRuns(20);
   } catch (error) {
+    const required = positiveInteger(
+      process.env.BACKUP_SCHEDULED_RUNS_REQUIRED_24H,
+      DEFAULT_SCHEDULED_RUNS_REQUIRED_24H,
+    );
     return {
       ...empty,
       state: 'unreadable',
@@ -258,13 +386,11 @@ export async function readBackupFreshness({
       automatedRunsLast24h: 0,
       // The configured floor still applies: an unreadable history must not also misreport
       // the threshold an operator set.
-      scheduledRunsRequired24h: positiveInteger(
-        process.env.BACKUP_SCHEDULED_RUNS_REQUIRED_24H,
-        DEFAULT_SCHEDULED_RUNS_REQUIRED_24H,
-      ),
+      scheduledRunsRequired24h: required,
       missedScheduledRuns: true,
       scheduledCadenceDetail:
         'the backup run history could not be read, so the verified automated delivery cadence cannot be counted',
+      cadence: unreadableCadence(required),
     };
   }
 
@@ -313,6 +439,7 @@ export async function readBackupFreshness({
   };
 
   const cadence = scheduledCadence(runs, now);
+  const backupCadence = computeBackupCadence(runs, now, { required: cadence.required, counts: cadence });
   const cadenceFields = {
     scheduledRunsLast24h: cadence.scheduledRuns,
     dispatchedRunsLast24h: cadence.dispatchedRuns,
@@ -335,6 +462,7 @@ export async function readBackupFreshness({
       ...scheduled,
       ...dispatched,
       ...cadenceFields,
+      cadence: backupCadence,
       state: 'missing',
       fresh: false,
       detail: latest
@@ -366,12 +494,16 @@ export async function readBackupFreshness({
     ...scheduled,
     ...dispatched,
     ...cadenceFields,
+    cadence: backupCadence,
   };
 }
 
 export default {
   DEFAULT_BACKUP_MAX_AGE_HOURS,
+  DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS,
+  DEFAULT_BACKUP_CADENCE_WARNING_HOURS,
   DEFAULT_SCHEDULED_RUNS_REQUIRED_24H,
+  computeBackupCadence,
   readBackupFreshness,
   scheduledCadence,
 };

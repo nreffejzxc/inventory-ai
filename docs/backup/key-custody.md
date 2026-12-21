@@ -137,7 +137,7 @@ a key from Bitwarden and a passphrase from paper, opened an archive.
 | --- | --- |
 | Bitwarden account compromise exposes the key **and** the passphrase | Both are in the vault; that is the trade for having them off-machine. Use a strong master password and 2FA |
 | The paper copy can be lost, photographed or thrown away | Physical custody is only as good as the place it is kept |
-| R2 remains a single offsite destination | One provider, one token, one failure mode. The workflow fails loudly, and `GET /api/health/backup` answers 503 |
+| R2 remains a single offsite destination | One provider, one token, one failure mode. The workflow fails loudly, and `GET /api/health/backup` answers 503 when no fresh verified archive exists; `GET /api/health/backup-cadence` answers 503 when verified automated delivery is overdue |
 | Restoring **production** is still unsupported | `restore:db` refuses production by design; only `inventoryai_test_db` and `inventoryai_dev_db` are accepted |
 | No stored passphrase any more | The DPAPI blob was removed with the key; the password manager and the paper copy are now the only sources |
 

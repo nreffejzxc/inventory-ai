@@ -40,7 +40,10 @@ import {
 } from '../scripts/backup/cloudSync.mjs';
 import { planRetention } from '../scripts/backup/retention.mjs';
 import {
+  DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS,
+  DEFAULT_BACKUP_CADENCE_WARNING_HOURS,
   DEFAULT_SCHEDULED_RUNS_REQUIRED_24H,
+  computeBackupCadence,
   readBackupFreshness,
   scheduledCadence,
 } from '../src/services/backupFreshness.service.ts';
@@ -1172,6 +1175,7 @@ describe('GET /api/health/backup', () => {
             'attestationReason',
             'attestedAt',
             'automatedRunsLast24h',
+            'cadence',
             'detail',
             'dispatchedAttestationReason',
             'dispatchedAttested',
@@ -1559,54 +1563,298 @@ describe('missed scheduled-run alert', () => {
     assert.equal(scheduledCadence([freshFinish], NOW, 4).automatedRuns, 1);
   });
 
-  it('answers 503 with the shortfall when the floor is missed, and 200 at four', async () => {
-    for (const missed of [true, false]) {
-      const handlers = createHealthHandlers({
-        readBackup: async () => ({
-          state: 'fresh',
-          fresh: true,
-          lastVerifiedAt: NOW.toISOString(),
-          ageHours: 1,
-          maxAgeHours: 30,
-          archive: 'inventoryai_prod_db-20261206T060000Z.tar.gz.gpg',
-          sha256: 'a'.repeat(64),
-          lastOutcome: 'SUCCESS',
-          lastOutcomeAt: NOW.toISOString(),
-          detail: null,
-          lastAlertError: null,
-          alertingHealthy: true,
-          scheduledAttested: true,
-          attestationReason: null,
-          attestedAt: NOW.toISOString(),
-          scheduledRunId: 'run-1',
-          scheduledRunsLast24h: missed ? 2 : 4,
-          dispatchedRunsLast24h: 0,
-          automatedRunsLast24h: missed ? 2 : 4,
-          scheduledRunsRequired24h: 4,
-          missedScheduledRuns: missed,
-          scheduledCadenceDetail: missed
-            ? '2 of 4 verified automated deliveries landed in the last 24 hours (2 scheduled, 0 dispatched); the workflow asks for 4/day.'
-            : null,
+  it('answers 200 for a fresh archive with only three verified deliveries in 24 h', async () => {
+    // Freshness is independent of the four-a-day cadence count: a fresh verified archive must
+    // not turn this endpoint into 503 merely because the trailing-24 h delivery count is short.
+    const now = new Date('2026-11-27T12:00:00.000Z');
+    const row = (overrides = {}) => ({
+      runId: 'r1',
+      trigger: 'SCHEDULED',
+      startedAt: '2026-11-27T02:40:00.000Z',
+      finishedAt: '2026-11-27T02:45:00.000Z',
+      outcome: 'SUCCESS',
+      archive: 'inventoryai_prod_db-20261127T024501Z.tar.gz.gpg',
+      sha256: 'c'.repeat(64),
+      sizeBytes: 2_200_000,
+      offsite: 'verified',
+      pruned: [],
+      detail: null,
+      alert: { kind: null, sentAt: null, error: null },
+      ...overrides,
+    });
+    const handlers = createHealthHandlers({
+      readBackup: () =>
+        readBackupFreshness({
+          now,
+          listRuns: async () => [
+            row(),
+            row({ runId: 'r2', startedAt: '2026-11-27T08:40:00.000Z', finishedAt: '2026-11-27T08:45:00.000Z' }),
+            row({ runId: 'r3', startedAt: '2026-11-27T10:40:00.000Z', finishedAt: '2026-11-27T10:45:00.000Z' }),
+          ],
         }),
-      });
-      let status = 0;
-      let body = null;
-      const res = {
-        setHeader() {},
-        status(code) { status = code; return this; },
-        json(value) { body = value; return this; },
-      };
-      await handlers.backup({}, res);
-      assert.equal(status, missed ? 503 : 200);
-      if (missed) {
-        assert.equal(body.missedScheduledRuns, true);
-        assert.equal(body.scheduledRunsLast24h, 2);
-        assert.equal(body.scheduledRunsRequired24h, 4);
-        assert.match(body.scheduledCadenceDetail, /2 of 4 verified automated deliveries landed/);
-      } else {
-        assert.equal(body.missedScheduledRuns, false);
-      }
+    });
+    let status = 0;
+    let body = null;
+    const res = {
+      setHeader() {},
+      status(code) { status = code; return this; },
+      json(value) { body = value; return this; },
+    };
+    await handlers.backup({}, res);
+    assert.equal(status, 200);
+    assert.equal(body.fresh, true);
+    assert.equal(body.alertingHealthy, true);
+    assert.equal(body.missedScheduledRuns, true, 'the count stays in the body for compatibility');
+    assert.equal(body.automatedRunsLast24h, 3);
+    assert.equal(body.cadence.state, 'ok');
+  });
+
+  it('answers 503 with the shortfall only when freshness or alerting fails, not on cadence alone', async () => {
+    const handlers = createHealthHandlers({
+      readBackup: async () => ({
+        state: 'fresh',
+        fresh: true,
+        lastVerifiedAt: NOW.toISOString(),
+        ageHours: 1,
+        maxAgeHours: 30,
+        archive: 'inventoryai_prod_db-20261206T060000Z.tar.gz.gpg',
+        sha256: 'a'.repeat(64),
+        lastOutcome: 'SUCCESS',
+        lastOutcomeAt: NOW.toISOString(),
+        detail: null,
+        lastAlertError: null,
+        alertingHealthy: true,
+        scheduledAttested: true,
+        attestationReason: null,
+        attestedAt: NOW.toISOString(),
+        scheduledRunId: 'run-1',
+        scheduledRunsLast24h: 2,
+        dispatchedRunsLast24h: 0,
+        automatedRunsLast24h: 2,
+        scheduledRunsRequired24h: 4,
+        missedScheduledRuns: true,
+        scheduledCadenceDetail:
+          '2 of 4 verified automated deliveries landed in the last 24 hours (2 scheduled, 0 dispatched); the workflow asks for 4/day.',
+        cadence: computeBackupCadence([], NOW),
+      }),
+    });
+    let status = 0;
+    let body = null;
+    const res = {
+      setHeader() {},
+      status(code) { status = code; return this; },
+      json(value) { body = value; return this; },
+    };
+    await handlers.backup({}, res);
+    assert.equal(status, 200, 'the shortfall is informational on the freshness endpoint');
+    assert.equal(body.missedScheduledRuns, true);
+    assert.equal(body.scheduledRunsLast24h, 2);
+    assert.equal(body.scheduledRunsRequired24h, 4);
+    assert.match(body.scheduledCadenceDetail, /2 of 4 verified automated deliveries landed/);
+  });
+});
+
+describe('GET /api/health/backup-cadence', () => {
+  const NOW = new Date('2026-12-06T12:00:00.000Z');
+  const VALID_SHA = 'a'.repeat(64);
+  const verified = (hoursAgo, trigger = 'SCHEDULED', overrides = {}) => ({
+    runId: `r-${hoursAgo}-${trigger}`,
+    trigger,
+    startedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000 - 60_000).toISOString(),
+    finishedAt: new Date(NOW.getTime() - hoursAgo * 3_600_000).toISOString(),
+    outcome: 'SUCCESS',
+    archive: 'inventoryai_prod_db-20261206T060000Z.tar.gz.gpg',
+    sha256: VALID_SHA,
+    sizeBytes: 1_000,
+    offsite: 'verified',
+    pruned: [],
+    detail: null,
+    alert: { kind: null, sentAt: null, error: null },
+    ...overrides,
+  });
+
+  async function cadenceRequest(readBackup, run) {
+    const app = express();
+    app.use('/api/health', createHealthRouter({ readBackup }));
+    const server = app.listen(0);
+    await new Promise((resolve) => server.once('listening', resolve));
+    try {
+      const res = await fetch(`http://127.0.0.1:${server.address().port}/api/health/backup-cadence`);
+      return await run(res, await res.json());
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
     }
+  }
+
+  async function backupRequest(readBackup, run) {
+    const app = express();
+    app.use('/api/health', createHealthRouter({ readBackup }));
+    const server = app.listen(0);
+    await new Promise((resolve) => server.once('listening', resolve));
+    try {
+      const res = await fetch(`http://127.0.0.1:${server.address().port}/api/health/backup`);
+      return await run(res, await res.json());
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+
+  it('answers 200 for ok, warning and exactly 12/17.999 h, and 503 for 18 h', async () => {
+    for (const [hours, status, state] of [
+      [0, 200, 'ok'],
+      [11.999, 200, 'ok'],
+      [12, 200, 'warning'],
+      [17.999, 200, 'warning'],
+      [18, 503, 'overdue'],
+    ]) {
+      await cadenceRequest(
+        () => readBackupFreshness({ now: NOW, listRuns: async () => [verified(hours)] }),
+        (res, body) => {
+          assert.equal(res.status, status, `${hours} h`);
+          assert.equal(body.state, state, `${hours} h`);
+          assert.equal(body.warning, state === 'warning');
+          assert.equal(body.overdue, state === 'overdue');
+          assert.equal(body.warningAfterHours, 12);
+          assert.equal(body.overdueAfterHours, 18);
+          assert.equal(res.headers.get('cache-control'), 'no-store');
+          assert.ok(body.timestamp);
+        },
+      );
+    }
+  });
+
+  it('uses the same raw-millisecond boundary at 12.000 h and 18.000 h', () => {
+    const at = (hours) => computeBackupCadence([verified(hours)], NOW);
+    assert.equal(at(12 - 1 / 3_600_000).state, 'ok');
+    assert.equal(at(12).state, 'warning');
+    assert.equal(at(18 - 1 / 3_600_000).state, 'warning');
+    assert.equal(at(18).state, 'overdue');
+  });
+
+  it('answers 503 missing when no verified automated delivery exists', async () => {
+    for (const rows of [
+      [],
+      [verified(1, 'MANUAL')],
+      [verified(1, 'SCHEDULED', { offsite: 'copied' })],
+      [verified(1, 'SCHEDULED', { outcome: 'FAILED' })],
+    ]) {
+      await cadenceRequest(
+        () => readBackupFreshness({ now: NOW, listRuns: async () => rows }),
+        (res, body) => {
+          assert.equal(res.status, 503);
+          assert.equal(body.state, 'missing');
+          assert.equal(body.lastVerifiedAt, null);
+          assert.equal(body.ageHours, null);
+        },
+      );
+    }
+  });
+
+  it('answers 503 unreadable when the run history cannot be read', async () => {
+    await cadenceRequest(
+      () => readBackupFreshness({ now: NOW, listRuns: async () => { throw new Error('db down'); } }),
+      (res, body) => {
+        assert.equal(res.status, 503);
+        assert.equal(body.state, 'unreadable');
+        assert.equal(body.lastVerifiedAt, null);
+        assert.doesNotMatch(JSON.stringify(body), /db down/);
+      },
+    );
+  });
+
+  it('is independent of /api/health/backup in both directions', async () => {
+    // Fresh backup with a stale cadence: freshness 200, cadence 503.
+    const staleCadence = [verified(19)];
+    await cadenceRequest(
+      () => readBackupFreshness({ now: NOW, listRuns: async () => staleCadence }),
+      (res, body) => {
+        assert.equal(res.status, 503);
+        assert.equal(body.state, 'overdue');
+      },
+    );
+    await backupRequest(
+      () => readBackupFreshness({ now: NOW, listRuns: async () => staleCadence }),
+      (res, body) => {
+        assert.equal(res.status, 200);
+        assert.equal(body.state, 'fresh');
+        assert.equal(body.cadence.state, 'overdue');
+      },
+    );
+
+    // Failing alert channel with a recent verified delivery: freshness 503, cadence 200.
+    const alertBroken = [
+      verified(0),
+      verified(0.5, 'SCHEDULED', {
+        outcome: 'FAILED',
+        archive: null,
+        sha256: null,
+        offsite: 'unknown',
+        alert: { kind: 'FAILED', sentAt: null, error: 'The email service rejected the message (HTTP 401, unauthorized).' },
+      }),
+    ];
+    await backupRequest(
+      () => readBackupFreshness({ now: NOW, listRuns: async () => alertBroken }),
+      (res, body) => {
+        assert.equal(res.status, 503);
+        assert.equal(body.alertingHealthy, false);
+      },
+    );
+    await cadenceRequest(
+      () => readBackupFreshness({ now: NOW, listRuns: async () => alertBroken }),
+      (res, body) => {
+        assert.equal(res.status, 200);
+        assert.equal(body.state, 'ok');
+      },
+    );
+  });
+
+  it('counts SCHEDULED and DISPATCHED, excludes manual/failed/unverified rows, and reports the newest by finishedAt', async () => {
+    const rows = [
+      verified(1, 'SCHEDULED'),
+      verified(2, 'DISPATCHED'),
+      verified(0.5, 'MANUAL'),
+      verified(0.25, 'SCHEDULED', { outcome: 'FAILED' }),
+      verified(0.1, 'SCHEDULED', { offsite: 'copied' }),
+    ];
+    await cadenceRequest(
+      () => readBackupFreshness({ now: NOW, listRuns: async () => rows }),
+      (res, body) => {
+        assert.equal(res.status, 200);
+        assert.equal(body.state, 'ok');
+        assert.equal(body.scheduledRunsLast24h, 1);
+        assert.equal(body.dispatchedRunsLast24h, 1);
+        assert.equal(body.automatedRunsLast24h, 2);
+        assert.equal(body.lastVerifiedAt, new Date(NOW.getTime() - 3_600_000).toISOString());
+      },
+    );
+  });
+
+  it('exposes only cadence fields and a timestamp', async () => {
+    await cadenceRequest(
+      () => readBackupFreshness({ now: NOW, listRuns: async () => [verified(1)] }),
+      (_res, body) => {
+        assert.deepEqual(Object.keys(body).sort(), [
+          'ageHours',
+          'automatedRunsLast24h',
+          'detail',
+          'dispatchedRunsLast24h',
+          'lastVerifiedAt',
+          'overdue',
+          'overdueAfterHours',
+          'scheduledRunsLast24h',
+          'scheduledRunsRequired24h',
+          'state',
+          'timestamp',
+          'warning',
+          'warningAfterHours',
+        ]);
+      },
+    );
+  });
+
+  it('exposes the cadence thresholds as exported constants', () => {
+    assert.equal(DEFAULT_BACKUP_CADENCE_WARNING_HOURS, 12);
+    assert.equal(DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS, 18);
   });
 });
 

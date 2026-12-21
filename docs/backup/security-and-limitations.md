@@ -130,6 +130,7 @@ but a lost or wiped laptop still takes the only copy of it.
 | `scheduledAttested` | The newest `SCHEDULED` claim came from this workflow file on `main`, via a GitHub `schedule` event on Linux | That the backup content is good |
 | `dispatchedAttested` | The newest `DISPATCHED` claim came from this workflow file on `main`, via a `workflow_dispatch` marked `dispatch_source: cloudflare-worker` on Linux | That the Worker really made the call (the marker is a dispatch input; the GitHub event and workflow reference are checked) or that the backup content is good |
 | `lastAlertError` / `alertingHealthy` | The newest run that needed an alert had it rejected by the mail provider, and with what answer, clipped to 300 characters; the route answers 503 while that is true | That any alert reached the operator, or anything about the archive |
+| `GET /api/health/backup-cadence` | The newest verified automated delivery's age against the 12-hour warning and 18-hour overdue thresholds, plus verified automated counts and a verdict; no tenant data, credential or run-record detail | That the archive is restorable, or that a scheduled delivery actually ran while the history is stale |
 | Healthchecks.io ping | A run reached the point after a verified archive and a written record | That the archive is restorable |
 
 ### Trust boundary
@@ -165,7 +166,9 @@ hostile tar archives.
 - Both skip guards check **every configured destination**: `--skip-if-today` (the
   day's archive) and `--skip-if-recent=<hours>` (the newest archive's age).
 - Restore targets are exactly `inventoryai_test_db` and `inventoryai_dev_db`.
-- `/api/health/backup` requires a verified offsite archive within 30 hours.
+- `/api/health/backup` requires a verified offsite archive within 30 hours and a healthy alert channel.
+- `/api/health/backup-cadence` requires a verified automated delivery within 18 hours (`overdue`
+  at 18 h, non-paging `warning` from 12 h) and answers 503 for `missing` or `unreadable`.
 
 ### Recorded in the repository, not re-run here
 

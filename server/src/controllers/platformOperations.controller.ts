@@ -48,6 +48,15 @@ async function readBackupSummary(): Promise<
       scheduledAttested: boolean;
       dispatchedAttested: boolean;
       dispatchedRunId: string | null;
+      cadence: {
+        state: string;
+        warning: boolean;
+        overdue: boolean;
+        lastVerifiedAt: string | null;
+        ageHours: number | null;
+        warningAfterHours: number;
+        overdueAfterHours: number;
+      };
     }
   | { available: false; reason: string }
 > {
@@ -67,6 +76,15 @@ async function readBackupSummary(): Promise<
       scheduledAttested: view.scheduledAttested,
       dispatchedAttested: view.dispatchedAttested,
       dispatchedRunId: view.dispatchedRunId,
+      cadence: {
+        state: view.cadence.state,
+        warning: view.cadence.warning,
+        overdue: view.cadence.overdue,
+        lastVerifiedAt: view.cadence.lastVerifiedAt,
+        ageHours: view.cadence.ageHours,
+        warningAfterHours: view.cadence.warningAfterHours,
+        overdueAfterHours: view.cadence.overdueAfterHours,
+      },
     };
   } catch {
     return { available: false, reason: 'The backup freshness check could not run.' };

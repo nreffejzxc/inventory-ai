@@ -604,7 +604,21 @@ scheduler log are the only record, and the alarm line is written at error level 
 
 An `INTERRUPTED` alert is raised by the **next** run — the process that would have reported the
 result is gone — so if this machine stops running backups entirely, the email cannot say so. The
-offsite schedule below and `GET /api/health/backup` are the watcher for that case.
+offsite schedule below, `GET /api/health/backup` (freshness) and `GET /api/health/backup-cadence`
+(verified automated delivery cadence) are the watchers for that case.
+
+### When a delivery arrives late: the cadence gap email
+
+After a successful verified automated delivery, the runner compares that run's `finishedAt` with
+the previous verified automated delivery's `finishedAt` (the same verified-delivery predicate used
+by `/api/health/backup-cadence`). A gap below **12 hours** sends no email. A gap of at least
+**12 hours** sends one completed-gap email on the run's existing `CADENCE` alert claim; a gap of at
+least **18 hours** uses overdue wording. A first-ever verified delivery has no previous row and
+sends no gap email. An unverified successful run keeps the existing offsite-not-verified email, and
+an unreadable run history keeps the existing `cadence-unreadable` behavior without fabricating a
+gap. The email states that live overdue monitoring is `/api/health/backup-cadence`; it no longer
+claims that `/api/health/backup` answers `503` for a cadence shortfall. The per-run claim and
+deduplication are unchanged.
 
 To see the state of the alert for a run, open Backups & Restore in the platform console; the run row
 keeps its claim, its sent time and the last delivery error.
@@ -626,7 +640,7 @@ Cloudflare R2, the only offsite destination since 2026-11-30.
 | Proof | the archive is **re-downloaded from R2** and its SHA-256 compared with the `.sha256` sidecar before the run may report `offsite: 'verified'`; with more than one destination configured, every one must match |
 | Retention | a strict 7-day age ceiling on the remote (`--max-age-days=7`): archives older than seven days are deleted with their `.sha256` sidecar, everything younger is kept, and the newest archive is always protected. Cleanup runs only after the read-back digest matches |
 | Idempotency | `--skip-if-recent=5`: a delivery is skipped only when every destination already holds an archive younger than five hours, read from the timestamp in the archive's own name. A second run inside the window exits 0 without a second archive, run row or email, and the next six-hourly delivery is past the window so it always runs. A manual dispatch can opt out with `force: true`, which is what a recovery re-run or a heartbeat check needs; the schedule never sets it |
-| Alarm | `GET /api/health/backup` answers **200** only when the newest `SUCCESS` run carries a verified offsite archive no older than `BACKUP_MAX_AGE_HOURS` (default 30); otherwise **503** |
+| Alarm | `GET /api/health/backup` answers **200** only when the newest `SUCCESS` run carries a verified offsite archive no older than `BACKUP_MAX_AGE_HOURS` (default 30) **and** the alert channel is healthy; otherwise **503**. A cadence shortfall no longer changes this status. `GET /api/health/backup-cadence` separately answers **200** for `ok` (age below 12 h) and non-paging `warning` (12–18 h), and **503** for `overdue` (18 h or more), `missing` or `unreadable` |
 
 > **Where the archives are now.** `rclone lsf r2:inventoryai-backups/backups` lists the R2 copies.
 > A hand download from this laptop needs an `r2` remote configured first — on 2026-11-30
@@ -686,8 +700,8 @@ and the workflow panel comes from GitHub itself.
 | --- | --- |
 | Schedule (GitHub) and Next GitHub cron (UTC) | the hourly fallback cron in `.github/workflows/backup-daily.yml`, the next minute it fires (shown in UTC), and the Worker's six-hourly dispatch beside it. This is the **intent**: GitHub cron deliveries arrive late or are skipped, so read it next to **Delivered (7d)** and **Automated runs (24h)** |
 | Delivered (7d) | the `SCHEDULED` and `DISPATCHED` rows in `backup_runs` for the last seven days, as a rate per day with the two trigger types stated, beside the four a day the workflow asks for |
-| Automated runs (24h) | the automated deliveries in the trailing 24 hours (`SCHEDULED + DISPATCHED`) against the four-a-day floor, with the two counts stated; the alarm `/api/health/backup` answers 503 for the same condition |
-| Destination, Freshness, Alerts | the recorded R2 remote, the same verdict `/api/health/backup` answers, and whether the last alert was delivered |
+| Verified deliveries (24h) | the verified automated deliveries in the trailing 24 hours (`SCHEDULED + DISPATCHED`) against the four-a-day target, with the two counts stated and the independent cadence state shown beside them. The count is informational; the separate Cadence card carries the alarm state |
+| Destination, Freshness, Cadence, Alerts | the recorded R2 remote, the same freshness verdict `/api/health/backup` answers, the independent verified-delivery cadence state (`OK`/`WARNING`/`OVERDUE`/`MISSING`/`UNREADABLE`) from the `cadence` object, and whether the last alert was delivered |
 | Key expiry | the public key's own expiration date, read through a throwaway GnuPG home — never key material |
 | Restore drill | the newest `drill-report.json` in `docs/evidence`, with its archive, counts and duration |
 | GitHub Actions workflow | the public run list of this workflow: queued or running, the last conclusion, and a link to each run. `NOT VERIFIED` means GitHub could not be read (the public allowance is 60 reads an hour), and says nothing about the archives |
@@ -815,9 +829,22 @@ every configured destination and matched*. With one destination configured that 
 it is Drive **and** R2. It does not mean the archive was decrypted and restored — that is the manual
 rehearsal in §4 and §7A, and it remains the only proof of a **restorable** backup.
 
-Add one UptimeRobot monitor so a missed run is not silent: keyword monitor on
-`https://ai-inventory-l1mi.onrender.com/api/health/backup`, keyword `"fresh":true`, alert when the
-keyword is **not** found. The free plan covers this (50 monitors, 5-minute checks, keyword type).
+Keep the existing UptimeRobot monitor `804833140` pointed at
+`https://ai-inventory-l1mi.onrender.com/api/health/backup`. After Phase 2 its responsibility is
+**freshness and alert-delivery health only**; it no longer pages on a cadence shortfall.
+
+Add the second free UptimeRobot **HTTP** monitor for verified automated delivery cadence:
+
+- Name: `Inventory AI backup cadence` (monitor id `805103696`, created 2026-12-21)
+- URL: `https://ai-inventory-l1mi.onrender.com/api/health/backup-cadence`
+- Expected healthy HTTP status: `200` (`ok` or non-paging `warning`)
+- Interval: 5 minutes
+- Alert contact: the existing approved UptimeRobot email contact
+- No plan upgrade (the free plan covers this)
+
+A `503` (`overdue`, `missing` or `unreadable`) alerts DOWN; the next `200` recovers. The external
+cadence monitor is the live overdue detector when no new backup runs complete at all, while the
+completed-gap email reports a late delivery after it completes.
 
 ### What `/api/health/backup` publishes about the *schedule*
 
@@ -833,7 +860,32 @@ overall:
 | `scheduledRunId`, `attestedAt` | Which run was judged, and when it finished |
 | `dispatchedAttested` | The same proof for the newest run that claims `DISPATCHED` (a Cloudflare Worker `workflow_dispatch`): `source: github-actions`, `event: workflow_dispatch`, `provenance.dispatchSource: cloudflare-worker`, a numeric run id, a 40-character SHA, `workflowRef` naming `.github/workflows/backup-daily.yml` on `refs/heads/main`, and `platform: linux`. A `schedule` event can never satisfy it |
 | `dispatchedAttestationReason`, `dispatchedRunId`, `dispatchedAttestedAt` | Why the dispatched claim is not attested (or `null`), which run was judged, and when it finished |
-| `scheduledRunsLast24h`, `dispatchedRunsLast24h`, `automatedRunsLast24h`, `scheduledRunsRequired24h`, `missedScheduledRuns`, `scheduledCadenceDetail` | The missed-schedule alarm: `SCHEDULED + DISPATCHED` runs in the trailing 24 hours against the four-a-day floor; the route answers 503 when the automated total is short. `MANUAL` runs never count |
+| `scheduledRunsLast24h`, `dispatchedRunsLast24h`, `automatedRunsLast24h`, `scheduledRunsRequired24h`, `missedScheduledRuns`, `scheduledCadenceDetail` | Verified automated delivery counts: `SCHEDULED + DISPATCHED` runs in the trailing 24 hours against the four-a-day target. These fields are informational only and do not control `/api/health/backup`'s HTTP status. `MANUAL` runs never count |
+| `cadence` | The independent verified-delivery cadence verdict (`state`, `warning`, `overdue`, `lastVerifiedAt`, `ageHours`, `warningAfterHours`, `overdueAfterHours`, the 24-hour verified automated counts and `detail`). Identical in shape to the body of `GET /api/health/backup-cadence` without `timestamp`; see `docs/MONITORING.md` |
+
+### The cadence endpoint — `GET /api/health/backup-cadence`
+
+This public, read-only probe answers "when did the newest verified automated delivery finish?" and
+uses the same predicate as the 24-hour counts: `trigger` exactly `SCHEDULED` or `DISPATCHED`,
+`outcome: "SUCCESS"`, `offsite: "verified"`, a non-empty archive name, a 64-character lowercase
+hexadecimal SHA-256 and a parseable `finishedAt`. Manual, failed, running, interrupted, unverified
+and malformed rows never reset the cadence age. The age is measured from the newest qualifying
+`finishedAt` in raw milliseconds; `ageHours` is rounded only for display.
+
+| State | Condition | HTTP |
+| --- | --- | --- |
+| `ok` | Age below 12 hours | `200` |
+| `warning` | Age at least 12 h and below 18 h | `200` (non-paging) |
+| `overdue` | Age at least 18 hours | `503` |
+| `missing` | No verified automated delivery exists | `503` |
+| `unreadable` | The run history cannot be read | `503` |
+
+Exact boundaries: 11.999 h → `ok`, 12.000 h → `warning`, 17.999 h → `warning`, 18.000 h →
+`overdue`. The thresholds are exported constants `DEFAULT_BACKUP_CADENCE_WARNING_HOURS = 12` and
+`DEFAULT_BACKUP_CADENCE_OVERDUE_HOURS = 18`; no environment variable configures them. The 30-hour
+freshness ceiling is unchanged and independent: a fresh archive with only three verified deliveries
+in 24 h answers freshness `200` and cadence `200 ok`; a fresh archive whose newest verified
+automated delivery is 19 h old answers freshness `200` and cadence `503 overdue`.
 
 Every older row has `attestationReason: "no provenance was recorded for this run …"` and cannot
 become attested retroactively. The laptop task deliberately records `MANUAL` for that reason;
