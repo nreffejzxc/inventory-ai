@@ -82,8 +82,8 @@ Legend:
 | Windows local archive (restore-drill source) | **Disabled 2026-11-30** — the task is kept but not running; last run 2026-11-30 14:17, result 0 | `scripts/run-db-backup.ps1`, `scripts/register-db-backup-scheduler.ps1` |
 | Encrypted archive verify | **Operational** | `backup-db-encrypted.mjs --verify` |
 | Restore to test/dev | **Operational** | `server/scripts/restore-db.mjs` |
-| Full restore drill to a scratch database | **Operational**; a 47,230-document drill is recorded in the console (2026-12-07) and a 47,158-document drill in `docs/DEVELOPMENT_LOG.md` (2026-11-28) | `npm run backup:drill` (`server/scripts/restore-drill.mjs`) |
-| Restore **from the R2 copy** | **Implemented, not verified** | `--cloud=r2:...` path exists; no recorded R2-source restore |
+| Full restore drill to a scratch database | **Operational**; full passes recorded 2026-12-07 (47,230 documents), 2026-12-13 (47,401 documents, restored from the R2 copy; [evidence](../evidence/restore-drill-2026-12-13/README.md)), and 2026-11-28 (47,158 documents in `docs/DEVELOPMENT_LOG.md`) | `npm run backup:drill` (`server/scripts/restore-drill.mjs`) |
+| Restore **from the R2 copy** | **Verified 2026-12-13** — the newest R2 archive was downloaded with the read-only R2 credential and restored into a disposable scratch database: 37 collections, 47,401 documents, 145 indexes, `problems: []`; this proves that archive restores, not application-level, other-archive or separate-machine recovery ([evidence](../evidence/restore-drill-2026-12-13/README.md)) | `server/scripts/restore-drill.mjs` (`--from-cloud` defaults to R2) |
 | Restore of production | **Not implemented** | `restore:db` refuses production by design |
 | Atlas automatic snapshots / PITR | **Not available on the current M0 tier** | Atlas plan limitation |
 | Separate-machine recovery | **Not verified** | see `security-and-limitations.md` |

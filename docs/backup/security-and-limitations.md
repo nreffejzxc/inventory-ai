@@ -174,6 +174,11 @@ hostile tar archives.
 
 - A 2026-11-28 drill restored **47,158 documents** after a cold agent
   (`docs/DEVELOPMENT_LOG.md`).
+- A 2026-12-13 full restore drill downloaded the newest R2 archive
+  (`inventoryai_prod_db-20261213T124222Z.tar.gz.gpg`) with the read-only R2
+  credential and restored it into a disposable scratch database: 37 collections,
+  47,401 documents and 145 indexes matched the manifest, with `problems: []`
+  ([`docs/evidence/restore-drill-2026-12-13/README.md`](../evidence/restore-drill-2026-12-13/README.md)).
 - Cloudflare R2 live proofs, including a GitHub manual run (`46242559543`),
   are recorded in `docs/guides/21-backup-and-restore.md` §9. That run verified
   Drive and R2 together; the Drive leg was retired on 2026-11-30.
@@ -182,8 +187,10 @@ hostile tar archives.
 
 ### Assumed or unverified
 
-- That a restore **from the R2 copy** works (the code path exists; no recorded
-  run).
+- That a restore **from the R2 copy** works beyond the 2026-12-13 archive, or
+  on a separate machine: the 2026-12-13 drill restored that one archive into a
+  local disposable scratch database, did not run the application against it, and
+  compared index names rather than full index definitions.
 - That the current Windows Scheduled Task is registered and enabled (the scripts
   exist; the registration was not queried in this pass).
 - That anything watches `scheduledAttested`. The backup-attestation monitor was
@@ -198,9 +205,9 @@ hostile tar archives.
   `5 */6 * * *` since 2026-11-30 (four deliveries a day); no run on that cadence
   had executed when this line was written, so four-archives-a-day is configuration
   and unit-test evidence, not history.
-- That this laptop can reach R2 at all: `rclone listremotes` answered
-  `gdrive:` and `gdrive2:` only on 2026-11-30, so a manual download from R2
-  needs an `r2` remote configured first.
+- That a bare `rclone` command works without configuration: `rclone listremotes`
+  answered `gdrive:` and `gdrive2:` only on 2026-11-30; the restore drill reads
+  R2 through the read-only R2 credential supplied as `RCLONE_CONFIG_R2_*`.
 
 ---
 
@@ -245,7 +252,7 @@ cloud mutation.
 | DPAPI passphrase | Not portable; profile loss is fatal | None yet — password-manager copy required |
 | No production restore path | Production data loss cannot be repaired with shipped tools | Deliberate safety choice; paid Atlas tier or a future approved import path |
 | M0 Atlas tier | No snapshots, no PITR | Daily logical backups are the only recovery point |
-| Restore from R2 unproven | A Drive outage plus a broken local copy leaves an unproven path | Drive + local + R2 redundancy; run an R2-source drill |
+| Restore-from-R2 coverage is limited | The 2026-12-13 full drill restored one R2 archive into a local scratch database; another R2 object, application-level recovery, full index definitions and separate-machine recovery remain unproven | R2 + local redundancy; the 2026-12-13 drill passed for that archive; rerun drills against newer archives |
 | R2 has no hard spend cap | Usage above the free allowance is billed automatically | Small data volume; owner monitors billing |
 | GitHub schedule delay | A run can land 9.5–12 h late | 30-hour freshness window; local second copy |
 | Laptop task requires sign-in | Days when the laptop is off have no local backup | GitHub copy is independent |

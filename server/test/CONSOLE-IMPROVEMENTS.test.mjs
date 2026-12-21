@@ -517,14 +517,41 @@ unitSuite('W9 — restore verification evidence', () => {
     assert.ok(parsed.checks.every((check) => /: pass/.test(check)));
   });
 
-  it('surface the newest evidence: a README-only dry-run after a JSON pass is verificationOnly', () => {
+  it('surfaces the newest evidence: the 2026-12-13 JSON pass is a real drill', () => {
     const restore = readRestoreEvidence(repoRoot);
     assert.equal(restore.available, true);
-    assert.equal(restore.date, '2026-12-08');
-    assert.equal(restore.verificationOnly, true);
-    assert.equal(restore.archive, 'inventoryai_prod_db-20261208T014002Z.tar.gz.gpg');
-    assert.match(restore.note, /VERIFICATION — dry-run only; no database restore performed\./);
-    assert.ok(Array.isArray(restore.checks) && restore.checks.length >= 4);
+    assert.equal(restore.date, '2026-12-13');
+    assert.equal(restore.verificationOnly, false);
+    assert.equal(restore.result, 'pass');
+    assert.equal(restore.archive, 'inventoryai_prod_db-20261213T124222Z.tar.gz.gpg');
+    assert.equal(restore.collections, 37);
+    assert.equal(restore.documents, 47401);
+    assert.equal(restore.indexes, 145);
+    assert.equal(restore.durationMs, 10900);
+    assert.equal(restore.checks, null);
+    assert.match(restore.note, /A drill restores one archive into a scratch database/);
+  });
+
+  it('keeps a newer README-only dry-run as verificationOnly after a JSON pass', () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'console-drill-test-'));
+    try {
+      const older = path.join(root, 'docs', 'evidence', 'restore-drill-2026-12-07');
+      const newer = path.join(root, 'docs', 'evidence', 'restore-drill-2026-12-08');
+      mkdirSync(older, { recursive: true });
+      mkdirSync(newer, { recursive: true });
+      writeFileSync(path.join(older, 'drill-report.json'), JSON.stringify({ archive: 'a.tar.gz.gpg', result: 'pass', collections: 37, documents: 47230, indexes: 145, durationMs: 10092 }));
+      const readme = readFileSync(path.join(repoRoot, 'docs', 'evidence', 'restore-drill-2026-12-08', 'README.md'), 'utf8');
+      writeFileSync(path.join(newer, 'README.md'), readme);
+      const restore = readRestoreEvidence(root);
+      assert.equal(restore.available, true);
+      assert.equal(restore.date, '2026-12-08');
+      assert.equal(restore.verificationOnly, true);
+      assert.equal(restore.archive, 'inventoryai_prod_db-20261208T014002Z.tar.gz.gpg');
+      assert.match(restore.note, /VERIFICATION — dry-run only; no database restore performed\./);
+      assert.ok(Array.isArray(restore.checks) && restore.checks.length >= 4);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('keeps a JSON drill report as a real drill (not verificationOnly)', () => {
@@ -546,6 +573,32 @@ unitSuite('W9 — restore verification evidence', () => {
   });
 
   it('labels a README-only verification as VERIFICATION in the console, never as a restore', () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'console-drill-test-'));
+    try {
+      const dir = path.join(root, 'docs', 'evidence', 'restore-drill-2026-12-08');
+      mkdirSync(dir, { recursive: true });
+      const readme = readFileSync(path.join(repoRoot, 'docs', 'evidence', 'restore-drill-2026-12-08', 'README.md'), 'utf8');
+      writeFileSync(path.join(dir, 'README.md'), readme);
+      const { api, nodes } = loadConsole();
+      api.setState({ admin: { capabilities: ['platform.metrics.read'] } });
+      const restore = readRestoreEvidence(root);
+      api.renderBackups(backupReport({ restore }));
+      const cards = cardsOf(nodes.get('backup-cards'));
+      const drill = cards.find((card) => card.label === 'Restore drill');
+      const target = cards.find((card) => card.label === 'Restore target');
+      assert.equal(drill.value, 'VERIFICATION');
+      assert.match(drill.detail, /dry-run only; no database restore performed/);
+      assert.match(drill.detail, /inventoryai_prod_db-20261208T014002Z\.tar\.gz\.gpg/);
+      assert.match(drill.detail, /SHA-256 against the sidecar: pass/);
+      assert.equal(target.value, 'None — dry-run only');
+      const lines = nodes.get('backup-host').children.map((p) => p.textContent).join('\n');
+      assert.match(lines, /Restore evidence: VERIFICATION — dry-run only; no database restore performed/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('labels the 2026-12-13 JSON drill report as PASS in the console', () => {
     const { api, nodes } = loadConsole();
     api.setState({ admin: { capabilities: ['platform.metrics.read'] } });
     const restore = readRestoreEvidence(repoRoot);
@@ -553,13 +606,14 @@ unitSuite('W9 — restore verification evidence', () => {
     const cards = cardsOf(nodes.get('backup-cards'));
     const drill = cards.find((card) => card.label === 'Restore drill');
     const target = cards.find((card) => card.label === 'Restore target');
-    assert.equal(drill.value, 'VERIFICATION');
-    assert.match(drill.detail, /dry-run only; no database restore performed/);
-    assert.match(drill.detail, /inventoryai_prod_db-20261208T014002Z\.tar\.gz\.gpg/);
-    assert.match(drill.detail, /SHA-256 against the sidecar: pass/);
-    assert.equal(target.value, 'None — dry-run only');
+    assert.equal(drill.value, 'PASS');
+    assert.match(drill.detail, /2026-12-13/);
+    assert.match(drill.detail, /37 collections · 47,401 documents · 145 indexes · 10\.9 s/);
+    assert.equal(target.value, 'Scratch database');
+    assert.match(target.detail, /Archive inventoryai_prod_db-20261213T124222Z\.tar\.gz\.gpg/);
     const lines = nodes.get('backup-host').children.map((p) => p.textContent).join('\n');
-    assert.match(lines, /Restore evidence: VERIFICATION — dry-run only; no database restore performed/);
+    assert.match(lines, /Restore evidence: RESTORE DRILL PASS/);
+    assert.match(lines, /inventoryai_prod_db-20261213T124222Z\.tar\.gz\.gpg/);
   });
 });
 
