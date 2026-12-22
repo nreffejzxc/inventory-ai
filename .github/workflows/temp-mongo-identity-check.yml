@@ -1,0 +1,61 @@
+name: temp-mongo-identity-check
+
+on:
+  push:
+    branches:
+      - temp/mongo-identity-verify-20261222
+    paths:
+      - .github/workflows/temp-mongo-identity-check.yml
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: read-only mongo identity check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: Install server dependencies
+        run: npm ci
+      - name: Read-only MongoDB identity check
+        env:
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { MongoClient } from 'mongodb';
+
+          const uri = process.env.MONGODB_URI;
+          if (!uri) {
+            console.log(JSON.stringify({ error: 'MONGODB_URI is not configured' }));
+            process.exit(2);
+          }
+
+          const client = new MongoClient(uri, { serverSelectionTimeoutMS: 15000 });
+          try {
+            await client.connect();
+            const status = await client.db('admin').command({ connectionStatus: 1 });
+            const auth = status?.authInfo ?? {};
+            const output = {
+              authenticatedUsers: (auth.authenticatedUsers ?? []).map((u) => u.user),
+              authenticatedUserRoles: (auth.authenticatedUserRoles ?? []).map((r) => ({ role: r.role, db: r.db })),
+            };
+            console.log(JSON.stringify(output, null, 2));
+          } catch (error) {
+            console.log(JSON.stringify({ error: error?.name ?? 'Error', code: error?.code ?? null }));
+            process.exitCode = 1;
+          } finally {
+            await client.close().catch(() => {});
+          }
+          NODE
