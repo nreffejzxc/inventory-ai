@@ -1,8 +1,8 @@
-// `node scripts/write-integrity-heartbeat.mjs --with-production`
+// `node scripts/write-integrity-heartbeat.mjs --with-production --expected-run-id=<id>`
 //
-// Publish the monitor's latest local result to the one operational heartbeat
+// Publish the monitor's current-run result to the one operational heartbeat
 // document read by `/api/health/integrity`. This is the hosted half of the
-// freshness check: UptimeRobot polls that endpoint and alerts when the laptop
+// freshness check: UptimeRobot polls that endpoint and alerts when the runner
 // stops reporting.
 //
 // WHAT IS WRITTEN. Exactly one document in `integrity_monitor_heartbeats`, with
@@ -10,8 +10,8 @@
 // purchase-order, product, location, user or baseline row is touched.
 //
 // WHY THE WRITER IS SEPARATE. The audit and the monitor remain read-only. This
-// script is the only component allowed to write, it has no repair path, and it
-// writes only the collection named above.
+// script is the only component allowed to write the heartbeat, it has no repair
+// path, and it refuses a latest.json whose runId does not match the current run.
 
 // Loaded from this script's own location, not process.cwd(): the scheduled
 // wrapper runs from the repository root, where there is no `.env`.
@@ -24,20 +24,25 @@ import { databasesToCheck } from './seed/lib.mjs';
 import {
   INTEGRITY_HEARTBEAT_COLLECTION,
   buildHeartbeat,
+  buildNotCheckedHeartbeat,
   parseHeartbeatArgs,
 } from './lib/integrity-heartbeat.mjs';
+import { sanitizeIntegrityDetail } from './lib/integrity-security.mjs';
 
 class NotChecked extends Error {}
 
-const USAGE = `Publish the latest read-only inventory-integrity result to the hosted heartbeat.
+const USAGE = `Publish the current read-only inventory-integrity result to the hosted heartbeat.
 
 Usage:
-  node scripts/write-integrity-heartbeat.mjs --with-production [options]
+  node scripts/write-integrity-heartbeat.mjs --with-production --expected-run-id=<id> [options]
 
 Options:
-  --with-production       write the production heartbeat (required)
-  --history-dir=<path>    directory holding latest.json (default under LOCALAPPDATA or ~/.local/state)
-  --help                  this text
+  --with-production          write the production heartbeat (required)
+  --expected-run-id=<id>     run id the current latest.json must carry (required)
+  --source=<source>          windows-task (default) or github-actions
+  --history-dir=<path>       directory holding latest.json (default under LOCALAPPDATA or ~/.local/state)
+  --not-checked              write an explicit NOT CHECKED heartbeat when no current result exists
+  --help                     this text
 
 The only write is one document in integrity_monitor_heartbeats. No inventory,
 ledger, purchase order, product, location, user or baseline row is touched.
@@ -70,12 +75,32 @@ async function main() {
     withProduction: true,
     databaseNames: DATABASE_NAMES,
   });
-  const historyDir = args.historyDir || defaultHistoryDir();
-  const latestPath = `${historyDir}/latest.json`;
-  const latest = JSON.parse(await readFile(latestPath, 'utf8'));
-  const heartbeat = buildHeartbeat(latest, { database });
-  const { _id, ...fields } = heartbeat;
 
+  let heartbeat;
+  if (args.notChecked) {
+    heartbeat = buildNotCheckedHeartbeat({
+      runId: args.expectedRunId,
+      now: new Date(),
+      database,
+      source: args.source,
+    });
+  } else {
+    const historyDir = args.historyDir || defaultHistoryDir();
+    const latestPath = `${historyDir}/latest.json`;
+    let latest;
+    try {
+      latest = JSON.parse(await readFile(latestPath, 'utf8'));
+    } catch {
+      throw new NotChecked('current-run latest.json could not be read; refusing to reuse stale state');
+    }
+    heartbeat = buildHeartbeat(latest, {
+      database,
+      source: args.source,
+      expectedRunId: args.expectedRunId,
+    });
+  }
+
+  const { _id, ...fields } = heartbeat;
   await mongoose.connect(env.mongodbUri, {
     dbName: database,
     autoIndex: false,
@@ -92,7 +117,8 @@ async function main() {
   }
 
   console.log(
-    `[integrity-heartbeat] ${database} ${heartbeat.status} checkedAt=${heartbeat.checkedAt.toISOString()} ` +
+    `[integrity-heartbeat] ${database} runId=${heartbeat.runId} status=${heartbeat.status} ` +
+      `source=${heartbeat.source} checkedAt=${heartbeat.checkedAt.toISOString()} ` +
       `new=${heartbeat.newCount} resolved=${heartbeat.resolvedCount}`
   );
   return 0;
@@ -101,10 +127,7 @@ async function main() {
 try {
   process.exitCode = await main();
 } catch (err) {
-  if (err instanceof NotChecked) {
-    console.error(`[integrity-heartbeat] NOT CHECKED (exit 2) — ${err.message}`);
-  } else {
-    console.error(`[integrity-heartbeat] NOT CHECKED (exit 2) — ${err?.message ?? err}`);
-  }
+  const message = sanitizeIntegrityDetail(err?.message ?? err);
+  console.error(`[integrity-heartbeat] NOT CHECKED (exit 2) — ${message}`);
   process.exitCode = 2;
 }

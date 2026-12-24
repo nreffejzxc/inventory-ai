@@ -72,6 +72,7 @@ what is implemented and verified from what is assumed.
 | [`SECURITY_DEPENDENCY_DECISIONS.md`](SECURITY_DEPENDENCY_DECISIONS.md) | Advisories accepted rather than patched, and when that ends |
 | [`SECURITY_CHANGE_2026-11-27.md`](SECURITY_CHANGE_2026-11-27.md) | The dated note for the Atlas database-role reduction, the verified AI paid-spend guard (not yet active in production), the CodeQL triage of 22 alerts, and the first verified encrypted production backup |
 | [`SECURITY_CHANGE_2026-12-04.md`](SECURITY_CHANGE_2026-12-04.md) | The dated note for the backup-key rotation: the new fingerprint, the secrets update, the verified decrypt, and the keys that were deleted |
+| [`SECURITY_CHANGE_2026-12-24.md`](SECURITY_CHANGE_2026-12-24.md) | The dated note for the dedicated `inventoryai_integrity_runner` Atlas user/custom role, the GitHub `INTEGRITY_MONGODB_URI` secret, and the hosted integrity-audit workflow validation |
 | [`SECURITY_CHANGE_2026-12-07.md`](SECURITY_CHANGE_2026-12-07.md) | The dated note for the retired Google Drive credential: the two rclone grants that were still live, their revocation and verification, the local remotes and client file removed, and the OAuth client still owned by Backup 1 |
 | [`BACKUP_AND_RECOVERY_OPTIONS.md`](BACKUP_AND_RECOVERY_OPTIONS.md) | Free backup options evaluated, the paid tiers priced, and why M10 is the first tier that actually recovers |
 | [`SOURCE_PROTECTION.md`](SOURCE_PROTECTION.md) | What protects the source, what does not, and the public-window caveat |
@@ -119,6 +120,7 @@ Reference documents are consulted rather than read once, so they are reviewed on
 | [`SECURITY_DEPENDENCY_DECISIONS.md`](SECURITY_DEPENDENCY_DECISIONS.md) | 30 days | 2026-12-13 |
 | [`SECURITY_CHANGE_2026-11-27.md`](SECURITY_CHANGE_2026-11-27.md) | 90 days | 2026-11-27 |
 | [`SECURITY_CHANGE_2026-12-04.md`](SECURITY_CHANGE_2026-12-04.md) | 90 days | 2026-12-04 |
+| [`SECURITY_CHANGE_2026-12-24.md`](SECURITY_CHANGE_2026-12-24.md) | 90 days | 2026-12-24 |
 | [`SECURITY_CHANGE_2026-12-07.md`](SECURITY_CHANGE_2026-12-07.md) | 90 days | 2026-12-07 |
 | [`BACKUP_AND_RECOVERY_OPTIONS.md`](BACKUP_AND_RECOVERY_OPTIONS.md) | 90 days | 2026-11-27 |
 | [`SOURCE_PROTECTION.md`](SOURCE_PROTECTION.md) | 90 days | 2026-11-07 |

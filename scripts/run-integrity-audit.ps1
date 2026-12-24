@@ -7,6 +7,10 @@
 # Exit codes are the monitor's contract: 0 = no new findings, 1 = new findings,
 # 2 = NOT CHECKED. The task is allowed to report 1 so a new finding is visible in
 # Task Scheduler; the GitHub issue is the actionable alert.
+#
+# A unique run id binds the monitor result to the heartbeat write. The heartbeat
+# writer refuses a stale or mismatched latest.json, and source attribution stays
+# windows-task for this fallback wrapper.
 
 $ErrorActionPreference = 'Stop'
 
@@ -15,6 +19,7 @@ $logDir = Join-Path $env:LOCALAPPDATA 'InventoryAI'
 $historyDir = Join-Path $logDir 'integrity-audit'
 $logPath = Join-Path $logDir 'integrity-audit-scheduler.log'
 New-Item -ItemType Directory -Force -Path $logDir, $historyDir | Out-Null
+$runId = "windows-$([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'))-$([Guid]::NewGuid().ToString('N').Substring(0,12))"
 
 function Write-SchedulerLog {
     param([string]$Message)
@@ -46,25 +51,37 @@ try {
     $node = (Get-Command node -ErrorAction SilentlyContinue | Select-Object -First 1).Source
     if (-not $node) { throw 'node was not found; install Node.js or fix PATH for the task' }
 
-    Write-SchedulerLog 'starting read-only inventory integrity monitor'
+    Write-SchedulerLog "starting read-only inventory integrity monitor runId=$runId"
     $monitor = Invoke-Node -NodePath $node -Arguments @(
         'server/scripts/monitor-inventory-integrity.mjs',
         '--with-production',
         '--notify',
-        "--history-dir=$historyDir"
+        "--history-dir=$historyDir",
+        "--run-id=$runId"
     )
     $exitCode = $monitor.ExitCode
     foreach ($line in $monitor.Output) { Write-SchedulerLog "$line" }
 
-    # Publish the hosted freshness signal after every attempt. A NOT CHECKED
-    # result is intentional: it makes the endpoint 503 now instead of leaving a
-    # previous fresh heartbeat in place. The writer touches one operational
-    # document; it never writes inventory, ledger, purchase-order or baseline data.
-    $heartbeat = Invoke-Node -NodePath $node -Arguments @(
+    # Publish the hosted freshness signal after every attempt, bound to THIS run.
+    # A NOT CHECKED result is intentional: it makes the endpoint 503 now instead
+    # of leaving a previous fresh heartbeat in place. The writer refuses a
+    # latest.json from another run, so an interrupted monitor cannot refresh old
+    # state. It touches one operational document; never inventory, ledger,
+    # purchase-order or baseline data.
+    $heartbeatArgs = @(
         'server/scripts/write-integrity-heartbeat.mjs',
         '--with-production',
-        "--history-dir=$historyDir"
+        "--history-dir=$historyDir",
+        "--expected-run-id=$runId",
+        '--source=windows-task'
     )
+    $heartbeat = Invoke-Node -NodePath $node -Arguments $heartbeatArgs
+    if ($heartbeat.ExitCode -ne 0 -and $exitCode -ne 0 -and $exitCode -ne 1) {
+        # The monitor failed before producing a current completed result (or its
+        # latest.json is unusable). Fail closed with an explicit NOT CHECKED
+        # heartbeat when the database is reachable; never refresh old state.
+        $heartbeat = Invoke-Node -NodePath $node -Arguments ($heartbeatArgs + @('--not-checked'))
+    }
     $heartbeatExit = $heartbeat.ExitCode
     foreach ($line in $heartbeat.Output) { Write-SchedulerLog "$line" }
     if ($heartbeatExit -ne 0) {

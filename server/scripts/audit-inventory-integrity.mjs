@@ -53,6 +53,7 @@ import {
   parseIntegrityArgs,
   summarizeFindings,
 } from './lib/inventory-integrity.mjs';
+import { sanitizeIntegrityDetail } from './lib/integrity-security.mjs';
 
 /** Nothing was checked. Never a finding, always exit 2. */
 class NotChecked extends Error {}
@@ -176,7 +177,7 @@ async function main() {
     await mongoose.connect(env.mongodbUri, { dbName: database, autoIndex: false, autoCreate: false });
   } catch (err) {
     throw new NotChecked(
-      `could not reach MongoDB for ${database}: ${err?.message ?? err}. NOT CHECKED (exit 2) — this is not a finding.`
+      `could not reach MongoDB for ${database}: ${sanitizeIntegrityDetail(err?.message ?? err)}. NOT CHECKED (exit 2) — this is not a finding.`
     );
   }
 
@@ -256,9 +257,9 @@ main()
   })
   .catch(async (err) => {
     if (err instanceof NotChecked) {
-      console.error(`[integrity] NOT CHECKED (exit 2) — ${err.message}`);
+      console.error(`[integrity] NOT CHECKED (exit 2) — ${sanitizeIntegrityDetail(err.message)}`);
     } else {
-      console.error(`[integrity] NOT CHECKED (exit 2) — ${err?.message ?? err}`);
+      console.error(`[integrity] NOT CHECKED (exit 2) — ${sanitizeIntegrityDetail(err?.message ?? err)}`);
       console.error('[integrity] nothing was checked, so this says nothing about the inventory.');
     }
     try {
