@@ -4,13 +4,23 @@
 // findings already reviewed, and a comparison that names only findings that were
 // not in that baseline. It is deliberately separate from the audit: the audit
 // remains a single read-only report with no state, while the monitor writes its
-// own local history and can notify a human about a NEW candidate.
+// own state and can notify a human about a NEW candidate.
 //
 // Nothing here connects to MongoDB or writes inventory. The CLI runs the audit
-// as a child process; this module only judges the returned JSON.
+// as a child process; this module only judges the returned JSON and plans safe
+// notifications.
+
+import {
+  isValidRunId,
+  opaqueFindingRef,
+  safeIntegrityError,
+  sanitizeIntegrityDetail,
+  stableDigest,
+} from './integrity-security.mjs';
 
 export const MONITOR_BASELINE_VERSION = 1;
 export const MONITOR_ISSUE_TITLE = '[inventory-integrity] New findings detected';
+export const MONITOR_STATUSES = ['UNCHANGED', 'NEW_FINDINGS', 'NOT_CHECKED'];
 
 /** Stable identity for one finding. The kind is included so a category change is visible. */
 export function keyOfFinding(row) {
@@ -48,7 +58,7 @@ function shortId(value) {
   return text.length > 12 ? `${text.slice(0, 12)}…` : text || '—';
 }
 
-/** Counts by tenant and by recorded reason, for the report and the baseline. */
+/** Counts by tenant and by recorded reason, for the local report and the baseline. */
 export function groupFindings(audit) {
   const rows = findingsOf(audit);
   const byBusiness = [...countBy(rows, (row) => `${row.business?.id ?? ''}|${row.business?.name ?? ''}`)]
@@ -79,7 +89,7 @@ export function createBaseline(audit, { acceptedAt = new Date().toISOString(), n
 }
 
 /** Returns human-readable problems; an empty array means the baseline is usable. */
-export function baselineProblems(baseline) {
+export function baselineProblems(baseline, { expectedDatabase = null } = {}) {
   const problems = [];
   if (!baseline || typeof baseline !== 'object') {
     return ['the baseline is not a JSON object'];
@@ -95,15 +105,18 @@ export function baselineProblems(baseline) {
   if (!baseline.acceptedAt || Number.isNaN(new Date(baseline.acceptedAt).getTime())) {
     problems.push('baseline.acceptedAt must be an ISO timestamp');
   }
+  if (expectedDatabase && baseline.database !== expectedDatabase) {
+    problems.push(`baseline.database is ${JSON.stringify(baseline.database)}, expected ${JSON.stringify(expectedDatabase)}`);
+  }
   return problems;
 }
 
 /**
  * Compare the current audit with the accepted baseline.
  *
- * A missing baseline makes every current finding NEW. That is intentional: the
- * first run of a monitor without an accepted baseline must not silently bless
- * thousands of findings.
+ * The pure comparison treats a null baseline as empty so unit tests can pin the
+ * comparison itself; the production CLI refuses a missing baseline before calling
+ * this function (fail-closed).
  */
 export function compareWithBaseline(audit, baseline) {
   const currentKeys = findingKeys(audit);
@@ -124,14 +137,93 @@ export function compareWithBaseline(audit, baseline) {
   };
 }
 
-/** The durable summary written to latest.json and quoted by the issue. */
+/**
+ * Preserve accurate lifecycle state across runs without exposing row payloads:
+ * current/unresolved, newly detected, reappeared, and resolved since the
+ * previous complete run, alongside the baseline new/resolved classification.
+ */
+export function buildFindingLifecycle({ audit, baseline = null, previousState = null } = {}) {
+  const currentKeys = findingKeys(audit);
+  const currentSet = new Set(currentKeys);
+  const baselineKeys = Array.isArray(baseline?.findingIds) ? baseline.findingIds : [];
+  const baselineSet = new Set(baselineKeys);
+  const previous = previousState && typeof previousState === 'object' ? previousState : null;
+  const priorCurrent = Array.isArray(previous?.currentKeys) ? previous.currentKeys : baselineKeys;
+  const priorSeen = Array.isArray(previous?.seenKeys) ? previous.seenKeys : baselineKeys;
+  const priorCurrentSet = new Set(priorCurrent);
+  const priorSeenSet = new Set(priorSeen);
+  const newlyDetectedKeys = currentKeys.filter((key) => !priorCurrentSet.has(key));
+  const reappearedKeys = newlyDetectedKeys.filter((key) => priorSeenSet.has(key));
+  const brandNewKeys = newlyDetectedKeys.filter((key) => !priorSeenSet.has(key) && !baselineSet.has(key));
+  const resolvedSincePreviousKeys = [...priorCurrentSet].filter((key) => !currentSet.has(key)).sort();
+  const baselineNewKeys = currentKeys.filter((key) => !baselineSet.has(key));
+  const baselineResolvedKeys = baselineKeys.filter((key) => !currentSet.has(key)).sort();
+  const seenKeys = [...new Set([...priorSeenSet, ...currentSet])].sort();
+  return {
+    currentKeys,
+    seenKeys,
+    counts: {
+      currentCount: currentKeys.length,
+      unresolvedCount: currentKeys.length,
+      newlyDetectedCount: newlyDetectedKeys.length,
+      reappearedCount: reappearedKeys.length,
+      brandNewCount: brandNewKeys.length,
+      resolvedSincePreviousCount: resolvedSincePreviousKeys.length,
+      baselineNewCount: baselineNewKeys.length,
+      baselineResolvedCount: baselineResolvedKeys.length,
+    },
+    newlyDetectedKeys,
+    reappearedKeys,
+    brandNewKeys,
+    resolvedSincePreviousKeys,
+    baselineNewKeys,
+    baselineResolvedKeys,
+  };
+}
+
+/** Previous monitor state must be structurally usable before a run trusts it. */
+export function previousStateProblems(previous) {
+  if (previous == null) return [];
+  if (typeof previous !== 'object' || Array.isArray(previous)) return ['previous state is not an object'];
+  const problems = [];
+  if (!MONITOR_STATUSES.includes(previous.status)) {
+    problems.push(`previous status ${JSON.stringify(previous.status)} is not recognised`);
+  }
+  if (!previous.comparison || typeof previous.comparison !== 'object' || !Array.isArray(previous.comparison.newFindingIds)) {
+    problems.push('previous comparison.newFindingIds must be an array');
+  }
+  if (previous.findingState != null) {
+    if (typeof previous.findingState !== 'object' || Array.isArray(previous.findingState)) {
+      problems.push('previous findingState must be an object');
+    } else {
+      for (const field of ['currentKeys', 'seenKeys']) {
+        if (previous.findingState[field] != null && !Array.isArray(previous.findingState[field])) {
+          problems.push(`previous findingState.${field} must be an array`);
+        }
+      }
+    }
+  }
+  if (previous.notificationPending != null && (typeof previous.notificationPending !== 'object' || Array.isArray(previous.notificationPending))) {
+    problems.push('previous notificationPending must be an object');
+  }
+  if (previous.activeAlert != null && (typeof previous.activeAlert !== 'object' || Array.isArray(previous.activeAlert))) {
+    problems.push('previous activeAlert must be an object');
+  }
+  return problems;
+}
+
+/** The durable summary written to local latest.json and persisted online state. */
 export function buildMonitorSummary({
   checkedAt = new Date().toISOString(),
+  startedAt = checkedAt,
+  runId = null,
   audit,
   baseline = null,
   comparison = null,
   auditExitCode = 1,
   error = null,
+  lifecycle = null,
+  findingState = null,
 } = {}) {
   const groups = audit ? groupFindings(audit) : { byBusiness: [], byReason: [] };
   const compared = comparison ?? compareWithBaseline(audit ?? {}, baseline);
@@ -139,6 +231,8 @@ export function buildMonitorSummary({
   return {
     command: 'audit:integrity:monitor',
     readOnly: true,
+    runId,
+    startedAt,
     status,
     checkedAt,
     database: audit?.database ?? null,
@@ -146,7 +240,7 @@ export function buildMonitorSummary({
       exitCode: auditExitCode,
       scannedStockIns: audit?.scannedStockIns ?? null,
       totals: audit?.totals ?? null,
-      error,
+      error: error == null ? null : sanitizeIntegrityDetail(error),
     },
     baseline: {
       acceptedAt: baseline?.acceptedAt ?? null,
@@ -161,6 +255,18 @@ export function buildMonitorSummary({
       resolvedFindingIds: compared.resolvedKeys,
       newFindings: compared.newFindings,
     },
+    lifecycle: lifecycle
+      ? {
+          counts: lifecycle.counts,
+          newlyDetectedKeys: lifecycle.newlyDetectedKeys,
+          reappearedKeys: lifecycle.reappearedKeys,
+          brandNewKeys: lifecycle.brandNewKeys,
+          resolvedSincePreviousKeys: lifecycle.resolvedSincePreviousKeys,
+          baselineNewKeys: lifecycle.baselineNewKeys,
+          baselineResolvedKeys: lifecycle.baselineResolvedKeys,
+        }
+      : null,
+    findingState: findingState ?? (lifecycle ? { currentKeys: lifecycle.currentKeys, seenKeys: lifecycle.seenKeys } : null),
     byBusiness: groups.byBusiness,
     byReason: groups.byReason,
     note:
@@ -169,19 +275,98 @@ export function buildMonitorSummary({
   };
 }
 
-/** Should this run touch the alert issue? Pure, so the noise policy is testable. */
-export function shouldNotify(previous, summary) {
+function alertSignatureFromKeys(keys) {
+  const sorted = [...new Set(Array.isArray(keys) ? keys.map(String) : [])].sort();
+  return stableDigest(sorted.join('\n'), 32);
+}
+
+/** The alert state this run wants GitHub to show. */
+export function desiredAlertFor(summary) {
   if (summary?.status === 'NOT_CHECKED') {
-    return previous?.status === 'NOT_CHECKED' ? { action: 'none' } : { action: 'alert' };
+    return { kind: 'NOT_CHECKED', signature: 'not_checked' };
   }
-  const current = summary?.comparison?.newFindingIds ?? [];
-  const prior = previous?.comparison?.newFindingIds ?? [];
-  if (current.length > 0) {
-    const same = current.length === prior.length && current.every((id) => prior.includes(id));
-    return same ? { action: 'none' } : { action: 'alert' };
+  const keys = summary?.comparison?.newFindingIds;
+  if (Array.isArray(keys) && keys.length > 0) {
+    return { kind: 'NEW_FINDINGS', signature: alertSignatureFromKeys(keys) };
   }
-  if (prior.length > 0) return { action: 'recovery' };
-  return { action: 'none' };
+  return null;
+}
+
+/** The last successfully delivered alert. Older histories derive it from status/ids. */
+export function activeAlertOf(previous) {
+  if (!previous || typeof previous !== 'object') return null;
+  if (Object.prototype.hasOwnProperty.call(previous, 'activeAlert')) {
+    const delivered = previous.activeAlert;
+    if (delivered && typeof delivered === 'object' && typeof delivered.kind === 'string') {
+      return {
+        kind: delivered.kind,
+        signature: String(delivered.signature ?? ''),
+        issueNumber: delivered.issueNumber ?? null,
+      };
+    }
+    return null;
+  }
+  if (previous.status === 'NOT_CHECKED') {
+    return { kind: 'NOT_CHECKED', signature: 'not_checked', issueNumber: previous.notification?.issueNumber ?? null };
+  }
+  const ids = previous.comparison?.newFindingIds;
+  if (Array.isArray(ids) && ids.length > 0) {
+    return {
+      kind: 'NEW_FINDINGS',
+      signature: alertSignatureFromKeys(ids),
+      issueNumber: previous.notification?.issueNumber ?? null,
+    };
+  }
+  return null;
+}
+
+/**
+ * Should this run touch the alert issue? Pure, so the noise policy is testable.
+ *
+ * The previous *delivered* alert is compared with the current desired alert:
+ * a failed delivery leaves the delivered alert unchanged, so the next run
+ * retries it; a NOT_CHECKED alert followed by a successful clean audit is a
+ * recovery, not a silent no-op.
+ */
+export function shouldNotify(previous, summary) {
+  const prior = activeAlertOf(previous);
+  const desired = desiredAlertFor(summary);
+  if (!desired) return prior ? { action: 'recovery' } : { action: 'none' };
+  if (!prior) return { action: 'alert' };
+  if (prior.kind !== desired.kind) return { action: 'alert' };
+  if (desired.kind === 'NOT_CHECKED') return { action: 'none' };
+  return prior.signature === desired.signature ? { action: 'none' } : { action: 'alert' };
+}
+
+/** A pending notification owed from a previous failed delivery, if any. */
+export function pendingNotificationFor(previous) {
+  if (previous?.notificationPending) return previous.notificationPending;
+  const notification = previous?.notification;
+  if (notification?.undelivered !== true && notification?.action !== 'failed') return null;
+  const prior = activeAlertOf(previous);
+  return {
+    intent: notification.intent ?? (prior ? 'recovery' : 'alert'),
+    stage: notification.stage ?? null,
+    issueNumber: notification.issueNumber ?? null,
+    error: notification.error ?? null,
+    attemptedAt: notification.attemptedAt ?? null,
+  };
+}
+
+export function issueAlertMarker(alert) {
+  return `<!-- inventory-integrity-alert:${alert.kind}:${alert.signature} -->`;
+}
+
+export function issueRecoveryMarker(alert) {
+  if (!alert) return '<!-- inventory-integrity-recovery:none -->';
+  return `<!-- inventory-integrity-recovery:${alert.kind}:${alert.signature} -->`;
+}
+
+export function issueHasMarker(view, marker) {
+  if (!view || typeof view !== 'object') return false;
+  if (String(view.body ?? '').includes(marker)) return true;
+  const comments = Array.isArray(view.comments) ? view.comments : [];
+  return comments.some((comment) => String(comment?.body ?? '').includes(marker));
 }
 
 function describeFinding(row) {
@@ -194,7 +379,7 @@ function describeFinding(row) {
   );
 }
 
-/** Markdown for the local latest.md and the GitHub issue body. */
+/** Markdown for the local latest.md only. Never use this for a public GitHub Issue. */
 export function formatMonitorMarkdown(summary, { maxNewRows = 50 } = {}) {
   const lines = [];
   lines.push('# Inventory integrity monitor');
@@ -241,6 +426,68 @@ export function formatMonitorMarkdown(summary, { maxNewRows = 50 } = {}) {
   return lines.join('\n');
 }
 
+/** Public-safe GitHub Issue Markdown: counts, fixed status and opaque refs only. */
+export function formatMonitorIssueMarkdownSafe(summary = {}) {
+  const lines = [];
+  lines.push('# Inventory integrity monitor');
+  lines.push('');
+  lines.push(`- **Status:** ${summary.status ?? 'NOT_CHECKED'}`);
+  lines.push(`- **Run ID:** \`${summary.runId ?? 'unknown'}\``);
+  lines.push(`- **Checked:** ${summary.checkedAt ?? 'unknown'}`);
+  lines.push(`- **Database:** ${summary.database ?? 'not read'}`);
+  if (summary.status === 'NOT_CHECKED') {
+    const safe = safeIntegrityError(summary.audit?.error);
+    lines.push(`- **Failure:** ${safe.code} — ${safe.message}`);
+    lines.push('');
+    lines.push('No conclusion was drawn about inventory integrity.');
+    return lines.join('\n');
+  }
+
+  const totals = summary.audit?.totals ?? {};
+  lines.push(`- **STOCK_IN rows scanned:** ${grouped(summary.audit?.scannedStockIns ?? 0)}`);
+  lines.push(
+    `- **Current findings:** ${grouped(totals.total ?? summary.comparison?.currentCount ?? 0)} ` +
+      `(${grouped(totals.orphanStockIns ?? 0)} orphan, ${grouped(totals.unreceiptedPoStockIns ?? 0)} unreceipted PO)`
+  );
+  lines.push(`- **Known baseline:** ${grouped(summary.baseline?.knownCount ?? 0)}`);
+  lines.push(`- **New since baseline:** ${grouped(summary.comparison?.newCount ?? 0)}`);
+  lines.push(`- **No longer reported:** ${grouped(summary.comparison?.resolvedCount ?? 0)}`);
+  lines.push('');
+
+  const newKeys = Array.isArray(summary.comparison?.newFindingIds) ? summary.comparison.newFindingIds : [];
+  if (newKeys.length === 0) {
+    lines.push('No new findings since the accepted baseline.');
+  } else {
+    lines.push('## New findings (opaque references only)');
+    const shown = newKeys.slice(0, 25);
+    for (const key of shown) {
+      const kind = String(key).startsWith('UNRECEIPTED_PO_RECEIPT:')
+        ? 'UNRECEIPTED_PO_RECEIPT'
+        : String(key).startsWith('ORPHAN_STOCK_IN:')
+          ? 'ORPHAN_STOCK_IN'
+          : 'UNKNOWN';
+      lines.push(`- \`${opaqueFindingRef(key)}\` — ${kind}`);
+    }
+    if (newKeys.length > shown.length) {
+      lines.push(`\n…and ${newKeys.length - shown.length} more opaque finding reference(s).`);
+    }
+  }
+  lines.push('');
+  lines.push('This alert is public-safe: it contains aggregate counts and opaque references only.');
+  lines.push('The audit is read-only. A finding is a candidate for review, not proof of intent.');
+  return lines.join('\n');
+}
+
+/** Fixed, public-safe stdout summary for scheduled workflow logs. */
+export function formatMonitorSafeOutput(summary = {}) {
+  const totals = summary.audit?.totals ?? {};
+  return [
+    `[integrity-monitor] runId=${summary.runId ?? 'unknown'} status=${summary.status ?? 'NOT_CHECKED'} checkedAt=${summary.checkedAt ?? 'unknown'} startedAt=${summary.startedAt ?? 'unknown'}`,
+    `[integrity-monitor] database=${summary.database ?? 'unknown'} scanned=${totals.scannedStockIns ?? summary.audit?.scannedStockIns ?? 0} current=${summary.comparison?.currentCount ?? 0} new=${summary.comparison?.newCount ?? 0} resolved=${summary.comparison?.resolvedCount ?? 0} baseline=${summary.baseline?.knownCount ?? 0}`,
+    `[integrity-monitor] notification=${summary.notification?.action ?? 'none'} pending=${summary.notificationPending ? 'yes' : 'no'}`,
+  ].join('\n');
+}
+
 function valueOf(flag, argv) {
   const prefix = `${flag}=`;
   const values = argv.filter((arg) => arg.startsWith(prefix)).map((arg) => arg.slice(prefix.length));
@@ -255,11 +502,13 @@ export function parseMonitorArgs(argv = process.argv.slice(2)) {
   const baseline = valueOf('--baseline', args);
   const historyDir = valueOf('--history-dir', args);
   const format = valueOf('--format', args);
+  const runId = valueOf('--run-id', args);
 
   for (const [flag, seen] of [
     ['--baseline', baseline],
     ['--history-dir', historyDir],
     ['--format', format],
+    ['--run-id', runId],
   ]) {
     if (seen?.repeated) problems.push(`${flag} was given more than once.`);
   }
@@ -269,11 +518,14 @@ export function parseMonitorArgs(argv = process.argv.slice(2)) {
   if (args.includes('--accept-baseline') && args.includes('--notify')) {
     problems.push('--accept-baseline and --notify cannot be combined; accepting a baseline is not an alert.');
   }
+  if (runId && !isValidRunId(runId.value)) {
+    problems.push('--run-id must be 1-128 characters from letters, digits, ".", "_", ":" or "-".');
+  }
 
   let output = 'text';
   if (format) {
-    if (format.value !== 'text' && format.value !== 'json') {
-      problems.push('--format must be "text" or "json".');
+    if (!['text', 'json', 'safe'].includes(format.value)) {
+      problems.push('--format must be "text", "json" or "safe".');
     } else {
       output = format.value;
     }
@@ -286,7 +538,7 @@ export function parseMonitorArgs(argv = process.argv.slice(2)) {
       );
     } else if (
       arg.startsWith('--') &&
-      !/^--(help|with-production|notify|accept-baseline|baseline=|history-dir=|format=)/.test(arg)
+      !/^--(help|with-production|notify|accept-baseline|baseline=|history-dir=|format=|run-id=)/.test(arg)
     ) {
       problems.push(`Unknown argument: ${arg}`);
     } else if (!arg.startsWith('--') && !arg.startsWith('-')) {
@@ -301,6 +553,7 @@ export function parseMonitorArgs(argv = process.argv.slice(2)) {
     acceptBaseline: args.includes('--accept-baseline'),
     baselinePath: baseline?.value ?? null,
     historyDir: historyDir?.value ?? null,
+    runId: runId?.value ?? null,
     format: output,
     problems,
   };

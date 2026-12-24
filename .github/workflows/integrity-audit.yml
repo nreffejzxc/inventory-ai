@@ -1,0 +1,242 @@
+name: integrity-audit
+
+# The hosted read-only inventory-integrity audit.
+#
+# The Windows Scheduled Task remains the fallback while this workflow is
+# validated. This workflow restores persistent state from `integrity_audit_state`,
+# runs the monitor (which spawns the read-only audit child), persists the state
+# and then writes the heartbeat bound to the same run id. A failed, timed-out or
+# interrupted run cannot refresh a stale heartbeat. Public logs carry fixed safe
+# counts only; the GitHub Issue body carries aggregate counts and opaque finding
+# references only.
+#
+# SCHEDULING. GitHub's schedule event is best-effort, not an exact-time
+# guarantee. The existing UptimeRobot monitor on /api/health/integrity remains
+# the independent stale-heartbeat alarm.
+
+on:
+  schedule:
+    # Daily at 02:30 UTC (10:30 Asia/Manila), offset from the Windows fallback
+    # task's 07:30 local run.
+    - cron: '30 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: integrity-audit
+  cancel-in-progress: false
+
+jobs:
+  integrity:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install server dependencies
+        working-directory: server
+        run: npm ci
+
+      - name: Verify the accepted baseline is present
+        working-directory: server
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s ../docs/evidence/inventory-integrity-monitor/baseline.json
+          echo "baseline file present"
+
+      - name: Restore persistent integrity state
+        id: restore
+        continue-on-error: true
+        working-directory: server
+        shell: bash
+        env:
+          NODE_ENV: production
+          INTEGRITY_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          MONGODB_URI: ${{ secrets.INTEGRITY_MONGODB_URI }}
+        run: |
+          set -euo pipefail
+          HISTORY="$RUNNER_TEMP/integrity-audit"
+          mkdir -p "$HISTORY"
+          set +e
+          node scripts/integrity-state.mjs restore \
+            --with-production \
+            --history-dir="$HISTORY" \
+            --run-id="$INTEGRITY_RUN_ID" \
+            > "$RUNNER_TEMP/restore.out" 2> "$RUNNER_TEMP/restore.err"
+          restore_status=$?
+          set -e
+          if [ "$restore_status" -eq 0 ]; then
+            cat "$RUNNER_TEMP/restore.out"
+          else
+            echo "state restore failed (status $restore_status)"
+            exit "$restore_status"
+          fi
+
+      - name: Run integrity monitor
+        id: monitor
+        if: steps.restore.outcome == 'success'
+        working-directory: server
+        shell: bash
+        env:
+          NODE_ENV: production
+          INTEGRITY_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          MONGODB_URI: ${{ secrets.INTEGRITY_MONGODB_URI }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          HISTORY="$RUNNER_TEMP/integrity-audit"
+          set +e
+          node scripts/monitor-inventory-integrity.mjs \
+            --with-production \
+            --notify \
+            --format=safe \
+            --history-dir="$HISTORY" \
+            --run-id="$INTEGRITY_RUN_ID" \
+            > "$RUNNER_TEMP/monitor.out" 2> "$RUNNER_TEMP/monitor.err"
+          monitor_status=$?
+          set -e
+          cat "$RUNNER_TEMP/monitor.out"
+          if [ "$monitor_status" -ne 0 ] && [ "$monitor_status" -ne 1 ]; then
+            echo "integrity monitor did not complete (status $monitor_status)"
+          fi
+          echo "MONITOR_STATUS=$monitor_status" >> "$GITHUB_ENV"
+
+      - name: Persist integrity state
+        id: persist
+        if: steps.restore.outcome == 'success'
+        continue-on-error: true
+        working-directory: server
+        shell: bash
+        env:
+          NODE_ENV: production
+          INTEGRITY_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          MONGODB_URI: ${{ secrets.INTEGRITY_MONGODB_URI }}
+        run: |
+          set -euo pipefail
+          HISTORY="$RUNNER_TEMP/integrity-audit"
+          set +e
+          node scripts/integrity-state.mjs persist \
+            --with-production \
+            --history-dir="$HISTORY" \
+            --run-id="$INTEGRITY_RUN_ID" \
+            --source=github-actions \
+            > "$RUNNER_TEMP/persist.out" 2> "$RUNNER_TEMP/persist.err"
+          persist_status=$?
+          set -e
+          if [ "$persist_status" -eq 0 ]; then
+            cat "$RUNNER_TEMP/persist.out"
+          else
+            echo "state persist failed (status $persist_status)"
+            exit "$persist_status"
+          fi
+
+      - name: Write the run heartbeat
+        id: heartbeat
+        if: steps.restore.outcome == 'success'
+        working-directory: server
+        shell: bash
+        env:
+          NODE_ENV: production
+          INTEGRITY_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          MONGODB_URI: ${{ secrets.INTEGRITY_MONGODB_URI }}
+        run: |
+          set -euo pipefail
+          HISTORY="$RUNNER_TEMP/integrity-audit"
+          set +e
+          if [ "${{ steps.persist.outcome }}" = "success" ]; then
+            # The persisted current-run result is authoritative; its status may
+            # be UNCHANGED, NEW_FINDINGS or NOT_CHECKED.
+            node scripts/write-integrity-heartbeat.mjs \
+              --with-production \
+              --history-dir="$HISTORY" \
+              --expected-run-id="$INTEGRITY_RUN_ID" \
+              --source=github-actions \
+              > "$RUNNER_TEMP/heartbeat.out" 2> "$RUNNER_TEMP/heartbeat.err"
+            heartbeat_status=$?
+          else
+            # No current persisted result exists (monitor crashed/timed out or
+            # state write failed). Fail closed without reusing old state.
+            node scripts/write-integrity-heartbeat.mjs \
+              --with-production \
+              --expected-run-id="$INTEGRITY_RUN_ID" \
+              --source=github-actions \
+              --not-checked \
+              > "$RUNNER_TEMP/heartbeat.out" 2> "$RUNNER_TEMP/heartbeat.err"
+            heartbeat_status=$?
+          fi
+          set -e
+          if [ "$heartbeat_status" -eq 0 ]; then
+            cat "$RUNNER_TEMP/heartbeat.out"
+          else
+            echo "heartbeat write failed (status $heartbeat_status)"
+            exit "$heartbeat_status"
+          fi
+
+      - name: Write NOT CHECKED heartbeat after state restore failure
+        id: heartbeat_restore_failure
+        if: steps.restore.outcome != 'success'
+        continue-on-error: true
+        working-directory: server
+        shell: bash
+        env:
+          NODE_ENV: production
+          INTEGRITY_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          MONGODB_URI: ${{ secrets.INTEGRITY_MONGODB_URI }}
+        run: |
+          set -euo pipefail
+          set +e
+          node scripts/write-integrity-heartbeat.mjs \
+            --with-production \
+            --expected-run-id="$INTEGRITY_RUN_ID" \
+            --source=github-actions \
+            --not-checked \
+            > "$RUNNER_TEMP/heartbeat-restore.out" 2> "$RUNNER_TEMP/heartbeat-restore.err"
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            cat "$RUNNER_TEMP/heartbeat-restore.out"
+          else
+            echo "NOT CHECKED heartbeat write failed (status $status)"
+          fi
+          exit "$status"
+
+      - name: Enforce audit outcome
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "restore=${{ steps.restore.outcome }} monitor=${MONITOR_STATUS:-missing} persist=${{ steps.persist.outcome }}"
+          if [ "${{ steps.restore.outcome }}" != "success" ]; then
+            echo "::error::persistent integrity state could not be restored"
+            exit 1
+          fi
+          if [ "${{ steps.persist.outcome }}" != "success" ]; then
+            echo "::error::integrity audit did not produce a current persisted result"
+            exit 1
+          fi
+          if [ "${MONITOR_STATUS:-2}" = "0" ]; then
+            exit 0
+          fi
+          if [ "${MONITOR_STATUS:-2}" = "1" ]; then
+            # New findings are an alert, not a failed audit; the GitHub Issue is
+            # the actionable signal and the heartbeat remains fresh per contract.
+            echo "::warning::new integrity findings were reported"
+            exit 0
+          fi
+          echo "::error::integrity audit or its required notification did not complete (status ${MONITOR_STATUS:-missing})"
+          exit 1

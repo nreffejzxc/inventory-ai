@@ -6,7 +6,9 @@
 
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,6 +22,7 @@ import {
 } from '../src/services/integrityHeartbeat.service.ts';
 import {
   buildHeartbeat,
+  buildNotCheckedHeartbeat,
   parseHeartbeatArgs,
 } from '../scripts/lib/integrity-heartbeat.mjs';
 
@@ -142,18 +145,21 @@ unitSuite('integrity heartbeat — endpoint contract', () => {
 });
 
 unitSuite('integrity heartbeat — writer and arguments', () => {
-  it('builds a document from the local result without inventing counts', () => {
+  it('builds a document from the current-run result without inventing counts', () => {
     const document = buildHeartbeat(
       {
+        runId: 'run-1',
+        startedAt: '2026-11-15T11:11:00.000Z',
         status: 'UNCHANGED',
         checkedAt: '2026-11-15T11:11:36.859Z',
         database: 'inventoryai_prod_db',
         audit: { scannedStockIns: 4896, totals: { orphanStockIns: 2516, unreceiptedPoStockIns: 0 } },
         comparison: { newCount: 0, resolvedCount: 1 },
       },
-      { now: NOW, database: 'inventoryai_prod_db' }
+      { now: NOW, database: 'inventoryai_prod_db', expectedRunId: 'run-1' }
     );
     assert.equal(document._id, 'production');
+    assert.equal(document.runId, 'run-1');
     assert.equal(document.status, 'UNCHANGED');
     assert.equal(document.scannedStockIns, 4896);
     assert.equal(document.resolvedCount, 1);
@@ -161,30 +167,53 @@ unitSuite('integrity heartbeat — writer and arguments', () => {
   });
 
   it('accepts NOT CHECKED so the endpoint can fail closed immediately', () => {
-    const document = buildHeartbeat({ status: 'NOT_CHECKED', checkedAt: NOW.toISOString() }, {
-      now: NOW,
-      database: 'inventoryai_prod_db',
-    });
+    const document = buildHeartbeat(
+      { runId: 'run-2', startedAt: NOW.toISOString(), status: 'NOT_CHECKED', checkedAt: NOW.toISOString() },
+      { now: NOW, database: 'inventoryai_prod_db', expectedRunId: 'run-2' }
+    );
     assert.equal(document.status, 'NOT_CHECKED');
     assert.equal(document.newCount, 0);
   });
 
-  it('refuses an unknown status, a bad timestamp and a different database', () => {
-    assert.throws(() => buildHeartbeat({ status: 'DONE', checkedAt: NOW }, { now: NOW }));
-    assert.throws(() => buildHeartbeat({ status: 'UNCHANGED', checkedAt: 'nope' }, { now: NOW }));
+  it('refuses an unknown status, a bad timestamp, a different database and a different run', () => {    assert.throws(() => buildHeartbeat({ runId: 'r', startedAt: NOW, status: 'DONE', checkedAt: NOW }, { now: NOW }));
+    assert.throws(() => buildHeartbeat({ runId: 'r', startedAt: NOW, status: 'UNCHANGED', checkedAt: 'nope' }, { now: NOW }));
     assert.throws(() =>
       buildHeartbeat(
-        { status: 'UNCHANGED', checkedAt: NOW, database: 'inventoryai_dev_db' },
+        { runId: 'r', startedAt: NOW, status: 'UNCHANGED', checkedAt: NOW, database: 'inventoryai_dev_db' },
         { now: NOW, database: 'inventoryai_prod_db' }
+      )
+    );
+    assert.throws(() =>
+      buildHeartbeat(
+        { runId: 'stale-run', startedAt: NOW, status: 'UNCHANGED', checkedAt: NOW },
+        { now: NOW, expectedRunId: 'current-run' }
+      )
+    );
+    assert.throws(() =>
+      buildHeartbeat(
+        { runId: 'r', startedAt: new Date(NOW.getTime() + 60_000).toISOString(), status: 'UNCHANGED', checkedAt: NOW },
+        { now: NOW }
       )
     );
   });
 
-  it('requires --with-production and refuses a free-form database', () => {
-    assert.deepEqual(parseHeartbeatArgs(['--history-dir=C:/tmp']).problems.length, 1);
-    const args = parseHeartbeatArgs(['--with-production', '--database=inventoryai_dev_db']);
+  it('requires --with-production, an expected run id and an allowlisted source', () => {
+    const missing = parseHeartbeatArgs(['--history-dir=C:/tmp']);
+    assert.ok(missing.problems.some((p) => /production-only/.test(p)));
+    assert.ok(missing.problems.some((p) => /expected-run-id is required/.test(p)));
+    const args = parseHeartbeatArgs([
+      '--with-production',
+      '--expected-run-id=run-1',
+      '--source=github-actions',
+      '--database=inventoryai_dev_db',
+    ]);
     assert.equal(args.withProduction, true);
+    assert.equal(args.source, 'github-actions');
     assert.ok(args.problems.some((p) => p.includes('--database is not accepted')));
+    assert.match(
+      parseHeartbeatArgs(['--with-production', '--expected-run-id=run-1', '--source=other']).problems.join(' '),
+      /--source/
+    );
   });
 
   it('writes only the heartbeat collection; no inventory or ledger model is imported', () => {
@@ -192,6 +221,9 @@ unitSuite('integrity heartbeat — writer and arguments', () => {
     assert.match(source, /INTEGRITY_HEARTBEAT_COLLECTION/);
     assert.doesNotMatch(source, /inventory\.model|inventoryTransaction\.model|purchaseOrder\.model/);
     assert.equal((source.match(/\.updateOne\(/g) || []).length, 1);
+    assert.match(source, /expectedRunId/);
+    assert.match(source, /--expected-run-id/);
+    assert.match(source, /source: args\.source/);
 
     // CWD-INDEPENDENT ENV. The scheduled wrapper runs from the repository root;
     // `dotenv/config` looked for `.env` there, found none, and the writer exited 2
@@ -202,5 +234,71 @@ unitSuite('integrity heartbeat — writer and arguments', () => {
     const loader = readFileSync(path.join(serverRoot, 'scripts', 'lib', 'load-server-env.mjs'), 'utf8');
     assert.match(loader, /import\.meta\.url/, 'the env path comes from the module, not process.cwd()');
     assert.match(loader, /quiet:\s*true/, 'dotenv must not write a banner to stderr');
+  });
+
+  it('CLI refuses a stale latest.json whose runId does not match the current run', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'integrity-stale-'));
+    try {
+      writeFileSync(
+        path.join(dir, 'latest.json'),
+        JSON.stringify({
+          runId: 'old-run',
+          startedAt: '2026-12-23T00:00:00.000Z',
+          checkedAt: '2026-12-23T00:01:00.000Z',
+          status: 'UNCHANGED',
+          database: 'inventoryai_prod_db',
+          audit: { scannedStockIns: 1, totals: { orphanStockIns: 0, unreceiptedPoStockIns: 0, total: 0 } },
+          comparison: { newCount: 0, resolvedCount: 0 },
+        })
+      );
+      const result = spawnSync(
+        process.execPath,
+        [
+          path.join(serverRoot, 'scripts', 'write-integrity-heartbeat.mjs'),
+          '--with-production',
+          '--expected-run-id=current-run',
+          '--source=github-actions',
+          `--history-dir=${dir}`,
+        ],
+        {
+          cwd: serverRoot,
+          encoding: 'utf8',
+          timeout: 30_000,
+          env: {
+            ...process.env,
+            TEST_MODE: '',
+            NODE_ENV: 'production',
+            MONGODB_DB_NAME: 'inventoryai_prod_db',
+            // Unreachable on purpose: the run-id mismatch must refuse before any connection.
+            MONGODB_URI: 'mongodb://127.0.0.1:1/inventoryai_prod_db',
+          },
+        }
+      );
+      assert.equal(result.status, 2, `stdout=${result.stdout} stderr=${result.stderr}`);
+      assert.match(result.stderr, /different run|refusing to reuse/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('the online workflow pins actions, limits permissions, and scopes GH_TOKEN to the monitor step', () => {
+    const workflow = readFileSync(
+      path.join(serverRoot, '..', '.github', 'workflows', 'integrity-audit.yml'),
+      'utf8'
+    );
+    assert.match(workflow, /permissions:\n  contents: read\n  issues: write/);
+    assert.match(workflow, /concurrency:\n  group: integrity-audit\n  cancel-in-progress: false/);
+    assert.match(workflow, /timeout-minutes: 15/);
+    assert.match(workflow, /if: github\.ref == 'refs\/heads\/main'/);
+    assert.match(workflow, /actions\/checkout@[0-9a-f]{40}/);
+    assert.match(workflow, /actions\/setup-node@[0-9a-f]{40}/);
+    assert.match(workflow, /secrets\.INTEGRITY_MONGODB_URI/);
+    assert.doesNotMatch(workflow, /secrets\.MONGODB_URI/);
+    assert.match(workflow, /--source=github-actions/);
+    assert.match(workflow, /--expected-run-id="\$INTEGRITY_RUN_ID"/);
+    const monitorStep = workflow.slice(workflow.indexOf('- name: Run integrity monitor'), workflow.indexOf('- name: Persist integrity state'));
+    const otherSteps = workflow.replace(monitorStep, '');
+    assert.match(monitorStep, /GH_TOKEN: \$\{\{ github\.token \}\}/);
+    assert.doesNotMatch(otherSteps, /GH_TOKEN/);
   });
 });
