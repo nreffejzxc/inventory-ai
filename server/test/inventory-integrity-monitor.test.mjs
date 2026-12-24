@@ -16,7 +16,6 @@ import assert from 'node:assert/strict';
 
 import {
   MONITOR_BASELINE_VERSION,
-  activeAlertOf,
   baselineProblems,
   buildFindingLifecycle,
   buildMonitorSummary,

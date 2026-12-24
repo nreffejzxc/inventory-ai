@@ -140,9 +140,8 @@ export function notifyIntegrityIssue({
 
   let stage = 'lookup';
   let issueNumber = prior?.issueNumber ?? null;
-  let slug = null;
   try {
-    slug = resolveRepository({ gh, env, repo });
+    const slug = resolveRepository({ gh, env, repo });
     const existing = findOpenIntegrityIssue({ gh, repo: slug, env, titlePrefix: title });
     if (existing) issueNumber = existing.number;
 

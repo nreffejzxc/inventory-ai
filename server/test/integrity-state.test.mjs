@@ -13,7 +13,7 @@ import path from 'node:path';
 
 import mongoose from 'mongoose';
 import { ensureDb, disconnectDb } from './helpers.mjs';
-import { dbSuite, unitSuite } from './testEnv.mjs';
+import { dbSuite } from './testEnv.mjs';
 import {
   INTEGRITY_STATE_HISTORY_LIMIT,
   buildNextState,

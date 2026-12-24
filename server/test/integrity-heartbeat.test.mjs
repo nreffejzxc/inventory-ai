@@ -22,7 +22,6 @@ import {
 } from '../src/services/integrityHeartbeat.service.ts';
 import {
   buildHeartbeat,
-  buildNotCheckedHeartbeat,
   parseHeartbeatArgs,
 } from '../scripts/lib/integrity-heartbeat.mjs';
 
@@ -286,8 +285,8 @@ unitSuite('integrity heartbeat — writer and arguments', () => {
       path.join(serverRoot, '..', '.github', 'workflows', 'integrity-audit.yml'),
       'utf8'
     );
-    assert.match(workflow, /permissions:\n  contents: read\n  issues: write/);
-    assert.match(workflow, /concurrency:\n  group: integrity-audit\n  cancel-in-progress: false/);
+    assert.match(workflow, /permissions:\n {2}contents: read\n {2}issues: write/);
+    assert.match(workflow, /concurrency:\n {2}group: integrity-audit\n {2}cancel-in-progress: false/);
     assert.match(workflow, /timeout-minutes: 15/);
     assert.match(workflow, /if: github\.ref == 'refs\/heads\/main'/);
     assert.match(workflow, /actions\/checkout@[0-9a-f]{40}/);
